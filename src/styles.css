@@ -108,6 +108,9 @@
   --radius-md: 10px;
   --radius-lg: 14px;
   --r: var(--radius-md);
+  --touch-target: 44px;
+  --font-small: 13px;
+  --font-control: 16px;
   --space-xs: 6px;
   --space-sm: 10px;
   --space-md: 14px;
@@ -539,9 +542,9 @@ button, input, select, textarea { font-family: var(--sans); font-variant-numeric
 }
 .news-link-btn {
   display: inline-flex; align-items: center; justify-content: center; gap: var(--space-xs);
-  min-height: 44px; padding: 8px 14px; border-radius: var(--radius-sm);
+  min-height: var(--touch-target); padding: 8px 14px; border-radius: var(--radius-sm);
   border: 1px solid var(--btn-primary-border); background: var(--btn-on-bg);
-  color: var(--text); font-size: 12.5px; font-weight: 500; text-decoration: none;
+  color: var(--text); font-size: var(--font-small); font-weight: 500; text-decoration: none;
 }
 
 /* Hierarquia Tipográfica: Newsreader nos títulos e números grandes; Inter no corpo; Mono nos caminhos e dados */
@@ -556,7 +559,7 @@ h1 {
 }
 h2 {
   font-family: var(--sans);
-  font-size: 11px;
+  font-size: var(--font-small);
   font-weight: 600;
   margin: 24px 0 10px;
   color: var(--muted);
@@ -571,7 +574,7 @@ h3 {
   margin: 0;
 }
 .muted { color: var(--text-secondary); }
-.small { font-size: 12.5px; }
+.small { font-size: var(--font-small); }
 .green { color: var(--accent-text); }
 .amber { color: var(--amber); }
 .red { color: var(--red-text); }
@@ -700,7 +703,7 @@ h3 {
   align-items: center;
   justify-content: space-between;
   gap: 6px 10px;
-  font-size: 11.5px;
+  font-size: var(--font-small);
   line-height: 1.25;
   padding: 0 0 10px;
   margin-bottom: 6px;
@@ -788,7 +791,7 @@ button {
   align-items: center;
   justify-content: center;
   gap: var(--space-xs);
-  min-height: 44px;
+  min-height: var(--touch-target);
   padding: 10px 16px;
   border-radius: var(--radius-md);
   border: 1px solid var(--btn-border);
@@ -839,9 +842,9 @@ button.ghost {
   color: var(--muted);
 }
 button.small {
-  min-height: 44px;
+  min-height: var(--touch-target);
   padding: 8px 14px;
-  font-size: 12.5px;
+  font-size: var(--font-small);
   border-radius: var(--radius-sm);
 }
 button.block { width: 100%; }
@@ -883,13 +886,13 @@ input, select, textarea {
   width: 100%;
   min-width: 0;
   max-width: 100%;
-  min-height: 44px;
+  min-height: var(--touch-target);
   padding: 10px 13px;
   border-radius: var(--radius-md);
   border: 1px solid var(--border);
   background: var(--bg);
   color: var(--text);
-  font-size: 16px;
+  font-size: var(--font-control);
   transition: border-color 180ms ease, background-color 180ms ease;
 }
 input[type="date"], input[type="time"] {
@@ -900,7 +903,7 @@ input[type="date"], input[type="time"] {
   overflow: hidden;
 }
 textarea { min-height: 86px; resize: vertical; }
-label.f, label.field { display: block; width: 100%; min-width: 0; font-size: 12px; color: var(--muted); }
+label.f, label.field { display: block; width: 100%; min-width: 0; font-size: var(--font-small); color: var(--muted); }
 label.f > input, label.f > select, label.f > textarea,
 label.field > input, label.field > select, label.field > textarea { margin-top: 6px; }
 
@@ -942,7 +945,7 @@ label.field > input, label.field > select, label.field > textarea { margin-top: 
   display: inline-block;
   max-width: 100%;
   font-family: var(--mono);
-  font-size: 11px;
+  font-size: var(--font-small);
   padding: 2px 8px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
@@ -985,7 +988,7 @@ label.field > input, label.field > select, label.field > textarea { margin-top: 
   border-radius: var(--radius-md);
   padding: 11px 15px;
   margin-bottom: 16px;
-  font-size: 12.5px;
+  font-size: var(--font-small);
   cursor: pointer;
 }
 
@@ -1004,7 +1007,7 @@ label.field > input, label.field > select, label.field > textarea { margin-top: 
 .stat span {
   display: block;
   margin-top: 2px;
-  font-size: 11px;
+  font-size: var(--font-small);
   color: var(--muted);
   text-transform: uppercase;
   letter-spacing: 0.05em;
@@ -1045,7 +1048,7 @@ label.field > input, label.field > select, label.field > textarea { margin-top: 
 .cell.today { stroke: var(--accent); stroke-width: 1.35; }
 .cell.sel { stroke: var(--text); stroke-width: 1.5; }
 .l0 { fill: var(--g0); } .l1 { fill: var(--g1); } .l2 { fill: var(--g2); } .l3 { fill: var(--g3); } .l4 { fill: var(--g4); }
-.legend { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; justify-content: flex-end; font-size: 11px; color: var(--muted); }
+.legend { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; justify-content: flex-end; font-size: var(--font-small); color: var(--muted); }
 .legend i { width: 10px; height: 10px; border-radius: 3px; display: inline-block; border: 1px solid var(--cell-stroke); }
 .legend i.l0 { background: var(--g0); } .legend i.l1 { background: var(--g1); } .legend i.l2 { background: var(--g2); }
 .legend i.l3 { background: var(--g3); } .legend i.l4 { background: var(--g4); }
@@ -1055,12 +1058,12 @@ label.field > input, label.field > select, label.field > textarea { margin-top: 
 .log-entry { padding: 12px 0; border-bottom: 1px solid var(--border); cursor: pointer; min-height: 48px; }
 .log-entry:last-child { border-bottom: 0; }
 .log-head { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; }
-.hash { font-family: var(--mono); color: var(--muted-dim); font-size: 11px; }
+.hash { font-family: var(--mono); color: var(--muted-dim); font-size: var(--font-small); }
 .log-line {
   padding-left: 0;
   margin-top: 3px;
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: var(--font-small);
   color: var(--muted);
 }
 .log-line b { font-family: var(--sans); color: var(--text); font-weight: 500; }
@@ -1074,7 +1077,7 @@ label.field > input, label.field > select, label.field > textarea { margin-top: 
   border-radius: var(--radius-md);
   background: var(--surface);
   font-family: var(--mono);
-  font-size: 12.5px;
+  font-size: var(--font-small);
   font-weight: 400;
   position: relative;
 }
@@ -1085,7 +1088,7 @@ label.field > input, label.field > select, label.field > textarea { margin-top: 
 }
 .cal .d.sel { border-color: var(--text); }
 .cal .d.today { color: var(--accent-light); font-weight: 600; border-color: var(--accent); }
-.cal .h { font-size: 11px; color: var(--muted); text-transform: uppercase; }
+.cal .h { font-size: var(--font-small); color: var(--muted); text-transform: uppercase; }
 
 /* Modo Foco */
 .focus {
@@ -1115,7 +1118,7 @@ label.field > input, label.field > select, label.field > textarea { margin-top: 
   font-weight: 400;
   border-radius: var(--radius-md);
 }
-.fieldlabel { font-size: 11.5px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; margin: 16px 0 6px; }
+.fieldlabel { font-size: var(--font-small); color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; margin: 16px 0 6px; }
 .rpe { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 6px; }
 .rpe button { min-height: 46px; padding: 0; border-radius: var(--radius-sm); font-family: var(--mono); }
 .cta { min-height: 54px; font-size: 14px; margin-top: 20px; }
@@ -1143,7 +1146,7 @@ label.field > input, label.field > select, label.field > textarea { margin-top: 
   border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 24px;
 }
 .lock-cmd { font-family: var(--serif); font-size: 22px; font-weight: 400; color: var(--text); }
-.lock-err, .lock-error { font-size: 12px; color: var(--red-text); }
+.lock-err, .lock-error { font-size: var(--font-small); color: var(--red-text); }
 
 /* Tela de Abertura (Splash de Saudação Contextual em Newsreader) */
 .splash-overlay {
@@ -1186,7 +1189,7 @@ label.field > input, label.field > select, label.field > textarea { margin-top: 
 }
 .splash-meta {
   font-family: var(--mono);
-  font-size: 11px;
+  font-size: var(--font-small);
   letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--muted-dim);
@@ -1204,7 +1207,7 @@ label.field > input, label.field > select, label.field > textarea { margin-top: 
   border: 1px solid var(--btn-primary-border);
   color: var(--accent-light);
   font-family: var(--mono);
-  font-size: 12.5px;
+  font-size: var(--font-small);
   font-weight: 600;
   line-height: 1.25;
 }
@@ -1220,7 +1223,7 @@ label.field > input, label.field > select, label.field > textarea { margin-top: 
   border: 1px solid var(--amber);
   color: var(--amber);
   font-family: var(--mono);
-  font-size: 11px;
+  font-size: var(--font-small);
   font-weight: 600;
 }
 .bus-time-grid {
@@ -1239,7 +1242,7 @@ label.field > input, label.field > select, label.field > textarea { margin-top: 
   border: 1px solid var(--border);
   background: var(--bg);
   font-family: var(--mono);
-  font-size: 12.5px;
+  font-size: var(--font-small);
   font-weight: 500;
 }
 .bus-time-pill.next {
@@ -1501,7 +1504,7 @@ html[data-theme="dark"] .bus-stops-map .leaflet-tile-pane {
   bottom: calc(var(--assistant-composer-height, 132px) + 2px);
   z-index: 2;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--font-small);
   text-align: center;
 }
 .assistant-error { color: var(--red-text); }
@@ -1702,14 +1705,14 @@ html[data-theme="dark"] .bus-stops-map .leaflet-tile-pane {
 .assistant-record-time {
   min-width: 44px;
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: var(--font-small);
   color: var(--text);
 }
 .assistant-transcribing {
   margin-top: 6px;
   text-align: center;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--font-small);
 }
 .assistant-icon-button {
   width: 44px;
