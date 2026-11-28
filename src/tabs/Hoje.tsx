@@ -204,7 +204,7 @@ export default function Hoje({
   const lowestFacultyMargin = getLowestFacultyCourseMargin(facultyData.courses, facultyData.assessments)
 
   return (
-    <div className="scroll">
+    <>
       <PromptTitle
         path="~/hoje"
         rightSlot={
@@ -241,10 +241,11 @@ export default function Hoje({
         <div className="stack">
           {activeModules.map((mod) => {
             return (
-              <div
+              <button
+                type="button"
                 key={mod.id}
-                className="card tap"
-                style={{ padding: '16px 18px', cursor: 'pointer', transition: 'border-color 0.15s ease' }}
+                className="card tap card-action"
+                style={{ padding: '16px 18px', transition: 'border-color 0.15s ease' }}
                 onClick={() => {
                   if (onNavigateTab) onNavigateTab(mod.targetTab)
                 }}
@@ -369,7 +370,7 @@ export default function Hoje({
                     )}
                   </div>
                 )}
-              </div>
+              </button>
             )
           })}
         </div>
@@ -391,6 +392,6 @@ export default function Hoje({
           </div>
         </Sheet>
       )}
-    </div>
+    </>
   )
 }

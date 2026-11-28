@@ -756,6 +756,19 @@ h3 {
   margin-bottom: 14px;
   box-shadow: none;
 }
+button.card-action {
+  display: block;
+  width: 100%;
+  min-height: 0;
+  justify-content: initial;
+  border-color: var(--border);
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+}
+button.card-action:hover:not(:disabled) {
+  border-color: var(--border);
+}
 .row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .row > *, .item > *, .grid2 > *, .grid3 > *, .grid4 > *, .stack > * { min-width: 0; }
 .row.between { justify-content: space-between; }
