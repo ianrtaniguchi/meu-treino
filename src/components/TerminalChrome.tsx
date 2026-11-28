@@ -1,5 +1,5 @@
 import { useLiveQuery } from 'dexie-react-hooks'
-import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { DB_VERSION, db } from '../data/db'
 import { useSyncStatus } from '../hooks'
 import {
@@ -230,6 +230,11 @@ export function LockScreen({
   const [failedAttempts, setFailedAttempts] = useState(0)
   const [cooldownUntil, setCooldownUntil] = useState(0)
   const [now, setNow] = useState(Date.now())
+  const unlockButtonRef = useRef<HTMLButtonElement>(null)
+
+  useEffect(() => {
+    unlockButtonRef.current?.focus()
+  }, [])
 
   useEffect(() => {
     if (cooldownUntil <= Date.now()) return
@@ -304,11 +309,11 @@ export function LockScreen({
   }
 
   return (
-    <div className="lock-screen" role="dialog" aria-label="Tela de bloqueio">
+    <div className="lock-screen" role="dialog" aria-modal="true" aria-labelledby="lock-title">
       <div className="lock-panel stack">
-        <div className="lock-cmd">Sessão bloqueada</div>
-        {error && <div className="lock-err">{error}</div>}
-        <button className="primary block" disabled={busy} onClick={() => void handleBiometric()}>
+        <div className="lock-cmd" id="lock-title">Sessão bloqueada</div>
+        {error && <div className="lock-err" role="alert">{error}</div>}
+        <button ref={unlockButtonRef} className="primary block" disabled={busy} onClick={() => void handleBiometric()}>
           {busy ? 'Verificando…' : 'Desbloquear'}
         </button>
 
@@ -324,6 +329,8 @@ export function LockScreen({
               PIN de reserva (4–6 dígitos)
               <input
                 type="password"
+                name="pin"
+                autoComplete="one-time-code"
                 inputMode="numeric"
                 maxLength={6}
                 placeholder="••••"

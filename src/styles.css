@@ -1206,6 +1206,9 @@ label.field > input, label.field > select, label.field > textarea { margin-top: 
   position: fixed; inset: 0; z-index: 95; background: var(--bg);
   display: flex; align-items: center; justify-content: center;
   padding: calc(var(--sat) + 20px) 20px calc(var(--sab) + 20px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
 }
 .lock-panel {
   width: 100%; max-width: 360px; background: var(--surface);
