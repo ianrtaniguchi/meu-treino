@@ -250,125 +250,125 @@ export default function Hoje({
                   if (onNavigateTab) onNavigateTab(mod.targetTab)
                 }}
               >
-                <div className="row between" style={{ marginBottom: 8 }}>
-                  <div className="row" style={{ gap: 8 }}>
+                <span className="row between" style={{ marginBottom: 8 }}>
+                  <span className="row" style={{ gap: 8 }}>
                     <span style={{ display: 'block', flexShrink: 0, width: 18, height: 18, color: 'var(--accent)' }}>
                       <Icon name={mod.icon} />
                     </span>
                     <b>{mod.title}</b>
-                  </div>
+                  </span>
                   <span className="muted small">abrir →</span>
-                </div>
+                </span>
 
                 {mod.id === 'treino' && (
-                  <div className="stack" style={{ marginTop: 6 }}>
-                    <div>
+                  <span className="stack" style={{ display: 'block', marginTop: 6 }}>
+                    <span style={{ display: 'block' }}>
                       {hasTrained ? (
                         <span className="green">✓ Treinou hoje: {sessionNames}</span>
                       ) : (
                         <span className="muted">Nenhum treino registrado hoje. Toque para iniciar.</span>
                       )}
-                    </div>
-                  </div>
+                    </span>
+                  </span>
                 )}
 
                 {mod.id === 'dieta' && (
-                  <div className="stack" style={{ marginTop: 6 }}>
-                    <div className="row between small">
+                  <span className="stack" style={{ display: 'block', marginTop: 6 }}>
+                    <span className="row between small">
                       <span>Calorias: <b>{fmtNum(totals.kcal)}</b> / {goals.kcal} kcal</span>
                       <span>Prot: <b>{fmtNum(totals.p)}g</b> / {goals.p}g</span>
-                    </div>
-                  </div>
+                    </span>
+                  </span>
                 )}
 
                 {mod.id === 'onibus' && (
-                  <div className="stack" style={{ marginTop: 6 }}>
-                    <div className="small muted">
+                  <span className="stack" style={{ display: 'block', marginTop: 6 }}>
+                    <span className="small muted" style={{ display: 'block' }}>
                       {favoriteBusLine ? (
                         <span>Linha favorita fixada: <b>{favoriteBusLine}</b>. Toque para ver horários.</span>
                       ) : (
                         <span>Nenhuma linha de ônibus fixada nos favoritos. Toque para buscar horários.</span>
                       )}
-                    </div>
-                  </div>
+                    </span>
+                  </span>
                 )}
 
                 {mod.id === 'noticias' && (
-                  <div className="stack" style={{ marginTop: 6 }}>
+                  <span className="stack" style={{ display: 'block', marginTop: 6 }}>
                     {latestNews ? (
-                      <div>
-                        <div style={{ fontWeight: 500, fontSize: 13.5 }}>{latestNews.title}</div>
-                        <div className="muted small" style={{ marginTop: 2 }}>
+                      <span style={{ display: 'block' }}>
+                        <span style={{ display: 'block', fontWeight: 500, fontSize: 13.5 }}>{latestNews.title}</span>
+                        <span className="muted small" style={{ display: 'block', marginTop: 2 }}>
                           {unreadNewsCount > 0 ? `${unreadNewsCount} notícias não lidas` : 'Todas as notícias lidas'}
-                        </div>
-                      </div>
+                        </span>
+                      </span>
                     ) : (
-                      <div className="muted small">Nenhuma notícia recente do IFES Campus Vitória.</div>
+                      <span className="muted small" style={{ display: 'block' }}>Nenhuma notícia recente do IFES Campus Vitória.</span>
                     )}
-                  </div>
+                  </span>
                 )}
 
                 {mod.id === 'agenda' && (
-                  <div className="stack" style={{ marginTop: 6 }}>
-                    <div className="muted small">
+                  <span className="stack" style={{ display: 'block', marginTop: 6 }}>
+                    <span className="muted small" style={{ display: 'block' }}>
                       {isOwner ? 'Agenda do Google Calendar conectada (proprietário).' : 'Recurso restrito ao proprietário.'}
-                    </div>
-                  </div>
+                    </span>
+                  </span>
                 )}
 
                 {mod.id === 'push' && (
-                  <div className="stack" style={{ marginTop: 6 }}>
-                    <div className="muted small">Toque para verificar lembretes push e notificações agendadas.</div>
-                  </div>
+                  <span className="stack" style={{ display: 'block', marginTop: 6 }}>
+                    <span className="muted small" style={{ display: 'block' }}>Toque para verificar lembretes push e notificações agendadas.</span>
+                  </span>
                 )}
 
                 {mod.id === 'faculdade' && (
-                  <div className="stack small" style={{ marginTop: 6 }}>
-                    <div className="muted">
+                  <span className="stack small" style={{ display: 'block', marginTop: 6 }}>
+                    <span className="muted" style={{ display: 'block' }}>
                       Próxima aula:{' '}
                       {nextFacultyClass
                         ? `${nextFacultyClass.course.name} · ${nextFacultyClass.startsAt.toLocaleDateString('pt-BR', { weekday: 'short' })} ${nextFacultyClass.facultyClass.startTime} · ${nextFacultyClass.facultyClass.room}`
                         : 'nenhuma cadastrada'}
-                    </div>
-                    <div className="muted">
+                    </span>
+                    <span className="muted" style={{ display: 'block' }}>
                       Próximo prazo:{' '}
                       {nextFacultyDeadline
                         ? `${nextFacultyDeadline.course.name} · ${nextFacultyDeadline.deadline.date} ${nextFacultyDeadline.deadline.time}`
                         : 'nenhum pendente'}
-                    </div>
-                    <div className="muted">
+                    </span>
+                    <span className="muted" style={{ display: 'block' }}>
                       Menor margem:{' '}
                       {lowestFacultyMargin
                         ? `${lowestFacultyMargin.course.name} · ${lowestFacultyMargin.margin >= 0 ? '+' : ''}${lowestFacultyMargin.margin.toFixed(1)}`
                         : 'sem notas registradas'}
-                    </div>
-                  </div>
+                    </span>
+                  </span>
                 )}
 
                 {mod.id === 'gastos' && (
-                  <div className="stack small" style={{ marginTop: 6 }}>
+                  <span className="stack small" style={{ display: 'block', marginTop: 6 }}>
                     {gastosSummaryUnlocked && expenseSummary ? (
                       <>
-                        <div>
+                        <span style={{ display: 'block' }}>
                           Total do mês: <b>{formatCents(expenseSummary.summary.totalCents)}</b>
-                        </div>
-                        <div className="muted">
+                        </span>
+                        <span className="muted" style={{ display: 'block' }}>
                           Categoria mais pesada:{' '}
                           {expenseSummary.summary.byCategory[0]
                             ? `${expenseSummary.summary.byCategory[0].category} · ${formatCents(expenseSummary.summary.byCategory[0].totalCents)}`
                             : 'nenhuma no mês'}
-                        </div>
-                        <div className="muted">
+                        </span>
+                        <span className="muted" style={{ display: 'block' }}>
                           Próximo vencimento:{' '}
                           {expenseSummary.nextDue
                             ? `${expenseSummary.nextDue.item.name} · ${expenseSummary.nextDue.date}`
                             : 'nenhum cadastrado'}
-                        </div>
+                        </span>
                       </>
                     ) : (
-                      <div className="muted">Valores ocultos · toque para desbloquear Gastos.</div>
+                      <span className="muted" style={{ display: 'block' }}>Valores ocultos · toque para desbloquear Gastos.</span>
                     )}
-                  </div>
+                  </span>
                 )}
               </button>
             )
