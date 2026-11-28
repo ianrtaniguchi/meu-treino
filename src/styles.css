@@ -1511,7 +1511,7 @@ html[data-theme="dark"] .bus-stops-map .leaflet-tile-pane {
 }
 .assistant-bubble.user {
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
   border-bottom-right-radius: 6px;
 }
 .assistant-bubble.assistant {
@@ -1603,6 +1603,7 @@ html[data-theme="dark"] .bus-stops-map .leaflet-tile-pane {
   border-radius: 999px;
 }
 .assistant-chip {
+  min-height: var(--touch-target);
   max-width: 220px;
   padding: 7px 12px;
   border: 1px solid color-mix(in srgb, var(--accent) 55%, var(--border));
@@ -1647,20 +1648,28 @@ html[data-theme="dark"] .bus-stops-map .leaflet-tile-pane {
   outline: 0;
   background: transparent;
   color: var(--text);
-  font-size: 16px;
+  font-size: var(--font-control);
   line-height: 22px;
   padding: 8px 2px;
   overflow-y: auto;
+}
+.assistant-composer textarea:focus-visible {
+  outline: 1.5px solid var(--accent);
+  outline-offset: -2px;
+  border-radius: var(--radius-sm);
+}
+.assistant-composer:focus-within {
+  border-color: var(--accent);
 }
 .assistant-composer textarea::placeholder { color: var(--muted-dim); }
 .assistant-add-button,
 .assistant-mic-button,
 .assistant-send-button,
 .assistant-recording button {
-  width: 40px;
-  height: 40px;
-  min-width: 40px;
-  flex: 0 0 40px;
+  width: var(--touch-target);
+  height: var(--touch-target);
+  min-width: var(--touch-target);
+  flex: 0 0 var(--touch-target);
   display: inline-grid;
   place-items: center;
   padding: 0;
@@ -1675,7 +1684,7 @@ html[data-theme="dark"] .bus-stops-map .leaflet-tile-pane {
 .assistant-recording button svg { width: 20px; height: 20px; }
 .assistant-send-button {
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
 }
 .assistant-send-button:disabled,
 .assistant-mic-button:disabled,
