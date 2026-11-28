@@ -166,10 +166,10 @@ function Historico() {
       {sel && onDay.length > 0 && (
         <div className="card" style={{ marginTop: 10 }}>
           {onDay.map((s) => (
-            <div key={s.id} className="item tap" onClick={() => setOpen(s.id)}>
+            <button type="button" key={s.id} className="item tap plain-action" onClick={() => setOpen(s.id)}>
               <span className="grow">{s.name.toLowerCase()}</span>
               <span className="muted small">{fmtShort(s.date)} · {s.entries.reduce((n, e) => n + e.sets.length, 0)} séries</span>
-            </div>
+            </button>
           ))}
         </div>
       )}
@@ -234,10 +234,10 @@ function Rotinas() {
       {routines.length === 0 && <p className="muted"># ex.: "Treino A - Empurrar"</p>}
       {routines.map((r) => (
         <div key={r.id} className="card row">
-          <div className="grow" onClick={() => setEditId(r.id)} style={{ cursor: 'pointer' }}>
+          <button type="button" className="grow plain-action" onClick={() => setEditId(r.id)}>
             <b>{r.name}</b>
-            <div className="muted small">{r.exerciseIds.length} exercícios</div>
-          </div>
+            <span className="muted small" style={{ display: 'block' }}>{r.exerciseIds.length} exercícios</span>
+          </button>
           <button className="ghost danger" aria-label="Excluir rotina" onClick={() => remove(r)}>rm</button>
         </div>
       ))}

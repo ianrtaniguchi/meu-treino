@@ -23,8 +23,8 @@ export default function CommitLog({ limit }: { limit?: number }) {
   return (
     <div className="card" style={{ paddingTop: 6, paddingBottom: 6 }}>
       {list.map((s) => (
-        <div key={s.id} className="log-entry" onClick={() => setOpen(s.id)}>
-          <div className="log-head">
+        <button type="button" key={s.id} className="log-entry" onClick={() => setOpen(s.id)}>
+          <span className="log-head">
             <b className="grow" style={{ fontWeight: 500 }}>
               {s.name}
               {!s.finishedAt && <span className="muted small"> · em aberto</span>}
@@ -32,7 +32,7 @@ export default function CommitLog({ limit }: { limit?: number }) {
             <span className="muted small" style={{ fontFamily: 'var(--mono)' }}>
               {relDate(s.date, t)}
             </span>
-          </div>
+          </span>
           {s.entries
             .filter((e) => e.sets.length)
             .map((e) => {
@@ -41,15 +41,15 @@ export default function CommitLog({ limit }: { limit?: number }) {
               const maxLoad = Math.max(...e.sets.map((x) => x.load))
               const pr = e.sets.some((x) => prs.has(x.id))
               return (
-                <div key={e.exerciseId} className="log-line">
+                <span key={e.exerciseId} className="log-line">
                   <b>{ex?.name ?? 'Exercício removido'}</b> · {e.sets.length}×{top}
                   {ex?.measure === 'time' ? 's' : ''}
                   {maxLoad > 0 ? ` +${maxLoad}kg` : ''}{' '}
                   {pr && <span className="tag-pr">PR</span>}
-                </div>
+                </span>
               )
             })}
-        </div>
+        </button>
       ))}
       {open && (
         <Sheet title="Detalhes do treino" onClose={() => setOpen(null)}>

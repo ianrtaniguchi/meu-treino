@@ -773,6 +773,23 @@ button.card-action:hover:not(:disabled) {
 .row > *, .item > *, .grid2 > *, .grid3 > *, .grid4 > *, .stack > * { min-width: 0; }
 .row.between { justify-content: space-between; }
 .grow { flex: 1; min-width: 0; }
+button.plain-action {
+  width: 100%;
+  justify-content: flex-start;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  box-shadow: none;
+}
+button.plain-action:hover:not(:disabled) {
+  background: transparent;
+}
+button.plain-action:active:not(:disabled) {
+  transform: none;
+}
 .wrap { flex-wrap: wrap; }
 .stack > * + * { margin-top: 12px; }
 
@@ -1068,11 +1085,26 @@ label.field > input, label.field > select, label.field > textarea { margin-top: 
 .svg-lbl { fill: var(--muted); font: 400 10px var(--mono); }
 
 /* Histórico de sessões limpo (sem visual git commit) */
-.log-entry { padding: 12px 0; border-bottom: 1px solid var(--border); cursor: pointer; min-height: 48px; }
+.log-entry {
+  display: block;
+  min-height: 48px;
+  padding: 12px 0;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  box-shadow: none;
+}
+.log-entry:hover:not(:disabled) { background: transparent; }
+.log-entry:active:not(:disabled) { transform: none; }
 .log-entry:last-child { border-bottom: 0; }
 .log-head { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; }
 .hash { font-family: var(--mono); color: var(--muted-dim); font-size: var(--font-small); }
 .log-line {
+  display: block;
   padding-left: 0;
   margin-top: 3px;
   font-family: var(--mono);
