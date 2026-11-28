@@ -8,27 +8,123 @@ import { afterEach, describe, expect, it } from 'vitest'
 const SCRIPT_PATH = fileURLToPath(
   new URL('../scripts/measure-osm-bus-coverage.mjs', import.meta.url),
 )
-const MUNICIPALITY_FILES = [
-  'cariacica.geojson',
-  'fundao.geojson',
-  'guarapari.geojson',
-  'serra.geojson',
-  'viana.geojson',
-  'vila-velha.geojson',
-  'vitoria.geojson',
-]
 
 let inputDir = ''
 
-function writeMunicipalityFiles(vitoriaGeoJson: unknown) {
-  inputDir = mkdtempSync(join(tmpdir(), 'osm-bus-coverage-'))
-  for (const file of MUNICIPALITY_FILES) {
-    const data =
-      file === 'vitoria.geojson'
-        ? vitoriaGeoJson
-        : { type: 'FeatureCollection', features: [] }
-    writeFileSync(join(inputDir, file), JSON.stringify(data), 'utf8')
+function cityBoundary(name: string, id: number, centerLon: number) {
+  const ring = [
+    { lat: -20.4, lon: centerLon - 0.1 },
+    { lat: -20.4, lon: centerLon + 0.1 },
+    { lat: -20.2, lon: centerLon + 0.1 },
+    { lat: -20.2, lon: centerLon - 0.1 },
+    { lat: -20.4, lon: centerLon - 0.1 },
+  ]
+
+  return {
+    type: 'relation',
+    id,
+    tags: { name, boundary: 'administrative', admin_level: '8' },
+    members: ring.slice(0, -1).map((point, index) => ({
+      type: 'way',
+      ref: id * 10 + index,
+      role: 'outer',
+      geometry: [point, ring[index + 1]],
+    })),
   }
+}
+
+const pointElements = [
+  {
+    type: 'node',
+    id: 1000,
+    lat: -20.3,
+    lon: -40.3,
+    tags: {
+      highway: 'bus_stop',
+      name: 'Ponto 1000',
+      ref: '500',
+      operator: 'PMV',
+    },
+  },
+  {
+    type: 'way',
+    id: 2000,
+    center: { lat: -20.30005, lon: -40.30005 },
+    tags: {
+      public_transport: 'platform',
+      bus: 'yes',
+      name: 'Plataforma Central',
+      ref: '500',
+      operator: 'Ceturb-ES',
+      shelter: 'yes',
+      destination: 'Terminal Centro',
+    },
+  },
+  {
+    type: 'node',
+    id: 3000,
+    lat: -20.31,
+    lon: -40.31,
+    tags: { highway: 'bus_stop', name: 'Ponto sem vínculo', operator: 'PMV' },
+  },
+  {
+    type: 'node',
+    id: 4000,
+    lat: -21,
+    lon: -41,
+    tags: { highway: 'bus_stop', operator: 'GVBus' },
+  },
+]
+
+const routeElements = [
+  {
+    type: 'relation',
+    id: 9000,
+    tags: { type: 'route', route: 'bus', ref: '500' },
+    members: [
+      { type: 'way', ref: 2000, role: 'platform' },
+      { type: 'node', ref: 9999, role: 'stop' },
+      { type: 'node', ref: 3000, role: 'forward' },
+    ],
+  },
+  {
+    type: 'relation',
+    id: 9001,
+    tags: { type: 'route', route: 'bus', ref: '500' },
+    members: [{ type: 'node', ref: 2000, role: 'platform' }],
+  },
+]
+
+const municipalityNames = [
+  'Cariacica',
+  'Fundão',
+  'Guarapari',
+  'Serra',
+  'Viana',
+  'Vila Velha',
+  'Vitória',
+]
+const boundaryElements = municipalityNames.map((name, index) =>
+  cityBoundary(name, 7000 + index, -40.3 + index * 0.3),
+)
+
+function writeInputFiles(points: unknown[] = pointElements, routes: unknown[] = routeElements) {
+  inputDir = mkdtempSync(join(tmpdir(), 'osm-bus-coverage-'))
+  writeFileSync(
+    join(inputDir, 'pontos-grande-vitoria.json'),
+    JSON.stringify({ elements: points }),
+    'utf8',
+  )
+  writeFileSync(
+    join(inputDir, 'linhas-grande-vitoria.json'),
+    JSON.stringify({ elements: routes }),
+    'utf8',
+  )
+  writeFileSync(
+    join(inputDir, 'limites-municipios.json'),
+    JSON.stringify({ elements: boundaryElements }),
+    'utf8',
+  )
 }
 
 afterEach(() => {
@@ -36,113 +132,66 @@ afterEach(() => {
   inputDir = ''
 })
 
-const sampleMunicipality = {
-  type: 'FeatureCollection',
-  features: [
-    {
-      type: 'Feature',
-      id: 'node/101',
-      geometry: { type: 'Point', coordinates: [-40.3, -20.3] },
-      properties: {
-        '@id': 'node/101',
-        highway: 'bus_stop',
-        name: 'Praça Central',
-        destination: 'Terminal Norte',
-      },
-    },
-    {
-      type: 'Feature',
-      id: 'node/102',
-      geometry: { type: 'Point', coordinates: [-40.31, -20.31] },
-      properties: {
-        '@id': 'node/102',
-        tags: { highway: 'bus_stop', 'name:pt': 'Hospital' },
-      },
-    },
-    {
-      type: 'Feature',
-      id: 'node/103',
-      geometry: { type: 'Point', coordinates: [-40.32, -20.32] },
-      properties: { '@id': 'node/103', highway: 'bus_stop' },
-    },
-    {
-      type: 'Feature',
-      id: 'relation/501',
-      geometry: { type: 'LineString', coordinates: [] },
-      properties: {
-        '@id': 'relation/501',
-        route: 'bus',
-        members: [
-          { type: 'node', ref: 101, role: 'platform' },
-          { type: 'node', ref: 102, role: 'stop' },
-          { type: 'way', ref: 900, role: '' },
-        ],
-      },
-    },
-    {
-      type: 'Feature',
-      id: 'relation/502',
-      geometry: { type: 'LineString', coordinates: [] },
-      properties: {
-        '@id': 'relation/502',
-        route: 'bus',
-        members: [{ type: 'node', ref: 101, role: 'platform' }],
-      },
-    },
-  ],
-}
-
-describe('OSM bus coverage measurement', () => {
-  it('counts unique stops, names, direction tags, route relations, and linked stops', () => {
-    writeMunicipalityFiles(sampleMunicipality)
+describe('raw Overpass bus coverage measurement', () => {
+  it('deduplicates nearby stop/platform elements and counts typed route links and out-of-area points', () => {
+    writeInputFiles()
     const output = execFileSync(process.execPath, [SCRIPT_PATH, inputDir], {
       encoding: 'utf8',
     })
 
-    expect(output).toContain('| Vitória | 3 | 2 | 1 | 2 | 2 | 2 | 66.7% |')
+    expect(output).toContain(
+      '| Cariacica | 2 | 1 | 2 | 1 | 1 | 1 | 0 | 1 | 1 | 1 | 1 | 50% |',
+    )
+    expect(output).toContain('| Fora de área | 1 | 0 | 0 | 0 | 0 | 0 | 1 | 0 | 0 | 0 | 0 | 0% |')
+    expect(output).toContain('| Total | 3 | 1 | 2 | 1 | 1 | 1 | 1 | 1 | 1 | 2 | 1 | 33.3% |')
+    expect(output).toContain('3 / 5500 pontos = 0.1%')
+    expect(output).toContain('pontos cujo ref coincide com ref de route=bus')
+    expect(output).toContain('Payload estático compacto estimado:')
   })
 
-  it('fails explicitly when a bus route relation has no member list', () => {
-    writeMunicipalityFiles({
-      type: 'FeatureCollection',
-      features: [
-        {
-          type: 'Feature',
-          id: 'relation/700',
-          geometry: { type: 'LineString', coordinates: [] },
-          properties: { '@id': 'relation/700', route: 'bus' },
-        },
-      ],
-    })
+  it('requires typed node/way/relation IDs for stop and platform members', () => {
+    writeInputFiles(pointElements, [
+      {
+        type: 'relation',
+        id: 9002,
+        tags: { route: 'bus' },
+        members: [{ ref: 2000, role: 'platform' }],
+      },
+    ])
     const result = spawnSync(process.execPath, [SCRIPT_PATH, inputDir], {
       encoding: 'utf8',
     })
 
     expect(result.status).toBe(1)
-    expect(result.stderr).toContain('has no members array')
+    expect(result.stderr).toContain('untyped or invalid stop/platform member')
   })
 
-  it('refuses ambiguous relation member IDs instead of undercounting linked stops', () => {
-    writeMunicipalityFiles({
-      type: 'FeatureCollection',
-      features: [
-        {
-          type: 'Feature',
-          id: 'relation/701',
-          geometry: { type: 'LineString', coordinates: [] },
-          properties: {
-            '@id': 'relation/701',
-            route: 'bus',
-            members: [{ ref: 101 }],
+  it('fails when an administrative boundary cannot be assembled from out-geom ways', () => {
+    writeInputFiles(pointElements, routeElements)
+    writeFileSync(
+      join(inputDir, 'limites-municipios.json'),
+      JSON.stringify({
+        elements: [
+          {
+            ...boundaryElements[0],
+            members: [
+              {
+                type: 'way',
+                ref: 1,
+                role: 'outer',
+                geometry: [{ lat: -20.4, lon: -40.4 }, { lat: -20.4, lon: -40.2 }],
+              },
+            ],
           },
-        },
-      ],
-    })
+        ],
+      }),
+      'utf8',
+    )
     const result = spawnSync(process.execPath, [SCRIPT_PATH, inputDir], {
       encoding: 'utf8',
     })
 
     expect(result.status).toBe(1)
-    expect(result.stderr).toContain('unrecognized member ID')
+    expect(result.stderr).toContain('could not join out-geom boundary ways')
   })
 })
