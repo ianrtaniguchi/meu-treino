@@ -196,14 +196,12 @@ export default function Noticias({
         const isUnread = !readSet.has(item.id)
         const isExpanded = expandedId === item.id
         return (
-          <div
+          <article
             key={item.id}
             className="card stack"
             style={{
               borderColor: isUnread ? 'var(--green)' : 'var(--border)',
-              cursor: 'pointer',
             }}
-            onClick={() => handleOpenCard(item)}
           >
             <div className="row between">
               <span className="muted small">{formatIfesPublishedAt(item.publishedAt)}</span>
@@ -214,18 +212,24 @@ export default function Noticias({
               )}
             </div>
 
-            <div style={{ fontWeight: isUnread ? 700 : 600, color: 'var(--text)' }}>
-              {item.title}
-            </div>
-
-            {item.summary && (
-              <div className="muted small" style={{ lineHeight: 1.45 }}>
-                {item.summary}
-              </div>
-            )}
+            <button
+              type="button"
+              className="news-card-trigger"
+              aria-expanded={isExpanded}
+              onClick={() => handleOpenCard(item)}
+            >
+              <span style={{ display: 'block', fontWeight: isUnread ? 700 : 600, color: 'var(--text)' }}>
+                {item.title}
+              </span>
+              {item.summary && (
+                <span className="muted small" style={{ display: 'block', lineHeight: 1.45 }}>
+                  {item.summary}
+                </span>
+              )}
+            </button>
 
             {(isExpanded || isUnread) && (
-              <div className="row between" style={{ marginTop: 4 }} onClick={(e) => e.stopPropagation()}>
+              <div className="row between" style={{ marginTop: 4 }}>
                 <a
                   href={item.url}
                   target="_blank"
@@ -245,7 +249,7 @@ export default function Noticias({
                 )}
               </div>
             )}
-          </div>
+          </article>
         )
       })}
     </div>
