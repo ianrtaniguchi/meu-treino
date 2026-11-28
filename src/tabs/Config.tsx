@@ -742,11 +742,11 @@ export default function Config() {
             onChange={(v) => { setAuthMode(v); setAuthErr('') }}
             options={[['login', 'e-mail e senha'], ['reset', 'redefinir senha']]}
           />
-          <Field label="e-mail" type="email" mode="text" value={email} onChange={setEmail} placeholder="voce@exemplo.com" />
+          <Field label="e-mail" type="email" mode="text" name="email" autoComplete="email" inputMode="email" value={email} onChange={setEmail} placeholder="voce@exemplo.com" />
           {authMode !== 'reset' && (
-            <Field label="senha" type="password" mode="text" value={password} onChange={setPassword} placeholder="mín. 6 caracteres" />
+            <Field label="senha" type="password" mode="text" name="password" autoComplete="current-password" value={password} onChange={setPassword} placeholder="mín. 6 caracteres" />
           )}
-          {authErr && <div className="small red">{authErr}</div>}
+          {authErr && <div className="small red" role="alert">{authErr}</div>}
           <button className="primary block" disabled={authBusy} onClick={() => void submitAuth()}>
             {authBusy
               ? 'aguarde…'

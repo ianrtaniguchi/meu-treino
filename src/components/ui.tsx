@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useRef, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useRef, useState, type InputHTMLAttributes, type ReactNode } from 'react'
 
 // ---------- Toast (com "Desfazer") e confirmação ----------
 interface ToastState { msg: string; action?: { label: string; run: () => void } }
@@ -101,13 +101,29 @@ export function Seg<T extends string>({ value, options, onChange }: { value: T; 
   )
 }
 
-export function Field({ label, value, onChange, mode = 'decimal', placeholder, type }: {
-  label: string; value: string; onChange: (v: string) => void; mode?: 'decimal' | 'numeric' | 'text'; placeholder?: string; type?: string
+export function Field({ label, value, onChange, mode = 'decimal', placeholder, type, name, autoComplete, inputMode }: {
+  label: string
+  value: string
+  onChange: (v: string) => void
+  mode?: 'decimal' | 'numeric' | 'text'
+  placeholder?: string
+  type?: string
+  name?: string
+  autoComplete?: string
+  inputMode?: InputHTMLAttributes<HTMLInputElement>['inputMode']
 }) {
   return (
     <label className="f">
       {label}
-      <input value={value} type={type} inputMode={mode} placeholder={placeholder} onChange={(e) => onChange(e.target.value)} />
+      <input
+        value={value}
+        type={type}
+        name={name}
+        autoComplete={autoComplete}
+        inputMode={inputMode ?? mode}
+        placeholder={placeholder}
+        onChange={(e) => onChange(e.target.value)}
+      />
     </label>
   )
 }
