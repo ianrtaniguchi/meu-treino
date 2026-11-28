@@ -126,10 +126,10 @@ export default function Dieta() {
             </div>
             {m?.items.map((it, i) => (
               <div key={i} className="item">
-                <div className="grow tap" style={{ cursor: 'pointer' }} onClick={() => setEditing({ m, idx: i })}>
-                  <div>{it.name} <span className="muted small">· {it.qty}</span></div>
-                  <div className="muted small">{fmtNum(it.kcal)} kcal · P {fmtNum(it.p)} · C {fmtNum(it.c)} · G {fmtNum(it.g)}</div>
-                </div>
+                <button type="button" className="grow tap plain-action" onClick={() => setEditing({ m, idx: i })}>
+                  <span style={{ display: 'block' }}>{it.name} <span className="muted small">· {it.qty}</span></span>
+                  <span className="muted small" style={{ display: 'block' }}>{fmtNum(it.kcal)} kcal · P {fmtNum(it.p)} · C {fmtNum(it.c)} · G {fmtNum(it.g)}</span>
+                </button>
                 <button className="ghost danger" aria-label="Excluir alimento" onClick={() => removeItem(m, i)}>✕</button>
               </div>
             ))}
@@ -247,7 +247,7 @@ function AddFood({ type, date, onClose }: { type: MealType; date: string; onClos
       <Seg value={tab} onChange={setTab} options={[['salvos', 'Salvos'], ['manual', 'Novo alimento']]} />
       {tab === 'salvos' ? (
         <>
-          <input placeholder="Buscar alimento…" value={q} onChange={(e) => setQ(e.target.value)} />
+          <input aria-label="Buscar alimento salvo" placeholder="Buscar alimento…" value={q} onChange={(e) => setQ(e.target.value)} />
           {sel && (
             <div className="card" style={{ marginTop: 10, borderColor: 'var(--accent)' }}>
               <b>{sel.name}</b> <span className="muted small">({sel.qty})</span>
@@ -259,12 +259,12 @@ function AddFood({ type, date, onClose }: { type: MealType; date: string; onClos
             </div>
           )}
           {list.map((f) => (
-            <div key={f.id} className="item tap" onClick={() => { setSel(f); setMult('1') }}>
-              <div className="grow">
-                <div>{f.favorite ? '* ' : ''}{f.name}</div>
-                <div className="muted small">{f.qty} · {fmtNum(f.kcal)} kcal · P {fmtNum(f.p)} C {fmtNum(f.c)} G {fmtNum(f.g)}{f.builtin ? ' · aprox.' : ''}</div>
-              </div>
-            </div>
+            <button type="button" key={f.id} className="item tap plain-action" onClick={() => { setSel(f); setMult('1') }}>
+              <span className="grow">
+                <span style={{ display: 'block' }}>{f.favorite ? '* ' : ''}{f.name}</span>
+                <span className="muted small" style={{ display: 'block' }}>{f.qty} · {fmtNum(f.kcal)} kcal · P {fmtNum(f.p)} C {fmtNum(f.c)} G {fmtNum(f.g)}{f.builtin ? ' · aprox.' : ''}</span>
+              </span>
+            </button>
           ))}
           <p className="muted small">Valores aproximados, editáveis em “Gerenciar alimentos salvos”.</p>
         </>
@@ -303,10 +303,10 @@ function FoodsManager({ onClose }: { onClose: () => void }) {
       {sorted.map((f) => (
         <div key={f.id} className="item">
           <button className="ghost" aria-label="Favorito" onClick={() => void db.foods.update(f.id, { favorite: !f.favorite })}>{f.favorite ? 'fav' : '---'}</button>
-          <div className="grow" onClick={() => setEdit(f)}>
-            <div>{f.name}</div>
-            <div className="muted small">{f.qty} · {fmtNum(f.kcal)} kcal</div>
-          </div>
+          <button type="button" className="grow plain-action" onClick={() => setEdit(f)}>
+            <span style={{ display: 'block' }}>{f.name}</span>
+            <span className="muted small" style={{ display: 'block' }}>{f.qty} · {fmtNum(f.kcal)} kcal</span>
+          </button>
           <button className="ghost danger" aria-label="Excluir" onClick={() => remove(f)}>rm</button>
         </div>
       ))}
