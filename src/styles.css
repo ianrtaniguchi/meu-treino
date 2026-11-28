@@ -801,6 +801,10 @@ button.plain-action {
 }
 button.plain-action.grow { width: auto; }
 button.item.plain-action { width: 100%; }
+button.item.plain-action {
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+}
 button.plain-action:hover:not(:disabled) {
   background: transparent;
 }

@@ -135,20 +135,19 @@ export default function RouteCalculatorView({ lines, onOpenLine }: RouteCalculat
             </div>
           ) : (
             result.suggestedDirectLines.map((sug) => (
-              <div
+              <button
+                type="button"
                 key={sug.line.id}
-                className="item tap"
+                className="item tap plain-action"
                 onClick={() => onOpenLine(sug.line)}
-                role="button"
-                tabIndex={0}
               >
                 <span className="bus-badge">{sug.line.code}</span>
-                <div className="grow">
-                  <div style={{ fontWeight: 600, fontSize: 13 }}>{sug.line.name}</div>
-                  <div className="muted small">{sug.matchReason}</div>
-                </div>
+                <span className="grow">
+                  <span style={{ display: 'block', fontWeight: 600, fontSize: 13 }}>{sug.line.name}</span>
+                  <span className="muted small" style={{ display: 'block' }}>{sug.matchReason}</span>
+                </span>
                 <span className="green small">ver horários →</span>
-              </div>
+              </button>
             ))
           )}
         </div>

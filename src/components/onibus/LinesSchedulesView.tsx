@@ -801,23 +801,16 @@ export default function LinesSchedulesView({
             const fav = favoriteSet.has(line.id)
             return (
               <div key={line.id} className="item" style={{ justifyContent: 'space-between' }}>
-                <div
-                  className="row grow tap"
-                  style={{ gap: 10, cursor: 'pointer' }}
+                <button
+                  type="button"
+                  className="row grow tap plain-action"
+                  style={{ gap: 10 }}
                   onClick={() => onSelectLine(line)}
-                  role="button"
-                  tabIndex={0}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault()
-                      onSelectLine(line)
-                    }
-                  }}
                 >
                   <span className="bus-badge">{line.code}</span>
-                  <div className="grow">
-                    <div style={{ fontWeight: 600, fontSize: 13 }}>{line.name}</div>
-                    <div className="muted small">
+                  <span className="grow">
+                    <span style={{ display: 'block', fontWeight: 600, fontSize: 13 }}>{line.name}</span>
+                    <span className="muted small" style={{ display: 'block' }}>
                       {line.category === 'aquaviario'
                         ? 'Aquaviário GV'
                         : line.category === 'bikegv'
@@ -825,9 +818,9 @@ export default function LinesSchedulesView({
                           : line.category === 'transcol'
                             ? 'Troncal Transcol'
                             : 'Alimentadora / Transcol'}
-                    </div>
-                  </div>
-                </div>
+                    </span>
+                  </span>
+                </button>
                 <button
                   type="button"
                   className={`small ${fav ? 'on' : 'ghost'}`}
