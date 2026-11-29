@@ -1,12 +1,19 @@
 import type { BusStop, BusStopLine, BusStopSchedule } from '../../data/types'
 import type { GeocontrolJson } from '../../services/ceturbService'
-import type { CeturbLine } from '../../types/ceturb'
+import type { CeturbLine, CeturbLineScheduleBundle } from '../../types/ceturb'
 import { busStopDistanceMeters } from './busStopViewport'
 
 export interface GeocontrolStopCandidate {
   id: number
+  ref?: string
   latitude?: number
   longitude?: number
+}
+
+export interface GeocontrolEstimate {
+  lineId?: string
+  lineName?: string
+  minutes: number
 }
 
 function isRecord(value: GeocontrolJson): value is Record<string, GeocontrolJson> {
@@ -72,12 +79,77 @@ export function matchesGeocontrolStop(
   maxDistanceMeters = 40,
 ): boolean {
   const refId = stop.ref ? Number(stop.ref) : Number.NaN
-  if (Number.isSafeInteger(refId) && refId > 0 && candidate.id === refId) return true
+  if (
+    Number.isSafeInteger(refId) &&
+    refId > 0 &&
+    (candidate.id === refId || candidate.ref === stop.ref)
+  ) return true
   if (candidate.latitude === undefined || candidate.longitude === undefined) return false
   return busStopDistanceMeters(
     { lat: stop.lat, lon: stop.lon },
     { lat: candidate.latitude, lon: candidate.longitude },
   ) <= maxDistanceMeters
+}
+
+function estimateMinutes(value: GeocontrolJson, key: string): number | null {
+  if (typeof value === 'number' && /minut|minute|eta/i.test(key)) {
+    return Number.isFinite(value) && value >= 0 ? Math.round(value) : null
+  }
+  if (typeof value !== 'string') return null
+  const text = value.trim()
+  const explicitMinutes = /minut|minute|(^|[^a-z])min([^a-z]|$)/i.test(key)
+  const match = text.match(/(\d+(?:[.,]\d+)?)\s*(?:min(?:uto)?s?|m\b)?/i)
+  if (!match || (!explicitMinutes && !/minut|minute|(^|\s)min(?:\s|$)/i.test(text))) return null
+  const minutes = Number(match[1].replace(',', '.'))
+  return Number.isFinite(minutes) && minutes >= 0 ? Math.round(minutes) : null
+}
+
+export function getGeocontrolEstimates(value: GeocontrolJson): GeocontrolEstimate[] {
+  const estimates: GeocontrolEstimate[] = []
+  const visit = (item: GeocontrolJson) => {
+    if (Array.isArray(item)) {
+      item.forEach(visit)
+      return
+    }
+    if (!isRecord(item)) return
+
+    const minuteKeys = new Set([
+      'minutos',
+      'previsaominutos',
+      'tempominutos',
+      'minutes',
+      'etaminutes',
+      'previsao',
+      'estimativa',
+      'tempoestimado',
+      'tempo',
+      'arrivalestimate',
+    ])
+    let minutes: number | null = null
+    for (const [key, field] of Object.entries(item)) {
+      const normalizedKey = normalizeKey(key)
+      if (!minuteKeys.has(normalizedKey)) continue
+      minutes = estimateMinutes(field, key)
+      if (minutes !== null) break
+    }
+
+    if (minutes !== null) {
+      const lineId = scalarField(item, ['codigoLinha', 'linha', 'lineId', 'refLinha'])
+      const lineName = scalarField(item, ['nomeLinha', 'descricaoLinha', 'lineName'])
+      estimates.push({
+        ...(lineId ? { lineId } : {}),
+        ...(lineName ? { lineName } : {}),
+        minutes,
+      })
+    }
+    Object.values(item).forEach(visit)
+  }
+  visit(value)
+
+  return [...new Map(estimates.map((estimate) => [
+    `${normalizeLineRef(estimate.lineId || estimate.lineName || '')}:${estimate.minutes}`,
+    estimate,
+  ])).values()]
 }
 
 const COLLECTION_KEYS = new Set(['dados', 'data', 'resultado', 'resultados', 'items', 'rows', 'pontos', 'pontosdeparada'])
@@ -163,4 +235,27 @@ export function getGeocontrolProgrammedSchedules(value: GeocontrolJson): BusStop
     `${schedule.time}:${schedule.lineId || ''}:${schedule.direction || ''}`,
     schedule,
   ])).values()]
+}
+
+export function getUpcomingCeturbSchedules(
+  bundle: CeturbLineScheduleBundle,
+  lineId: string,
+  now = new Date(),
+  limit = 5,
+): BusStopSchedule[] {
+  const dayTab = now.getDay() === 0 ? 'domingo' : now.getDay() === 6 ? 'sabado' : 'uteis'
+  const currentMinutes = now.getHours() * 60 + now.getMinutes()
+  return bundle.days[dayTab].terminals
+    .flatMap((terminal) =>
+      terminal.departures
+        .filter((departure) => departure.minutesFromMidnight >= currentMinutes)
+        .map((departure) => ({
+          time: departure.time,
+          lineId,
+          terminalName: terminal.terminalName,
+          ...(departure.noteCode ? { direction: departure.noteCode } : {}),
+        })),
+    )
+    .sort((first, second) => first.time.localeCompare(second.time))
+    .slice(0, limit)
 }

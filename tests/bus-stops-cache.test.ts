@@ -95,9 +95,21 @@ describe('bus stop local cache', () => {
       lines,
       'geocontrol',
       1_800_000_000_000,
-      { address: 'Av. Vitória, 10', reference: 'Jucutuquara' },
+      {
+        address: 'Av. Vitória, 10',
+        reference: 'Jucutuquara',
+        direction: 'Centro',
+        geocontrolStopId: 6052,
+      },
     )
     await cacheBusStopSchedules('node/101', '2026-11-28', schedules, 1_800_000_000_001)
+    await cacheBusStopSchedules(
+      'node/101',
+      '2026-11-28',
+      [{ time: '08:45', lineId: '501', terminalName: 'Terminal Praia' }],
+      1_800_000_000_002,
+      '501',
+    )
 
     expect(await getCachedBusStopLines('node/101')).toMatchObject({
       source: 'geocontrol',
@@ -105,11 +117,16 @@ describe('bus stop local cache', () => {
       lines,
       address: 'Av. Vitória, 10',
       reference: 'Jucutuquara',
+      direction: 'Centro',
+      geocontrolStopId: 6052,
     })
     expect(await getCachedBusStopSchedules('node/101', '2026-11-28')).toMatchObject({
       serviceDate: '2026-11-28',
-      queriedAt: 1_800_000_000_001,
-      schedules,
+      queriedAt: 1_800_000_000_002,
+      schedules: [
+        ...schedules,
+        { time: '08:45', lineId: '501', terminalName: 'Terminal Praia' },
+      ],
     })
   })
 

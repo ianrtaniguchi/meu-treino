@@ -155,9 +155,21 @@ export async function cacheBusStopLines(
   lines: BusStopLine[],
   source: BusStopLineCache['source'],
   queriedAt = Date.now(),
-  details: Pick<BusStopLineCache, 'address' | 'reference'> = {},
+  details: Pick<
+    BusStopLineCache,
+    'address' | 'reference' | 'direction' | 'geocontrolStopId'
+  > = {},
 ): Promise<void> {
-  await db.busStopLineCache.put({ id: stopId, stopId, lines, source, queriedAt, ...details })
+  const cached = await db.busStopLineCache.get(stopId)
+  await db.busStopLineCache.put({
+    ...cached,
+    id: stopId,
+    stopId,
+    lines,
+    source,
+    queriedAt,
+    ...details,
+  })
 }
 
 export async function getCachedBusStopSchedules(
@@ -172,12 +184,27 @@ export async function cacheBusStopSchedules(
   serviceDate: string,
   schedules: BusStopSchedule[],
   queriedAt = Date.now(),
+  replaceLineId?: string,
 ): Promise<void> {
+  const existing = await db.busStopScheduleCache.get(`${stopId}:${serviceDate}`)
+  const normalize = (value: string | undefined) =>
+    (value || '').trim().toUpperCase().replace(/^0+(?=\d)/, '')
+  const replacementKey = normalize(replaceLineId)
+  const retained = (existing?.schedules || []).filter(
+    (schedule) => !replacementKey || normalize(schedule.lineId) !== replacementKey,
+  )
+  const merged = new Map<string, BusStopSchedule>()
+  for (const schedule of [...retained, ...schedules]) {
+    merged.set(
+      `${normalize(schedule.lineId)}:${schedule.time}:${schedule.terminalName || ''}:${schedule.direction || ''}`,
+      schedule,
+    )
+  }
   const entry: BusStopScheduleCache = {
     id: `${stopId}:${serviceDate}`,
     stopId,
     serviceDate,
-    schedules,
+    schedules: [...merged.values()],
     queriedAt,
   }
   await db.busStopScheduleCache.put(entry)

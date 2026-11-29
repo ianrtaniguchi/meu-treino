@@ -1,11 +1,15 @@
 import { describe, expect, it } from 'vitest'
 import type { BusStop } from '../src/data/types'
 import {
+  getGeocontrolEstimates,
   getGeocontrolBusStopLines,
   getGeocontrolProgrammedSchedules,
   getOsmBusStopLines,
+  getUpcomingCeturbSchedules,
   matchesGeocontrolStop,
 } from '../src/components/onibus/busStopDetails'
+import { normalizeScheduleBundle } from '../src/services/ceturbService'
+import type { GeocontrolJson } from '../src/services/ceturbService'
 
 const stop: BusStop = {
   id: 'node/100',
@@ -36,7 +40,7 @@ describe('bus stop detail helpers', () => {
   })
 
   it('only reads explicitly programmed schedule fields, not live estimates', () => {
-    const response = {
+    const response: GeocontrolJson = {
       dados: [
         {
           estimativas: [{ linha: '500', previsao: '5 min' }],
@@ -55,6 +59,7 @@ describe('bus stop detail helpers', () => {
 
   it('matches Geocontrol stops by exact ref or by nearby coordinates only', () => {
     expect(matchesGeocontrolStop(stop, { id: 6052 })).toBe(true)
+    expect(matchesGeocontrolStop(stop, { id: 14, ref: '6052' })).toBe(true)
     expect(
       matchesGeocontrolStop(stop, {
         id: 1,
@@ -76,6 +81,72 @@ describe('bus stop detail helpers', () => {
         name: 'Terminal A / Terminal B',
         ref: '0500',
       },
+    ])
+  })
+
+  it('extracts live estimates in minutes without treating programmed times as estimates', () => {
+    const response = {
+      dados: [
+        {
+          estimativas: [
+            { linha: '500', previsao: '5 minutos' },
+            { codigoLinha: '501', minutos: 12 },
+          ],
+          horariosProgramados: [{ linha: '503', hora: '08:15' }],
+        },
+      ],
+    }
+
+    expect(getGeocontrolEstimates(response)).toEqual([
+      { lineId: '500', minutes: 5 },
+      { lineId: '501', minutes: 12 },
+    ])
+  })
+
+  it('returns the next departures published for each terminal on the current service day', () => {
+    const bundle = normalizeScheduleBundle(
+      '0500',
+      [
+        {
+          Desc_Terminal: 'Terminal Centro',
+          Descricao_Hora: 'DIAS ÚTEIS',
+          Descricao_Linha: 'Centro / Bairro',
+          Dt_Inicio: '01/01/2026',
+          Hora_Saida: '07:30',
+          Linha: '0500',
+          TP_Horario: 1,
+          Terminal_Seq: 1,
+          Tipo_Orientacao: '',
+        },
+        {
+          Desc_Terminal: 'Terminal Centro',
+          Descricao_Hora: 'DIAS ÚTEIS',
+          Descricao_Linha: 'Centro / Bairro',
+          Dt_Inicio: '01/01/2026',
+          Hora_Saida: '08:15',
+          Linha: '0500',
+          TP_Horario: 1,
+          Terminal_Seq: 1,
+          Tipo_Orientacao: '',
+        },
+        {
+          Desc_Terminal: 'Terminal Centro',
+          Descricao_Hora: 'DIAS ÚTEIS',
+          Descricao_Linha: 'Centro / Bairro',
+          Dt_Inicio: '01/01/2026',
+          Hora_Saida: '09:00',
+          Linha: '0500',
+          TP_Horario: 1,
+          Terminal_Seq: 1,
+          Tipo_Orientacao: '',
+        },
+      ],
+      [],
+    )
+
+    expect(getUpcomingCeturbSchedules(bundle, '500', new Date(2026, 10, 25, 8, 0), 2)).toEqual([
+      { time: '08:15', lineId: '500', terminalName: 'Terminal Centro' },
+      { time: '09:00', lineId: '500', terminalName: 'Terminal Centro' },
     ])
   })
 })

@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { BusStop, BusStopLine, BusStopSchedule } from '../../data/types'
+import type { GeocontrolEstimate } from './busStopDetails'
+import { normalizeLineRef } from './busStopDetails'
 
 interface BusStopPanelProps {
   stop: BusStop
@@ -9,14 +11,34 @@ interface BusStopPanelProps {
   schedules: BusStopSchedule[]
   address?: string
   reference?: string
+  direction: string
   loadingLines: boolean
   enrichmentWarning: string | null
+  estimates: GeocontrolEstimate[]
+  liveStatus: 'loading' | 'ready' | 'unavailable' | 'offline'
+  loadingScheduleLineId: string | null
+  scheduleMessage: string | null
   favoriteError: string | null
   savingFavorite: boolean
   onClose: () => void
   onToggleFavorite: () => void
   onSaveNickname: (nickname: string) => void
   onSelectRoute: (ref: string) => void
+  onLoadSchedules: (line: BusStopLine) => void
+}
+
+function FavoriteStar({ active }: { active: boolean }) {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18">
+      <path
+        d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2-5.6-3-5.6 3 1.1-6.2L3 9.6l6.2-.9L12 3Z"
+        fill={active ? 'currentColor' : 'none'}
+        stroke="currentColor"
+        strokeWidth="1.7"
+        strokeLinejoin="round"
+      />
+    </svg>
+  )
 }
 
 export default function BusStopPanel({
@@ -27,17 +49,25 @@ export default function BusStopPanel({
   schedules,
   address,
   reference,
+  direction,
   loadingLines,
   enrichmentWarning,
+  estimates,
+  liveStatus,
+  loadingScheduleLineId,
+  scheduleMessage,
   favoriteError,
   savingFavorite,
   onClose,
   onToggleFavorite,
   onSaveNickname,
   onSelectRoute,
+  onLoadSchedules,
 }: BusStopPanelProps) {
   const [nicknameDraft, setNicknameDraft] = useState(nickname)
+  const [expandedScheduleLineId, setExpandedScheduleLineId] = useState<string | null>(null)
   useEffect(() => setNicknameDraft(nickname), [nickname, stop.id])
+  useEffect(() => setExpandedScheduleLineId(null), [stop.id])
 
   const title =
     nickname.trim() ||
@@ -75,24 +105,42 @@ export default function BusStopPanel({
       <div className="bus-stop-detail-grid">
         <div>
           <span className="muted small">Sentido</span>
-          <div>{stop.direction || 'Sentido não informado'}</div>
+          <div>{direction || 'Sentido não informado'}</div>
         </div>
         <div>
           <span className="muted small">Previsão ao vivo</span>
-          <div>Indisponível</div>
+          <div className="bus-stop-estimates" aria-live="polite">
+            {liveStatus === 'loading' && estimates.length === 0
+              ? 'Consultando…'
+              : liveStatus === 'offline'
+                ? 'Previsão ao vivo indisponível offline'
+                : liveStatus === 'unavailable'
+                  ? 'Não foi possível consultar a previsão ao vivo.'
+                  : estimates.length > 0
+                    ? estimates.map((estimate, index) => (
+                        <span key={`${estimate.lineId || estimate.lineName || 'linha'}:${estimate.minutes}:${index}`}>
+                          {estimate.lineId || estimate.lineName
+                            ? `${estimate.lineId || estimate.lineName}: `
+                            : ''}
+                          {estimate.minutes} min
+                        </span>
+                      ))
+                    : 'Sem previsões disponíveis.'}
+          </div>
         </div>
       </div>
 
       <div className="stack" style={{ gap: 6 }}>
         <button
           type="button"
-          className={`small ${isFavorite ? 'on' : 'ghost'}`}
+          className={`small bus-stop-favorite-button${isFavorite ? ' on' : ''}`}
           onClick={onToggleFavorite}
           disabled={savingFavorite}
-          style={{ minHeight: 44, alignSelf: 'flex-start' }}
           aria-pressed={isFavorite}
+          aria-label={isFavorite ? 'Remover ponto dos favoritos' : 'Favoritar ponto'}
         >
-          {isFavorite ? 'Remover dos favoritos' : 'Favoritar ponto'}
+          <FavoriteStar active={isFavorite} />
+          {isFavorite ? 'Favorito' : 'Favoritar ponto'}
         </button>
         {isFavorite && (
           <form
@@ -132,19 +180,71 @@ export default function BusStopPanel({
         )}
         {lines.length > 0 ? (
           <div className="bus-stop-line-list">
-            {lines.map((line) => (
-              <button
-                key={`${line.id}:${line.ref || ''}`}
-                type="button"
-                className="small bus-stop-line-button"
-                onClick={() => line.ref && onSelectRoute(line.ref)}
-                disabled={!line.ref}
-                aria-label={line.ref ? `Mostrar paradas da linha ${line.ref} no mapa` : line.name}
-              >
-                {line.ref && <span className="bus-badge">{line.ref}</span>}
-                <span>{line.name}</span>
-              </button>
-            ))}
+            {lines.map((line) => {
+              const lineRef = line.ref || line.id
+              const lineKey = normalizeLineRef(lineRef)
+              const expanded = expandedScheduleLineId === lineKey
+              const lineSchedules = schedules.filter(
+                (schedule) => normalizeLineRef(schedule.lineId || '') === lineKey,
+              )
+              return (
+                <div key={`${line.id}:${line.ref || ''}`} className="bus-stop-line-entry">
+                  <div className="bus-stop-line-actions">
+                    <button
+                      type="button"
+                      className="small bus-stop-line-button"
+                      onClick={() => line.ref && onSelectRoute(line.ref)}
+                      disabled={!line.ref}
+                      aria-label={line.ref ? `Mostrar paradas da linha ${line.ref} no mapa` : line.name}
+                    >
+                      {line.ref && <span className="bus-badge">{line.ref}</span>}
+                      <span>{line.name}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="small ghost bus-stop-schedule-toggle"
+                      aria-expanded={expanded}
+                      onClick={() => {
+                        setExpandedScheduleLineId(expanded ? null : lineKey)
+                        if (!expanded) onLoadSchedules(line)
+                      }}
+                    >
+                      {expanded ? 'Ocultar horários' : 'Horários'}
+                    </button>
+                  </div>
+                  {expanded && (
+                    <div className="bus-stop-line-schedules" aria-live="polite">
+                      {lineSchedules.length > 0 ? (
+                        <>
+                          <div className="bus-stop-schedule-list">
+                            {lineSchedules.slice(0, 5).map((schedule, index) => (
+                              <span
+                                key={`${schedule.time}:${schedule.terminalName || ''}:${index}`}
+                                className="bus-stop-schedule"
+                              >
+                                <b>{schedule.time}</b>
+                                {schedule.terminalName && (
+                                  <span className="muted small">{schedule.terminalName}</span>
+                                )}
+                              </span>
+                            ))}
+                          </div>
+                          <div className="muted small">
+                            Partidas publicadas nos terminais; a passagem por este ponto não é calculada.
+                          </div>
+                        </>
+                      ) : loadingScheduleLineId === lineKey ? (
+                        <div className="muted small">Consultando horários da linha…</div>
+                      ) : scheduleMessage ? (
+                        <div className="muted small" role="status">{scheduleMessage}</div>
+                      ) : (
+                        <div className="muted small">Horários desta linha ainda não consultados.</div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )
+            })}
           </div>
         ) : !loadingLines ? (
           <div className="muted small">Linhas não identificadas para este ponto.</div>
@@ -154,22 +254,6 @@ export default function BusStopPanel({
         )}
       </div>
 
-      <div className="stack" style={{ gap: 6 }}>
-        <b>Horários programados</b>
-        {schedules.length > 0 ? (
-          <div className="bus-stop-schedule-list">
-            {schedules.slice(0, 8).map((schedule, index) => (
-              <span key={`${schedule.time}:${schedule.lineId || ''}:${index}`} className="bus-stop-schedule">
-                <b>{schedule.time}</b>
-                {schedule.lineId && <span className="muted small">Linha {schedule.lineId}</span>}
-                {schedule.direction && <span className="muted small">{schedule.direction}</span>}
-              </span>
-            ))}
-          </div>
-        ) : (
-          <div className="muted small">Horários programados não disponíveis para este ponto.</div>
-        )}
-      </div>
     </section>
   )
 }

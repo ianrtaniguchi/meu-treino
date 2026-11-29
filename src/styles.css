@@ -1348,11 +1348,12 @@ html[data-theme="dark"] .bus-stops-map .leaflet-tile-pane {
 .bus-stop-sheet {
   position: fixed;
   left: 50%;
-  bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom, 0px) + 22px);
+  bottom: calc(8px + var(--tabbar-h) + var(--sab) + 18px);
   z-index: 39;
   width: min(calc(100% - 24px), 620px);
-  max-height: min(52dvh, 420px);
+  max-height: min(58dvh, 460px);
   overflow-y: auto;
+  scroll-padding-bottom: 16px;
   transform: translateX(-50%);
   border-color: var(--accent);
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.3);
@@ -1368,13 +1369,52 @@ html[data-theme="dark"] .bus-stops-map .leaflet-tile-pane {
   flex-wrap: wrap;
   gap: 6px;
 }
+.bus-stop-line-list {
+  display: grid;
+}
+.bus-stop-line-entry {
+  min-width: 0;
+}
+.bus-stop-line-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
 .bus-stop-line-button {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   min-height: 44px;
+  min-width: 0;
+  flex: 1;
   max-width: 100%;
   text-align: left;
+}
+.bus-stop-line-button > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bus-stop-favorite-button,
+.bus-stop-schedule-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 44px;
+}
+.bus-stop-favorite-button {
+  align-self: flex-start;
+  padding-inline: 12px;
+}
+.bus-stop-line-schedules {
+  display: grid;
+  gap: 6px;
+  padding: 6px 0 4px 8px;
+}
+.bus-stop-estimates {
+  display: grid;
+  gap: 3px;
 }
 .bus-stop-schedule {
   display: inline-flex;

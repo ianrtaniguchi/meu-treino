@@ -169,12 +169,15 @@ export interface BusStopLineCache {
   lines: BusStopLine[]
   address?: string
   reference?: string
+  direction?: string
+  geocontrolStopId?: number
 }
 
 export interface BusStopSchedule {
   time: string
   lineId?: string
   direction?: string
+  terminalName?: string
 }
 
 export interface BusStopScheduleCache {

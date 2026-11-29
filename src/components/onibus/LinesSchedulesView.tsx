@@ -5,7 +5,9 @@ import 'leaflet/dist/leaflet.css'
 import {
   filterLines,
   listarPontosDeParada,
+  obterEstimativasPorOrigem,
   pesquisarPontosDeParada,
+  fetchSchedules,
   type GeocontrolJson,
 } from '../../services/ceturbService'
 import type { CeturbLine } from '../../types/ceturb'
@@ -33,9 +35,11 @@ import {
   getVisibleBusStops,
 } from './busStopViewport'
 import {
+  getGeocontrolEstimates,
   getGeocontrolBusStopLines,
   getGeocontrolProgrammedSchedules,
   getOsmBusStopLines,
+  getUpcomingCeturbSchedules,
   matchesGeocontrolStop,
   mergeBusStopLines,
   normalizeLineRef,
@@ -59,9 +63,11 @@ const QUICK_FILTERS = ['500', '501', '503', '506', '507', '508', 'Ifes', 'Aquavi
 
 interface Stop {
   id: number
+  ref: string
   name: string
   address: string
   reference: string
+  direction: string
   latitude?: number
   longitude?: number
 }
@@ -95,21 +101,24 @@ function recordsFrom(value: GeocontrolJson): Record<string, GeocontrolJson>[] {
 }
 
 function fieldValue(record: Record<string, GeocontrolJson>, keys: string[]): string {
-  const wanted = keys.map((key) => key.toLowerCase().replace(/[^a-z0-9]/g, ''))
-  for (const [key, value] of Object.entries(record)) {
-    const normalizedKey = key.toLowerCase().replace(/[^a-z0-9]/g, '')
-    if (!wanted.includes(normalizedKey) || value === null || typeof value === 'object') continue
-    return String(value)
+  for (const wanted of keys) {
+    const normalizedWanted = wanted.toLowerCase().replace(/[^a-z0-9]/g, '')
+    for (const [key, value] of Object.entries(record)) {
+      const normalizedKey = key.toLowerCase().replace(/[^a-z0-9]/g, '')
+      if (normalizedKey === normalizedWanted && value !== null && typeof value !== 'object') {
+        return String(value)
+      }
+    }
   }
   return ''
 }
 
 function toStop(record: Record<string, GeocontrolJson>): Stop | null {
   const idText = fieldValue(record, [
-    'id',
-    'pontoId',
-    'pontoDeParadaId',
     'idPontoDeParada',
+    'pontoDeParadaId',
+    'pontoId',
+    'id',
     'codigo',
     'codigoPonto',
   ])
@@ -121,11 +130,13 @@ function toStop(record: Record<string, GeocontrolJson>): Stop | null {
   const longitude = longitudeText ? Number(longitudeText) : Number.NaN
   return {
     id,
+    ref: fieldValue(record, ['codigoPonto', 'codigo', 'ref', 'numeroPonto']),
     name:
       fieldValue(record, ['nome', 'nomePonto', 'nomePontoDeParada', 'descricao']) ||
       `Ponto ${id}`,
     address: fieldValue(record, ['endereco', 'logradouro', 'rua', 'localizacao']),
     reference: fieldValue(record, ['referencia', 'pontoReferencia', 'complemento', 'bairro']),
+    direction: fieldValue(record, ['sentido', 'direcao', 'destino', 'descricaoSentido']),
     ...(Number.isFinite(latitude) && Math.abs(latitude) <= 90 ? { latitude } : {}),
     ...(Number.isFinite(longitude) && Math.abs(longitude) <= 180 ? { longitude } : {}),
   }
@@ -486,8 +497,13 @@ function LiveStopsView({ lines }: { lines: CeturbLine[] }) {
   const [busStopSchedules, setBusStopSchedules] = useState<BusStopSchedule[]>([])
   const [busStopAddress, setBusStopAddress] = useState('')
   const [busStopReference, setBusStopReference] = useState('')
+  const [busStopDirection, setBusStopDirection] = useState('')
   const [loadingBusStopLines, setLoadingBusStopLines] = useState(false)
   const [busStopEnrichmentWarning, setBusStopEnrichmentWarning] = useState<string | null>(null)
+  const [liveEstimates, setLiveEstimates] = useState<ReturnType<typeof getGeocontrolEstimates>>([])
+  const [liveStatus, setLiveStatus] = useState<'loading' | 'ready' | 'unavailable' | 'offline'>('loading')
+  const [loadingScheduleLineId, setLoadingScheduleLineId] = useState<string | null>(null)
+  const [scheduleMessage, setScheduleMessage] = useState<string | null>(null)
   const [activeRouteRef, setActiveRouteRef] = useState<string | null>(null)
   const [hasSearched, setHasSearched] = useState(false)
   const [savingFavorite, setSavingFavorite] = useState(false)
@@ -561,91 +577,166 @@ function LiveStopsView({ lines }: { lines: CeturbLine[] }) {
     const busStop = selectedBusStop
     if (!busStop) return
     let active = true
+    let estimateInterval: number | undefined
+    let estimateInFlight = false
+    let hasEstimateResponse = false
+    let geocontrolStopId: number | undefined
     const serviceDate = localServiceDate()
     const osmLines = getOsmBusStopLines(busStop, lines)
     setBusStopLines(osmLines)
     setBusStopSchedules([])
     setBusStopAddress('')
     setBusStopReference('')
+    setBusStopDirection('')
     setBusStopEnrichmentWarning(null)
+    setLiveEstimates([])
+    setLiveStatus(navigator.onLine ? 'loading' : 'offline')
     setLoadingBusStopLines(true)
 
-    const loadDetails = async () => {
+    const refreshEstimates = async (stopId: number) => {
+      if (!active || estimateInFlight) return
+      if (!navigator.onLine) {
+        setLiveStatus('offline')
+        return
+      }
+      estimateInFlight = true
+      if (!hasEstimateResponse) setLiveStatus('loading')
       try {
-        const [cachedLineData, cachedScheduleData] = await Promise.all([
+        const response = await obterEstimativasPorOrigem(stopId)
+        if (active) {
+          hasEstimateResponse = true
+          setLiveEstimates(getGeocontrolEstimates(response))
+          setLiveStatus('ready')
+        }
+      } catch {
+        if (active) setLiveStatus(navigator.onLine ? 'unavailable' : 'offline')
+      } finally {
+        estimateInFlight = false
+      }
+    }
+
+    const startEstimatePolling = (stopId: number) => {
+      geocontrolStopId = stopId
+      void refreshEstimates(stopId)
+      estimateInterval = window.setInterval(() => {
+        void refreshEstimates(stopId)
+      }, 30_000)
+    }
+
+    const onConnectionChange = () => {
+      if (!navigator.onLine) {
+        setLiveStatus('offline')
+        return
+      }
+      if (geocontrolStopId) void refreshEstimates(geocontrolStopId)
+    }
+    window.addEventListener('online', onConnectionChange)
+    window.addEventListener('offline', onConnectionChange)
+
+    const loadDetails = async () => {
+      let cachedLineData: BusStopLineCache | undefined
+      let candidateId: number | undefined
+      try {
+        const [lineData, cachedScheduleData] = await Promise.all([
           getCachedBusStopLines(busStop.id),
           getCachedBusStopSchedules(busStop.id, serviceDate),
         ])
+        cachedLineData = lineData
+        geocontrolStopId = cachedLineData?.geocontrolStopId
         const cachedLines = mergeBusStopLines(osmLines, cachedLineData?.lines || [])
         if (active) {
           setBusStopLines(cachedLines)
           setBusStopAddress(cachedLineData?.address || '')
           setBusStopReference(cachedLineData?.reference || '')
+          setBusStopDirection(cachedLineData?.direction || '')
           if (cachedScheduleData) setBusStopSchedules(cachedScheduleData.schedules)
         }
 
         if (!cachedLineData && osmLines.length > 0) {
           await cacheBusStopLines(busStop.id, osmLines, 'osm')
         }
-        if (cachedLineData?.source === 'geocontrol' || cachedLineData?.source === 'osm+geocontrol') {
-          return
+
+        candidateId = cachedLineData?.geocontrolStopId
+        let searchResponse: GeocontrolJson | null = null
+        let detailResponse: GeocontrolJson | null = null
+        let detailStop: Stop | undefined
+        if (navigator.onLine) {
+          try {
+            const searchText = busStop.ref || `${busStop.lat.toFixed(5)}, ${busStop.lon.toFixed(5)}`
+            searchResponse = await pesquisarPontosDeParada(searchText)
+            const candidate = stopsFrom(searchResponse).find((stop) =>
+              matchesGeocontrolStop(busStop, {
+                id: stop.id,
+                ref: stop.ref || undefined,
+                ...(stop.latitude !== undefined ? { latitude: stop.latitude } : {}),
+                ...(stop.longitude !== undefined ? { longitude: stop.longitude } : {}),
+              }),
+            )
+
+            if (candidate) {
+              candidateId = candidate.id
+              detailStop = candidate
+              detailResponse = await listarPontosDeParada([candidate.id])
+              detailStop =
+                stopsFrom(detailResponse).find((stop) => stop.id === candidate.id) || candidate
+            }
+          } catch {
+            if (active) {
+              setBusStopEnrichmentWarning(
+                'Não foi possível atualizar os dados Geocontrol; exibindo os dados salvos e do OSM.',
+              )
+            }
+          }
         }
 
-        const searchText = busStop.ref || `${busStop.lat.toFixed(5)}, ${busStop.lon.toFixed(5)}`
-        const searchResponse = await pesquisarPontosDeParada(searchText)
-        const candidate = stopsFrom(searchResponse).find((stop) =>
-          matchesGeocontrolStop(busStop, {
-            id: stop.id,
-            ...(stop.latitude !== undefined ? { latitude: stop.latitude } : {}),
-            ...(stop.longitude !== undefined ? { longitude: stop.longitude } : {}),
-          }),
-        )
-
-        if (!candidate) {
+        let mergedLines = mergeBusStopLines(osmLines, cachedLineData?.lines || [])
+        if (searchResponse || detailResponse) {
+          const geocontrolLines = mergeBusStopLines(
+            searchResponse ? getGeocontrolBusStopLines(searchResponse) : [],
+            detailResponse ? getGeocontrolBusStopLines(detailResponse) : [],
+          )
+          mergedLines = mergeBusStopLines(mergedLines, geocontrolLines)
+          const details = detailStop
+            ? {
+                address: detailStop.address || cachedLineData?.address,
+                reference: detailStop.reference || cachedLineData?.reference,
+                direction: detailStop.direction || cachedLineData?.direction,
+                geocontrolStopId: candidateId,
+              }
+            : { geocontrolStopId: candidateId }
           await cacheBusStopLines(
             busStop.id,
-            cachedLines,
-            cachedLines.length > 0 ? 'osm+geocontrol' : 'geocontrol',
+            mergedLines,
+            osmLines.length > 0 ? 'osm+geocontrol' : 'geocontrol',
+            Date.now(),
+            details,
           )
-          return
+
+          const schedules = [
+            ...(searchResponse ? getGeocontrolProgrammedSchedules(searchResponse) : []),
+            ...(detailResponse ? getGeocontrolProgrammedSchedules(detailResponse) : []),
+          ]
+          if (schedules.length > 0) {
+            await cacheBusStopSchedules(busStop.id, serviceDate, schedules)
+          }
+          if (active) {
+            setBusStopLines(mergedLines)
+            setBusStopAddress(detailStop?.address || cachedLineData?.address || '')
+            setBusStopReference(detailStop?.reference || cachedLineData?.reference || '')
+            setBusStopDirection(detailStop?.direction || cachedLineData?.direction || '')
+            const freshScheduleCache = await getCachedBusStopSchedules(busStop.id, serviceDate)
+            if (active) {
+              if (freshScheduleCache) setBusStopSchedules(freshScheduleCache.schedules)
+              setBusStopEnrichmentWarning(null)
+            }
+          }
         }
 
-        const detailResponse = await listarPontosDeParada([candidate.id])
-        const detailStop =
-          stopsFrom(detailResponse).find((stop) => stop.id === candidate.id) || candidate
-        const geocontrolLines = mergeBusStopLines(
-          getGeocontrolBusStopLines(searchResponse),
-          getGeocontrolBusStopLines(detailResponse),
-        )
-        const mergedLines = mergeBusStopLines(cachedLines, geocontrolLines)
-        await cacheBusStopLines(
-          busStop.id,
-          mergedLines,
-          osmLines.length > 0 ? 'osm+geocontrol' : 'geocontrol',
-          Date.now(),
-          { address: detailStop.address, reference: detailStop.reference },
-        )
-
-        const schedules = [
-          ...getGeocontrolProgrammedSchedules(searchResponse),
-          ...getGeocontrolProgrammedSchedules(detailResponse),
-        ]
-        const uniqueSchedules = [
-          ...new Map(
-            schedules.map((schedule) => [
-              `${schedule.time}:${schedule.lineId || ''}:${schedule.direction || ''}`,
-              schedule,
-            ]),
-          ).values(),
-        ]
-        if (uniqueSchedules.length > 0) {
-          await cacheBusStopSchedules(busStop.id, serviceDate, uniqueSchedules)
-        }
-        if (active) {
-          setBusStopLines(mergedLines)
-          setBusStopSchedules(uniqueSchedules)
-          setBusStopAddress(detailStop.address)
-          setBusStopReference(detailStop.reference)
+        if (candidateId) {
+          geocontrolStopId = candidateId
+          if (navigator.onLine) startEstimatePolling(candidateId)
+        } else if (active) {
+          setLiveStatus(navigator.onLine ? 'unavailable' : 'offline')
         }
       } catch {
         if (active) {
@@ -661,6 +752,9 @@ function LiveStopsView({ lines }: { lines: CeturbLine[] }) {
     void loadDetails()
     return () => {
       active = false
+      if (estimateInterval !== undefined) window.clearInterval(estimateInterval)
+      window.removeEventListener('online', onConnectionChange)
+      window.removeEventListener('offline', onConnectionChange)
     }
   }, [selectedBusStopId, lines])
   const search = (event: FormEvent<HTMLFormElement>) => {
@@ -716,6 +810,67 @@ function LiveStopsView({ lines }: { lines: CeturbLine[] }) {
       setFavoriteError(error instanceof Error ? error.message : 'Não foi possível salvar o apelido.')
     } finally {
       setSavingFavorite(false)
+    }
+  }
+
+  const loadSchedulesForLine = async (line: BusStopLine) => {
+    if (!selectedBusStop) return
+    const lineRef = line.ref || line.id
+    const lineKey = normalizeLineRef(lineRef)
+    setLoadingScheduleLineId(lineKey)
+    setScheduleMessage(null)
+    try {
+      const cached = await getCachedBusStopSchedules(selectedBusStop.id, localServiceDate())
+      if (!navigator.onLine) {
+        if (cached?.schedules.some(
+          (schedule) => normalizeLineRef(schedule.lineId || '') === lineKey,
+        )) {
+          setBusStopSchedules(cached.schedules)
+          setScheduleMessage('Exibindo horários salvos neste aparelho.')
+        } else {
+          setScheduleMessage('Horários programados indisponíveis offline para esta linha.')
+        }
+        return
+      }
+
+      const ceturbLine = lines.find(
+        (candidate) =>
+          normalizeLineRef(candidate.code) === lineKey ||
+          normalizeLineRef(candidate.id) === lineKey,
+      )
+      const bundle = await fetchSchedules(ceturbLine?.id || lineRef, {
+        lineName: line.name,
+      })
+      const upcoming = getUpcomingCeturbSchedules(bundle, lineRef)
+      await cacheBusStopSchedules(
+        selectedBusStop.id,
+        localServiceDate(),
+        upcoming,
+        Date.now(),
+        lineRef,
+      )
+      const refreshed = await getCachedBusStopSchedules(
+        selectedBusStop.id,
+        localServiceDate(),
+      )
+      if (refreshed) setBusStopSchedules(refreshed.schedules)
+      if (upcoming.length === 0) {
+        setScheduleMessage('Não há partidas restantes publicadas para esta linha hoje.')
+      } else {
+        setScheduleMessage(null)
+      }
+    } catch {
+      const cached = await getCachedBusStopSchedules(selectedBusStop.id, localServiceDate())
+      if (cached?.schedules.some(
+        (schedule) => normalizeLineRef(schedule.lineId || '') === lineKey,
+      )) {
+        setBusStopSchedules(cached.schedules)
+        setScheduleMessage('Não foi possível atualizar; exibindo os horários salvos.')
+      } else {
+        setScheduleMessage('Não foi possível carregar os horários programados desta linha.')
+      }
+    } finally {
+      setLoadingScheduleLineId(null)
     }
   }
 
@@ -804,14 +959,20 @@ function LiveStopsView({ lines }: { lines: CeturbLine[] }) {
           schedules={busStopSchedules}
           address={busStopAddress || selectedBusStop.street || ''}
           reference={busStopReference}
+          direction={busStopDirection || selectedBusStop.direction || ''}
           loadingLines={loadingBusStopLines}
           enrichmentWarning={busStopEnrichmentWarning}
+          estimates={liveEstimates}
+          liveStatus={liveStatus}
+          loadingScheduleLineId={loadingScheduleLineId}
+          scheduleMessage={scheduleMessage}
           favoriteError={favoriteError}
           savingFavorite={savingFavorite}
           onClose={() => setSelectedBusStop(null)}
           onToggleFavorite={() => void toggleFavorite()}
           onSaveNickname={(nickname) => void saveNickname(nickname)}
           onSelectRoute={showRouteStops}
+          onLoadSchedules={(line) => void loadSchedulesForLine(line)}
         />
       )}
 
