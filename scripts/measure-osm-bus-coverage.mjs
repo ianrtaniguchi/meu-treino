@@ -682,7 +682,7 @@ export function processOverpassData({ pointElements, routeElements, boundaryElem
     proximityDuplicates,
     compactPayloadBytes: payloadBytes,
     compactPayloadGzipBytes: gzipBytes,
-    compactPayload,
+    compactPayload: payload,
   }
 }
 

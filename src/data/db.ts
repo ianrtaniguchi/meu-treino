@@ -1,9 +1,9 @@
 import Dexie, { type Table } from 'dexie'
-import { TABLE_NAMES, type Backup, type BodyEntry, type Exercise, type Expense, type ExpenseLimit, type Food, type Meal, type OutboxEntry, type RecurringExpense, type Routine, type Session, type Setting, type Snapshot, type TableName } from './types'
+import { TABLE_NAMES, type Backup, type BodyEntry, type BusStop, type BusStopCacheMeta, type BusStopLineCache, type BusStopScheduleCache, type Exercise, type Expense, type ExpenseLimit, type Food, type Meal, type OutboxEntry, type RecurringExpense, type Routine, type Session, type Setting, type Snapshot, type TableName } from './types'
 
 export const DB_NAME = 'meu-treino'
 /** Versão do schema = schemaVersion gravado nos backups. */
-export const DB_VERSION = 4
+export const DB_VERSION = 5
 const PRE_EXPENSE_TABLE_NAMES: TableName[] = ['exercises', 'routines', 'sessions', 'foods', 'meals', 'body', 'settings']
 
 /** Configurações que fazem sentido sincronizar entre aparelhos (nunca PIN/Face ID/estado efêmero). */
@@ -113,6 +113,10 @@ export class AppDB extends Dexie {
   settings!: Table<Setting, string>
   snapshots!: Table<Snapshot, string>
   outbox!: Table<OutboxEntry, string>
+  busStops!: Table<BusStop, string>
+  busStopLineCache!: Table<BusStopLineCache, string>
+  busStopScheduleCache!: Table<BusStopScheduleCache, string>
+  busStopCacheMeta!: Table<BusStopCacheMeta, string>
 
   constructor() {
     super(DB_NAME)
@@ -193,6 +197,25 @@ export class AppDB extends Dexie {
       settings: 'key, updatedAt',
       snapshots: 'id, kind, createdAt',
       outbox: 'id, table, updatedAt',
+    })
+
+    this.version(5).stores({
+      exercises: 'id, category, name, updatedAt',
+      routines: 'id, updatedAt',
+      sessions: 'id, date, routineId, updatedAt',
+      foods: 'id, name, updatedAt',
+      meals: 'id, date, updatedAt',
+      body: 'id, date, updatedAt',
+      expenses: 'id, date, category, updatedAt',
+      expenseLimits: 'id, category, updatedAt',
+      recurringExpenses: 'id, category, dayOfMonth, updatedAt',
+      settings: 'key, updatedAt',
+      snapshots: 'id, kind, createdAt',
+      outbox: 'id, table, updatedAt',
+      busStops: 'id, ref, municipality, lat, lon',
+      busStopLineCache: 'id, stopId, queriedAt, source',
+      busStopScheduleCache: 'id, stopId, serviceDate, queriedAt',
+      busStopCacheMeta: 'key, datasetVersion, importedAt',
     })
 
     this.installSyncMiddleware()

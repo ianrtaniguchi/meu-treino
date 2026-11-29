@@ -133,6 +133,56 @@ export interface Snapshot {
   data: Backup
 }
 
+export interface BusStop {
+  id: string
+  lat: number
+  lon: number
+  municipality: string
+  name: string | null
+  ref: string | null
+  operator: 'pmv' | 'ceturb' | 'other' | null
+  shelter: boolean
+  direction: string | null
+  routeRefs: string[]
+}
+
+export interface BusStopLine {
+  id: string
+  name: string
+  ref?: string
+  operator?: string
+}
+
+export interface BusStopLineCache {
+  id: string
+  stopId: string
+  queriedAt: number
+  source: 'osm' | 'geocontrol' | 'osm+geocontrol'
+  lines: BusStopLine[]
+}
+
+export interface BusStopSchedule {
+  time: string
+  lineId?: string
+  direction?: string
+}
+
+export interface BusStopScheduleCache {
+  id: string
+  stopId: string
+  serviceDate: string
+  queriedAt: number
+  schedules: BusStopSchedule[]
+}
+
+export interface BusStopCacheMeta {
+  key: string
+  datasetVersion: string
+  importedAt: number
+  attribution: string
+  license: string
+}
+
 export const TABLE_NAMES = [
   'exercises',
   'routines',

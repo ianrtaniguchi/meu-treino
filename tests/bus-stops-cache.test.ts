@@ -1,0 +1,102 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { db } from '../src/data/db'
+import {
+  BUS_STOPS_ATTRIBUTION,
+  BUS_STOPS_LICENSE,
+  cacheBusStopLines,
+  cacheBusStopSchedules,
+  ensureBusStopsCached,
+  getCachedBusStopLines,
+  getCachedBusStopSchedules,
+  getCachedBusStops,
+  parseBusStopsAsset,
+} from '../src/data/busStops'
+import { BUS_STOP_DATASET_VERSION } from '../src/data/busStopDatasetVersion'
+
+const stopRow = [
+  'node/101',
+  -20.3155,
+  -40.3128,
+  'Vitória',
+  null,
+  '6052',
+  'ceturb',
+  false,
+  null,
+  ['500'],
+]
+
+function asset(overrides: Record<string, unknown> = {}) {
+  return {
+    version: BUS_STOP_DATASET_VERSION,
+    attribution: BUS_STOPS_ATTRIBUTION,
+    license: BUS_STOPS_LICENSE,
+    stops: [stopRow],
+    ...overrides,
+  }
+}
+
+beforeEach(async () => {
+  await db.delete()
+  await db.open()
+})
+
+describe('bus stop local cache', () => {
+  it('validates attribution and writes the compact OSM dataset into Dexie', async () => {
+    expect(() => parseBusStopsAsset(asset({ attribution: 'missing' }))).toThrow(/atribuição OSM/)
+
+    const fetchAsset = vi.fn(async () => new Response(JSON.stringify(asset()), { status: 200 }))
+    expect(await ensureBusStopsCached(fetchAsset)).toMatchObject({ status: 'downloaded' })
+    expect(await getCachedBusStops()).toEqual([
+      {
+        id: 'node/101',
+        lat: -20.3155,
+        lon: -40.3128,
+        municipality: 'Vitória',
+        name: null,
+        ref: '6052',
+        operator: 'ceturb',
+        shelter: false,
+        direction: null,
+        routeRefs: ['500'],
+      },
+    ])
+    expect(await db.busStopCacheMeta.get('bus-stops')).toMatchObject({
+      datasetVersion: BUS_STOP_DATASET_VERSION,
+      attribution: BUS_STOPS_ATTRIBUTION,
+      license: BUS_STOPS_LICENSE,
+    })
+
+    expect(await ensureBusStopsCached(fetchAsset)).toMatchObject({ status: 'cached' })
+    expect(fetchAsset).toHaveBeenCalledTimes(1)
+  })
+
+  it('retains cached points when the asset cannot be fetched offline', async () => {
+    await ensureBusStopsCached(async () => new Response(JSON.stringify(asset()), { status: 200 }))
+    await db.busStopCacheMeta.update('bus-stops', { datasetVersion: 'older-dataset' })
+
+    expect(await ensureBusStopsCached(async () => {
+      throw new TypeError('offline')
+    })).toMatchObject({ status: 'offline-cache', warning: 'offline' })
+    expect(await db.busStops.count()).toBe(1)
+  })
+
+  it('caches enriched lines and previously consulted schedules per stop', async () => {
+    const lines = [{ id: '500', name: 'Linha 500', ref: '500', operator: 'Ceturb' }]
+    const schedules = [{ time: '08:15', lineId: '500', direction: 'Terminal Centro' }]
+
+    await cacheBusStopLines('node/101', lines, 'geocontrol', 1_800_000_000_000)
+    await cacheBusStopSchedules('node/101', '2026-11-28', schedules, 1_800_000_000_001)
+
+    expect(await getCachedBusStopLines('node/101')).toMatchObject({
+      source: 'geocontrol',
+      queriedAt: 1_800_000_000_000,
+      lines,
+    })
+    expect(await getCachedBusStopSchedules('node/101', '2026-11-28')).toMatchObject({
+      serviceDate: '2026-11-28',
+      queriedAt: 1_800_000_000_001,
+      schedules,
+    })
+  })
+})

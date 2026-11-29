@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 const SCRIPT_PATH = fileURLToPath(
   new URL('../scripts/measure-osm-bus-coverage.mjs', import.meta.url),
 )
+const GENERATOR_PATH = fileURLToPath(new URL('../scripts/generate-bus-stops.mjs', import.meta.url))
 
 let inputDir = ''
 
@@ -133,6 +134,22 @@ afterEach(() => {
 })
 
 describe('raw Overpass bus coverage measurement', () => {
+  it('generates compact point records with attribution from raw Overpass files', () => {
+    writeInputFiles()
+    const outputFile = join(inputDir, 'generated', 'bus-stops.json')
+    const versionFile = join(inputDir, 'generated', 'dataset-version.ts')
+    execFileSync(process.execPath, [GENERATOR_PATH, inputDir, outputFile, versionFile], {
+      encoding: 'utf8',
+    })
+    const asset = JSON.parse(readFileSync(outputFile, 'utf8'))
+
+    expect(asset.stops).toHaveLength(3)
+    expect(asset.stops[0]).toHaveLength(10)
+    expect(asset.stops[0][0]).toMatch(/^(node|way)\//)
+    expect(asset.attribution).toBe('© OpenStreetMap contributors')
+    expect(asset.license).toBe('ODbL-1.0')
+  })
+
   it('deduplicates nearby stop/platform elements and counts typed route links and out-of-area points', () => {
     writeInputFiles()
     const output = execFileSync(process.execPath, [SCRIPT_PATH, inputDir], {
