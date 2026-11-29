@@ -1,7 +1,10 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { createElement } from 'react'
 import { describe, expect, it } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { SYNCABLE_SETTINGS } from '../src/data/db'
+import { parseBusStopsAsset } from '../src/data/busStops'
 import type { BusStop } from '../src/data/types'
 import BusStopPanel from '../src/components/onibus/BusStopPanel'
 import {
@@ -252,5 +255,60 @@ describe('bus stop detail helpers', () => {
       expect(html).not.toContain('7 min')
       expect(html).not.toContain('role="alert"')
     }
+  })
+
+  it('preserves OSM routeRefs from bus-stops.json and reports honestly when a stop has no linked lines', () => {
+    const rawAsset = JSON.parse(
+      readFileSync(resolve(process.cwd(), 'public', 'data', 'bus-stops.json'), 'utf8'),
+    )
+    const asset = parseBusStopsAsset(rawAsset)
+    const stop6147 = asset.stops.find((entry) => entry[5] === '6147')
+    const linkedStop = asset.stops.find((entry) => entry[9].length > 0)
+
+    expect(stop6147).toBeDefined()
+    expect(stop6147?.[9]).toEqual([])
+    expect(linkedStop).toBeDefined()
+
+    const linkedBusStop: BusStop = {
+      id: linkedStop![0],
+      lat: linkedStop![1],
+      lon: linkedStop![2],
+      municipality: linkedStop![3],
+      name: linkedStop![4],
+      ref: linkedStop![5],
+      operator: linkedStop![6],
+      shelter: linkedStop![7],
+      direction: linkedStop![8],
+      routeRefs: linkedStop![9],
+      street: linkedStop![10],
+    }
+    const resolvedLines = getOsmBusStopLines(linkedBusStop, [])
+    expect(resolvedLines.length).toBeGreaterThan(0)
+
+    const unlinkedHtml = renderToStaticMarkup(
+      createElement(BusStopPanel, {
+        stop: { ...stop, routeRefs: [] },
+        isFavorite: false,
+        nickname: '',
+        lines: [],
+        schedules: [],
+        direction: '',
+        loadingLines: false,
+        enrichmentWarning: null,
+        estimates: [],
+        liveStatus: 'ready',
+        loadingScheduleLineId: null,
+        scheduleMessage: null,
+        favoriteError: null,
+        savingFavorite: false,
+        onClose: () => {},
+        onToggleFavorite: () => {},
+        onSaveNickname: () => {},
+        onSelectRoute: () => {},
+        onLoadSchedules: () => {},
+      }),
+    )
+
+    expect(unlinkedHtml).toContain('Nenhuma linha vinculada a este ponto no OpenStreetMap ou no serviço.')
   })
 })

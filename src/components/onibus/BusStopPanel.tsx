@@ -253,7 +253,9 @@ export default function BusStopPanel({
             })}
           </div>
         ) : !loadingLines ? (
-          <div className="muted small">Linhas não identificadas para este ponto.</div>
+          <div className="muted small">
+            Nenhuma linha vinculada a este ponto no OpenStreetMap ou no serviço.
+          </div>
         ) : null}
         {enrichmentWarning && (
           <div className="muted small" role="status">{enrichmentWarning}</div>
