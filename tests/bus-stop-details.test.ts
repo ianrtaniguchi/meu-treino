@@ -1,5 +1,8 @@
+import { createElement } from 'react'
 import { describe, expect, it } from 'vitest'
+import { renderToStaticMarkup } from 'react-dom/server'
 import type { BusStop } from '../src/data/types'
+import BusStopPanel from '../src/components/onibus/BusStopPanel'
 import {
   getGeocontrolEstimates,
   getGeocontrolBusStopLines,
@@ -148,5 +151,71 @@ describe('bus stop detail helpers', () => {
       { time: '08:15', lineId: '500', terminalName: 'Terminal Centro' },
       { time: '09:00', lineId: '500', terminalName: 'Terminal Centro' },
     ])
+  })
+
+  it('sorts Ceturb terminal departures chronologically across terminals and single-digit hours', () => {
+    const bundle = normalizeScheduleBundle(
+      '0500',
+      [
+        {
+          Desc_Terminal: 'Terminal B',
+          Descricao_Hora: 'SÁBADO',
+          Descricao_Linha: 'Centro / Bairro',
+          Dt_Inicio: '01/01/2026',
+          Hora_Saida: '10:00',
+          Linha: '0500',
+          TP_Horario: 2,
+          Terminal_Seq: 2,
+          Tipo_Orientacao: '',
+        },
+        {
+          Desc_Terminal: 'Terminal A',
+          Descricao_Hora: 'SÁBADO',
+          Descricao_Linha: 'Centro / Bairro',
+          Dt_Inicio: '01/01/2026',
+          Hora_Saida: '8:45',
+          Linha: '0500',
+          TP_Horario: 2,
+          Terminal_Seq: 1,
+          Tipo_Orientacao: 'L',
+        },
+      ],
+      [],
+    )
+
+    // 2026-11-28 is a Saturday
+    expect(getUpcomingCeturbSchedules(bundle, '500', new Date(2026, 10, 28, 8, 0), 5)).toEqual([
+      { time: '8:45', lineId: '500', terminalName: 'Terminal A', direction: 'L' },
+      { time: '10:00', lineId: '500', terminalName: 'Terminal B' },
+    ])
+  })
+
+  it('clarifies terminal departure times and renders accessible favorite control in BusStopPanel', () => {
+    const html = renderToStaticMarkup(
+      createElement(BusStopPanel, {
+        stop,
+        isFavorite: false,
+        nickname: '',
+        lines: [{ id: '0500', name: 'Terminal A / Terminal B', ref: '500' }],
+        schedules: [],
+        direction: 'Centro',
+        loadingLines: false,
+        enrichmentWarning: null,
+        estimates: [],
+        liveStatus: 'ready',
+        loadingScheduleLineId: null,
+        scheduleMessage: null,
+        favoriteError: null,
+        savingFavorite: false,
+        onClose: () => {},
+        onToggleFavorite: () => {},
+        onSaveNickname: () => {},
+        onSelectRoute: () => {},
+        onLoadSchedules: () => {},
+      }),
+    )
+
+    expect(html).toContain('bus-stop-favorite-button')
+    expect(html).toContain('partidas do terminal, não horário de passagem neste ponto')
   })
 })

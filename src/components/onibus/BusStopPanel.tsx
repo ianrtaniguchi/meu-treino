@@ -17,7 +17,7 @@ interface BusStopPanelProps {
   estimates: GeocontrolEstimate[]
   liveStatus: 'loading' | 'ready' | 'unavailable' | 'offline'
   loadingScheduleLineId: string | null
-  scheduleMessage: string | null
+  scheduleMessage: { lineKey: string; text: string } | null
   favoriteError: string | null
   savingFavorite: boolean
   onClose: () => void
@@ -175,6 +175,9 @@ export default function BusStopPanel({
 
       <div className="stack" style={{ gap: 6 }}>
         <b>Linhas</b>
+        <div className="muted small">
+          Os horários das linhas são do quadro da Ceturb: partidas do terminal, não horário de passagem neste ponto.
+        </div>
         {loadingLines && lines.length === 0 && (
           <div className="muted small">Consultando vínculos disponíveis...</div>
         )}
@@ -187,6 +190,8 @@ export default function BusStopPanel({
               const lineSchedules = schedules.filter(
                 (schedule) => normalizeLineRef(schedule.lineId || '') === lineKey,
               )
+              const lineScheduleMessage =
+                scheduleMessage?.lineKey === lineKey ? scheduleMessage.text : null
               return (
                 <div key={`${line.id}:${line.ref || ''}`} className="bus-stop-line-entry">
                   <div className="bus-stop-line-actions">
@@ -229,14 +234,17 @@ export default function BusStopPanel({
                               </span>
                             ))}
                           </div>
+                          {lineScheduleMessage && loadingScheduleLineId !== lineKey && (
+                            <div className="muted small" role="status">{lineScheduleMessage}</div>
+                          )}
                           <div className="muted small">
-                            Partidas publicadas nos terminais; a passagem por este ponto não é calculada.
+                            Partidas de terminal (quadro da Ceturb), não horário de passagem neste ponto.
                           </div>
                         </>
                       ) : loadingScheduleLineId === lineKey ? (
                         <div className="muted small">Consultando horários da linha…</div>
-                      ) : scheduleMessage ? (
-                        <div className="muted small" role="status">{scheduleMessage}</div>
+                      ) : lineScheduleMessage ? (
+                        <div className="muted small" role="status">{lineScheduleMessage}</div>
                       ) : (
                         <div className="muted small">Horários desta linha ainda não consultados.</div>
                       )}

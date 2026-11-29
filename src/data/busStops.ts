@@ -188,7 +188,7 @@ export async function cacheBusStopSchedules(
 ): Promise<void> {
   const existing = await db.busStopScheduleCache.get(`${stopId}:${serviceDate}`)
   const normalize = (value: string | undefined) =>
-    (value || '').trim().toUpperCase().replace(/^0+(?=\d)/, '')
+    (value || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '').replace(/^0+(?=\d)/, '')
   const replacementKey = normalize(replaceLineId)
   const retained = (existing?.schedules || []).filter(
     (schedule) => !replacementKey || normalize(schedule.lineId) !== replacementKey,

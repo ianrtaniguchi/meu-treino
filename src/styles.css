@@ -1348,11 +1348,13 @@ html[data-theme="dark"] .bus-stops-map .leaflet-tile-pane {
 .bus-stop-sheet {
   position: fixed;
   left: 50%;
-  bottom: calc(8px + var(--tabbar-h) + var(--sab) + 18px);
+  bottom: calc(8px + var(--tabbar-h) + var(--sab) + 28px);
   z-index: 39;
   width: min(calc(100% - 24px), 620px);
-  max-height: min(58dvh, 460px);
+  max-height: min(56dvh, calc(100dvh - var(--sat) - var(--tabbar-h) - var(--sab) - 52px), 460px);
+  margin: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   scroll-padding-bottom: 16px;
   transform: translateX(-50%);
   border-color: var(--accent);
@@ -1360,7 +1362,7 @@ html[data-theme="dark"] .bus-stops-map .leaflet-tile-pane {
 }
 .bus-stop-detail-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
   gap: 8px 14px;
 }
 .bus-stop-line-list,
@@ -1402,6 +1404,8 @@ html[data-theme="dark"] .bus-stops-map .leaflet-tile-pane {
   justify-content: center;
   gap: 7px;
   min-height: 44px;
+  min-width: 44px;
+  flex-shrink: 0;
 }
 .bus-stop-favorite-button {
   align-self: flex-start;
@@ -1429,7 +1433,7 @@ html[data-theme="dark"] .bus-stops-map .leaflet-tile-pane {
   padding: 2px 7px;
   border-radius: 999px;
   background: var(--accent);
-  color: var(--accent-text);
+  color: var(--on-accent);
   font-size: 0.75rem;
   font-weight: 700;
 }
@@ -1481,7 +1485,7 @@ html[data-theme="dark"] .bus-stops-map .leaflet-tile-pane {
   border: 2px solid var(--surface);
   border-radius: 50%;
   background: var(--accent);
-  color: var(--accent-text);
+  color: var(--on-accent);
   font-size: 12px;
   font-weight: 700;
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.28);

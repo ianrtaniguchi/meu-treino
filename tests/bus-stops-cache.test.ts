@@ -110,6 +110,13 @@ describe('bus stop local cache', () => {
       1_800_000_000_002,
       '501',
     )
+    await cacheBusStopSchedules(
+      'node/101',
+      '2026-11-28',
+      [{ time: '09:10', lineId: '500', terminalName: 'Terminal Centro' }],
+      1_800_000_000_003,
+      '0500',
+    )
 
     expect(await getCachedBusStopLines('node/101')).toMatchObject({
       source: 'geocontrol',
@@ -122,10 +129,10 @@ describe('bus stop local cache', () => {
     })
     expect(await getCachedBusStopSchedules('node/101', '2026-11-28')).toMatchObject({
       serviceDate: '2026-11-28',
-      queriedAt: 1_800_000_000_002,
+      queriedAt: 1_800_000_000_003,
       schedules: [
-        ...schedules,
         { time: '08:45', lineId: '501', terminalName: 'Terminal Praia' },
+        { time: '09:10', lineId: '500', terminalName: 'Terminal Centro' },
       ],
     })
   })

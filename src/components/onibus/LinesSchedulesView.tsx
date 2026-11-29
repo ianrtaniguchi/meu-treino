@@ -503,7 +503,7 @@ function LiveStopsView({ lines }: { lines: CeturbLine[] }) {
   const [liveEstimates, setLiveEstimates] = useState<ReturnType<typeof getGeocontrolEstimates>>([])
   const [liveStatus, setLiveStatus] = useState<'loading' | 'ready' | 'unavailable' | 'offline'>('loading')
   const [loadingScheduleLineId, setLoadingScheduleLineId] = useState<string | null>(null)
-  const [scheduleMessage, setScheduleMessage] = useState<string | null>(null)
+  const [scheduleMessage, setScheduleMessage] = useState<{ lineKey: string; text: string } | null>(null)
   const [activeRouteRef, setActiveRouteRef] = useState<string | null>(null)
   const [hasSearched, setHasSearched] = useState(false)
   const [savingFavorite, setSavingFavorite] = useState(false)
@@ -591,6 +591,8 @@ function LiveStopsView({ lines }: { lines: CeturbLine[] }) {
     setBusStopEnrichmentWarning(null)
     setLiveEstimates([])
     setLiveStatus(navigator.onLine ? 'loading' : 'offline')
+    setLoadingScheduleLineId(null)
+    setScheduleMessage(null)
     setLoadingBusStopLines(true)
 
     const refreshEstimates = async (stopId: number) => {
@@ -826,9 +828,9 @@ function LiveStopsView({ lines }: { lines: CeturbLine[] }) {
           (schedule) => normalizeLineRef(schedule.lineId || '') === lineKey,
         )) {
           setBusStopSchedules(cached.schedules)
-          setScheduleMessage('Exibindo horários salvos neste aparelho.')
+          setScheduleMessage({ lineKey, text: 'Exibindo horários salvos neste aparelho.' })
         } else {
-          setScheduleMessage('Horários programados indisponíveis offline para esta linha.')
+          setScheduleMessage({ lineKey, text: 'Horários programados indisponíveis offline para esta linha.' })
         }
         return
       }
@@ -855,7 +857,7 @@ function LiveStopsView({ lines }: { lines: CeturbLine[] }) {
       )
       if (refreshed) setBusStopSchedules(refreshed.schedules)
       if (upcoming.length === 0) {
-        setScheduleMessage('Não há partidas restantes publicadas para esta linha hoje.')
+        setScheduleMessage({ lineKey, text: 'Não há partidas restantes publicadas para esta linha hoje.' })
       } else {
         setScheduleMessage(null)
       }
@@ -865,9 +867,9 @@ function LiveStopsView({ lines }: { lines: CeturbLine[] }) {
         (schedule) => normalizeLineRef(schedule.lineId || '') === lineKey,
       )) {
         setBusStopSchedules(cached.schedules)
-        setScheduleMessage('Não foi possível atualizar; exibindo os horários salvos.')
+        setScheduleMessage({ lineKey, text: 'Não foi possível atualizar; exibindo os horários salvos.' })
       } else {
-        setScheduleMessage('Não foi possível carregar os horários programados desta linha.')
+        setScheduleMessage({ lineKey, text: 'Não foi possível carregar os horários programados desta linha.' })
       }
     } finally {
       setLoadingScheduleLineId(null)

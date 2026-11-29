@@ -92,14 +92,22 @@ export function matchesGeocontrolStop(
 }
 
 function estimateMinutes(value: GeocontrolJson, key: string): number | null {
-  if (typeof value === 'number' && /minut|minute|eta/i.test(key)) {
-    return Number.isFinite(value) && value >= 0 ? Math.round(value) : null
+  if (typeof value === 'number') {
+    if (/minut|minute|eta/i.test(key)) {
+      return Number.isFinite(value) && value >= 0 ? Math.round(value) : null
+    }
+    if (/previsao|estimativa|tempo/i.test(key) && Number.isFinite(value) && value >= 0 && value <= 300) {
+      return Math.round(value)
+    }
+    return null
   }
   if (typeof value !== 'string') return null
   const text = value.trim()
   const explicitMinutes = /minut|minute|(^|[^a-z])min([^a-z]|$)/i.test(key)
   const match = text.match(/(\d+(?:[.,]\d+)?)\s*(?:min(?:uto)?s?|m\b)?/i)
-  if (!match || (!explicitMinutes && !/minut|minute|(^|\s)min(?:\s|$)/i.test(text))) return null
+  if (!match || (!explicitMinutes && !/(?:minut|minute|\d\s*min\b|(^|\s)min(?:\s|$))/i.test(text))) {
+    return null
+  }
   const minutes = Number(match[1].replace(',', '.'))
   return Number.isFinite(minutes) && minutes >= 0 ? Math.round(minutes) : null
 }
@@ -250,12 +258,20 @@ export function getUpcomingCeturbSchedules(
       terminal.departures
         .filter((departure) => departure.minutesFromMidnight >= currentMinutes)
         .map((departure) => ({
-          time: departure.time,
-          lineId,
-          terminalName: terminal.terminalName,
-          ...(departure.noteCode ? { direction: departure.noteCode } : {}),
+          minutesFromMidnight: departure.minutesFromMidnight,
+          schedule: {
+            time: departure.time,
+            lineId,
+            terminalName: terminal.terminalName,
+            ...(departure.noteCode ? { direction: departure.noteCode } : {}),
+          } satisfies BusStopSchedule,
         })),
     )
-    .sort((first, second) => first.time.localeCompare(second.time))
+    .sort(
+      (first, second) =>
+        first.minutesFromMidnight - second.minutesFromMidnight ||
+        first.schedule.time.localeCompare(second.schedule.time),
+    )
     .slice(0, limit)
+    .map((entry) => entry.schedule)
 }
