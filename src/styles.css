@@ -1351,11 +1351,47 @@ html[data-theme="dark"] .bus-stops-map .leaflet-tile-pane {
   bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom, 0px) + 22px);
   z-index: 39;
   width: min(calc(100% - 24px), 620px);
-  max-height: min(45dvh, 360px);
+  max-height: min(52dvh, 420px);
   overflow-y: auto;
   transform: translateX(-50%);
   border-color: var(--accent);
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.3);
+}
+.bus-stop-detail-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 14px;
+}
+.bus-stop-line-list,
+.bus-stop-schedule-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.bus-stop-line-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  max-width: 100%;
+  text-align: left;
+}
+.bus-stop-schedule {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 36px;
+  padding: 4px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--surface2);
+}
+.bus-stop-terminal-label {
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--accent-text);
+  font-size: 0.75rem;
+  font-weight: 700;
 }
 .bus-map-attribution {
   text-align: right;

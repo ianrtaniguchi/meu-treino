@@ -85,13 +85,21 @@ describe('bus stop local cache', () => {
     const lines = [{ id: '500', name: 'Linha 500', ref: '500', operator: 'Ceturb' }]
     const schedules = [{ time: '08:15', lineId: '500', direction: 'Terminal Centro' }]
 
-    await cacheBusStopLines('node/101', lines, 'geocontrol', 1_800_000_000_000)
+    await cacheBusStopLines(
+      'node/101',
+      lines,
+      'geocontrol',
+      1_800_000_000_000,
+      { address: 'Av. Vitória, 10', reference: 'Jucutuquara' },
+    )
     await cacheBusStopSchedules('node/101', '2026-11-28', schedules, 1_800_000_000_001)
 
     expect(await getCachedBusStopLines('node/101')).toMatchObject({
       source: 'geocontrol',
       queriedAt: 1_800_000_000_000,
       lines,
+      address: 'Av. Vitória, 10',
+      reference: 'Jucutuquara',
     })
     expect(await getCachedBusStopSchedules('node/101', '2026-11-28')).toMatchObject({
       serviceDate: '2026-11-28',

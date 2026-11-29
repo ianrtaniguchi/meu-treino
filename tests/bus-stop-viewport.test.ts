@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { clusterProjectedBusStops, getVisibleBusStops } from '../src/components/onibus/busStopViewport'
+import {
+  busStopDistanceMeters,
+  clusterProjectedBusStops,
+  getVisibleBusStops,
+} from '../src/components/onibus/busStopViewport'
 import type { BusStop } from '../src/data/types'
 
 const stop = (id: string, lat: number, lon: number): BusStop => ({
@@ -16,6 +20,11 @@ const stop = (id: string, lat: number, lon: number): BusStop => ({
 })
 
 describe('bus stop viewport rendering helpers', () => {
+  it('calculates the distance between stop coordinates in meters', () => {
+    expect(busStopDistanceMeters({ lat: 0, lon: 0 }, { lat: 0, lon: 0 })).toBe(0)
+    expect(busStopDistanceMeters({ lat: 0, lon: 0 }, { lat: 0, lon: 0.001 })).toBeCloseTo(111.2, 0)
+  })
+
   it('filters data to the current map viewport', () => {
     const visible = stop('visible', -20.3, -40.3)
     const outside = stop('outside', -20.5, -40.3)

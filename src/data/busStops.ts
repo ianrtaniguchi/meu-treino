@@ -152,8 +152,9 @@ export async function cacheBusStopLines(
   lines: BusStopLine[],
   source: BusStopLineCache['source'],
   queriedAt = Date.now(),
+  details: Pick<BusStopLineCache, 'address' | 'reference'> = {},
 ): Promise<void> {
-  await db.busStopLineCache.put({ id: stopId, stopId, lines, source, queriedAt })
+  await db.busStopLineCache.put({ id: stopId, stopId, lines, source, queriedAt, ...details })
 }
 
 export async function getCachedBusStopSchedules(

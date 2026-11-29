@@ -160,6 +160,8 @@ export interface BusStopLineCache {
   queriedAt: number
   source: 'osm' | 'geocontrol' | 'osm+geocontrol'
   lines: BusStopLine[]
+  address?: string
+  reference?: string
 }
 
 export interface BusStopSchedule {

@@ -19,6 +19,23 @@ export interface BusStopCluster {
   y: number
 }
 
+export interface Coordinates {
+  lat: number
+  lon: number
+}
+
+export function busStopDistanceMeters(first: Coordinates, second: Coordinates): number {
+  const radians = (degrees: number) => (degrees * Math.PI) / 180
+  const lat1 = radians(first.lat)
+  const lat2 = radians(second.lat)
+  const deltaLat = lat2 - lat1
+  const deltaLon = radians(second.lon - first.lon)
+  const haversine =
+    Math.sin(deltaLat / 2) ** 2 +
+    Math.cos(lat1) * Math.cos(lat2) * Math.sin(deltaLon / 2) ** 2
+  return 6_371_008.8 * 2 * Math.atan2(Math.sqrt(haversine), Math.sqrt(1 - haversine))
+}
+
 export function getVisibleBusStops(stops: BusStop[], bounds: GeographicBounds): BusStop[] {
   return stops.filter(
     (stop) =>

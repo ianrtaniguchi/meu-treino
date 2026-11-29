@@ -12,14 +12,27 @@ import {
 } from '../../services/ceturbService'
 import type { CeturbLine } from '../../types/ceturb'
 import {
+  cacheBusStopLines,
+  cacheBusStopSchedules,
   ensureBusStopsCached,
+  getCachedBusStopLines,
+  getCachedBusStopSchedules,
   getCachedBusStops,
 } from '../../data/busStops'
-import type { BusStop } from '../../data/types'
+import type { BusStop, BusStopLine, BusStopSchedule } from '../../data/types'
 import {
   clusterProjectedBusStops,
   getVisibleBusStops,
 } from './busStopViewport'
+import {
+  getGeocontrolBusStopLines,
+  getGeocontrolProgrammedSchedules,
+  getOsmBusStopLines,
+  matchesGeocontrolStop,
+  mergeBusStopLines,
+  normalizeLineRef,
+} from './busStopDetails'
+import BusStopPanel from './BusStopPanel'
 import LineDetailView from './LineDetailView'
 
 interface LinesSchedulesViewProps {
@@ -154,9 +167,17 @@ function StarIcon({ active }: { active: boolean }) {
 
 function BusStopsMap({
   selectedStop,
+  selectedBusStop,
+  activeRouteRef,
+  onSelectBusStop,
+  onClearRoute,
   favoriteIds,
 }: {
   selectedStop: Stop | null
+  selectedBusStop: BusStop | null
+  activeRouteRef: string | null
+  onSelectBusStop: (stop: BusStop) => void
+  onClearRoute: () => void
   favoriteIds: number[]
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null)
@@ -171,12 +192,19 @@ function BusStopsMap({
   const [mapVersion, setMapVersion] = useState(0)
   const [offline, setOffline] = useState(!navigator.onLine)
   const [tilesUnavailable, setTilesUnavailable] = useState(false)
+  const routeStops = useMemo(() => {
+    if (!activeRouteRef) return busStops
+    const activeRef = normalizeLineRef(activeRouteRef)
+    return busStops.filter((stop) =>
+      stop.routeRefs.some((ref) => normalizeLineRef(ref) === activeRef),
+    )
+  }, [activeRouteRef, busStops])
   const locatedStops = useMemo(() => {
-    if (!userLocation) return busStops
-    return busStops.filter(
+    if (!userLocation || activeRouteRef) return routeStops
+    return routeStops.filter(
       (stop) => L.latLng(userLocation).distanceTo([stop.lat, stop.lon]) <= 8000,
     )
-  }, [busStops, userLocation])
+  }, [activeRouteRef, routeStops, userLocation])
   const favoriteIdsKey = favoriteIds.join(',')
 
   useEffect(() => {
@@ -317,9 +345,12 @@ function BusStopsMap({
       const municipality = document.createElement('div')
       municipality.textContent = stop.municipality
       popup.append(title, municipality)
-      marker.bindPopup(popup).addTo(layer)
+      marker
+        .bindPopup(popup)
+        .on('click', () => onSelectBusStop(stop))
+        .addTo(layer)
     }
-  }, [locatedStops, favoriteIdsKey, mapVersion, userLocation])
+  }, [locatedStops, favoriteIdsKey, mapVersion, onSelectBusStop])
 
   useEffect(() => {
     const map = mapRef.current
@@ -330,6 +361,23 @@ function BusStopsMap({
       { duration: 0.6 },
     )
   }, [selectedStop?.id, selectedStop?.latitude, selectedStop?.longitude])
+
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map || !selectedBusStop) return
+    map.flyTo([selectedBusStop.lat, selectedBusStop.lon], Math.max(map.getZoom(), 15), {
+      duration: 0.6,
+    })
+  }, [selectedBusStop?.id, selectedBusStop?.lat, selectedBusStop?.lon])
+
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map || !activeRouteRef || routeStops.length === 0) return
+    map.fitBounds(
+      L.latLngBounds(routeStops.map((stop) => [stop.lat, stop.lon])),
+      { padding: [28, 28], maxZoom: 15 },
+    )
+  }, [activeRouteRef, routeStops])
 
   const centerOnUser = () => {
     if (!navigator.geolocation || locating) {
@@ -363,21 +411,29 @@ function BusStopsMap({
         <div>
           <b>Mapa de paradas</b>
           <div className="muted small" role={offline || tilesUnavailable ? 'status' : undefined}>
-            {busStops.length} pontos carregados
-            {userLocation ? ' · até 8 km' : ' · Grande Vitória'}
+            {activeRouteRef
+              ? `Linha ${activeRouteRef} · ${locatedStops.length} paradas OSM · traçado indisponível`
+              : `${busStops.length} pontos carregados${userLocation ? ' · até 8 km' : ' · Grande Vitória'}`}
             {offline ? ' · mapa sem conexão' : tilesUnavailable ? ' · mapa base indisponível' : ''}
           </div>
         </div>
-        <button
-          type="button"
-          className="small"
-          style={{ minHeight: 44 }}
-          disabled={locating}
-          onClick={centerOnUser}
-          aria-label="Mostrar pontos perto da minha localização"
-        >
-          {locating ? 'localizando…' : 'perto de mim'}
-        </button>
+        <div className="row" style={{ gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+          {activeRouteRef && (
+            <button type="button" className="small ghost" onClick={onClearRoute} style={{ minHeight: 44 }}>
+              Mapa completo
+            </button>
+          )}
+          <button
+            type="button"
+            className="small"
+            style={{ minHeight: 44 }}
+            disabled={locating}
+            onClick={centerOnUser}
+            aria-label="Mostrar pontos perto da minha localização"
+          >
+            {locating ? 'localizando…' : 'perto de mim'}
+          </button>
+        </div>
       </div>
       <div ref={containerRef} className="bus-stops-map" role="application" aria-label="Mapa interativo de paradas" />
       {loadError && <div className="small amber" role="status">{loadError}</div>}
@@ -385,7 +441,10 @@ function BusStopsMap({
       {busStops.length === 0 && !loadError && (
         <div className="muted small">Carregando os pontos do cache local...</div>
       )}
-      {userLocation && locatedStops.length === 0 && (
+      {activeRouteRef && locatedStops.length === 0 && (
+        <div className="muted small">Nenhuma parada OSM vinculada a esta linha está disponível no mapa.</div>
+      )}
+      {!activeRouteRef && userLocation && locatedStops.length === 0 && (
         <div className="muted small">Nenhum ponto encontrado no raio de 8 km.</div>
       )}
       <div className="muted small bus-map-attribution">
@@ -395,12 +454,27 @@ function BusStopsMap({
   )
 }
 
-function LiveStopsView() {
+function localServiceDate(): string {
+  const now = new Date()
+  const month = String(now.getMonth() + 1).padStart(2, '0')
+  const day = String(now.getDate()).padStart(2, '0')
+  return `${now.getFullYear()}-${month}-${day}`
+}
+
+function LiveStopsView({ lines }: { lines: CeturbLine[] }) {
   const [query, setQuery] = useState('')
   const [stops, setStops] = useState<Stop[]>([])
   const [favoriteIds, setFavoriteIds] = useState<number[]>(() => getFavoriteStopIds())
   const [favoriteStops, setFavoriteStops] = useState<Stop[]>([])
   const [selectedStop, setSelectedStop] = useState<Stop | null>(null)
+  const [selectedBusStop, setSelectedBusStop] = useState<BusStop | null>(null)
+  const [busStopLines, setBusStopLines] = useState<BusStopLine[]>([])
+  const [busStopSchedules, setBusStopSchedules] = useState<BusStopSchedule[]>([])
+  const [busStopAddress, setBusStopAddress] = useState('')
+  const [busStopReference, setBusStopReference] = useState('')
+  const [loadingBusStopLines, setLoadingBusStopLines] = useState(false)
+  const [busStopEnrichmentWarning, setBusStopEnrichmentWarning] = useState<string | null>(null)
+  const [activeRouteRef, setActiveRouteRef] = useState<string | null>(null)
   const [estimates, setEstimates] = useState<Record<string, GeocontrolJson>[]>([])
   const [hasSearched, setHasSearched] = useState(false)
   const [searching, setSearching] = useState(false)
@@ -411,6 +485,114 @@ function LiveStopsView() {
   const [refreshedAt, setRefreshedAt] = useState<Date | null>(null)
   const [refreshVersion, setRefreshVersion] = useState(0)
   const favoriteIdsKey = favoriteIds.join(',')
+
+  const selectedBusStopId = selectedBusStop?.id
+  useEffect(() => {
+    const busStop = selectedBusStop
+    if (!busStop) return
+    let active = true
+    const serviceDate = localServiceDate()
+    const osmLines = getOsmBusStopLines(busStop, lines)
+    setBusStopLines(osmLines)
+    setBusStopSchedules([])
+    setBusStopAddress('')
+    setBusStopReference('')
+    setBusStopEnrichmentWarning(null)
+    setLoadingBusStopLines(true)
+
+    const loadDetails = async () => {
+      try {
+        const [cachedLineData, cachedScheduleData] = await Promise.all([
+          getCachedBusStopLines(busStop.id),
+          getCachedBusStopSchedules(busStop.id, serviceDate),
+        ])
+        const cachedLines = mergeBusStopLines(osmLines, cachedLineData?.lines || [])
+        if (active) {
+          setBusStopLines(cachedLines)
+          setBusStopAddress(cachedLineData?.address || '')
+          setBusStopReference(cachedLineData?.reference || '')
+          if (cachedScheduleData) setBusStopSchedules(cachedScheduleData.schedules)
+        }
+
+        if (!cachedLineData && osmLines.length > 0) {
+          await cacheBusStopLines(busStop.id, osmLines, 'osm')
+        }
+        if (cachedLineData?.source === 'geocontrol' || cachedLineData?.source === 'osm+geocontrol') {
+          return
+        }
+
+        const searchText = busStop.ref || `${busStop.lat.toFixed(5)}, ${busStop.lon.toFixed(5)}`
+        const searchResponse = await pesquisarPontosDeParada(searchText)
+        const candidate = stopsFrom(searchResponse).find((stop) =>
+          matchesGeocontrolStop(busStop, {
+            id: stop.id,
+            ...(stop.latitude !== undefined ? { latitude: stop.latitude } : {}),
+            ...(stop.longitude !== undefined ? { longitude: stop.longitude } : {}),
+          }),
+        )
+
+        if (!candidate) {
+          await cacheBusStopLines(
+            busStop.id,
+            cachedLines,
+            cachedLines.length > 0 ? 'osm+geocontrol' : 'geocontrol',
+          )
+          return
+        }
+
+        const detailResponse = await listarPontosDeParada([candidate.id])
+        const detailStop =
+          stopsFrom(detailResponse).find((stop) => stop.id === candidate.id) || candidate
+        const geocontrolLines = mergeBusStopLines(
+          getGeocontrolBusStopLines(searchResponse),
+          getGeocontrolBusStopLines(detailResponse),
+        )
+        const mergedLines = mergeBusStopLines(cachedLines, geocontrolLines)
+        await cacheBusStopLines(
+          busStop.id,
+          mergedLines,
+          osmLines.length > 0 ? 'osm+geocontrol' : 'geocontrol',
+          Date.now(),
+          { address: detailStop.address, reference: detailStop.reference },
+        )
+
+        const schedules = [
+          ...getGeocontrolProgrammedSchedules(searchResponse),
+          ...getGeocontrolProgrammedSchedules(detailResponse),
+        ]
+        const uniqueSchedules = [
+          ...new Map(
+            schedules.map((schedule) => [
+              `${schedule.time}:${schedule.lineId || ''}:${schedule.direction || ''}`,
+              schedule,
+            ]),
+          ).values(),
+        ]
+        if (uniqueSchedules.length > 0) {
+          await cacheBusStopSchedules(busStop.id, serviceDate, uniqueSchedules)
+        }
+        if (active) {
+          setBusStopLines(mergedLines)
+          setBusStopSchedules(uniqueSchedules)
+          setBusStopAddress(detailStop.address)
+          setBusStopReference(detailStop.reference)
+        }
+      } catch {
+        if (active) {
+          setBusStopEnrichmentWarning(
+            'Não foi possível confirmar vínculos pela Geocontrol; os dados OSM permanecem disponíveis.',
+          )
+        }
+      } finally {
+        if (active) setLoadingBusStopLines(false)
+      }
+    }
+
+    void loadDetails()
+    return () => {
+      active = false
+    }
+  }, [selectedBusStopId, lines])
   useEffect(() => {
     let active = true
     const ids = favoriteIdsKey ? favoriteIdsKey.split(',').map(Number) : []
@@ -486,6 +668,7 @@ function LiveStopsView() {
     setSearchError(null)
     setHasSearched(true)
     setSelectedStop(null)
+    setSelectedBusStop(null)
     setEstimates([])
     try {
       setStops(stopsFrom(await pesquisarPontosDeParada(text)))
@@ -506,10 +689,24 @@ function LiveStopsView() {
   }
 
   const selectStop = useCallback((stop: Stop) => {
+    setSelectedBusStop(null)
+    setActiveRouteRef(null)
     setSelectedStop(stop)
     setEstimates([])
     setEstimateError(null)
     setRefreshedAt(null)
+  }, [])
+
+  const selectBusStop = useCallback((stop: BusStop) => {
+    setSelectedStop(null)
+    setSelectedBusStop(stop)
+    setActiveRouteRef(null)
+    setEstimates([])
+  }, [])
+
+  const showRouteStops = useCallback((ref: string) => {
+    setSelectedBusStop(null)
+    setActiveRouteRef(ref)
   }, [])
 
   return (
@@ -567,7 +764,28 @@ function LiveStopsView() {
         ) : null}
       </div>
 
-      <BusStopsMap selectedStop={selectedStop} favoriteIds={favoriteIds} />
+      <BusStopsMap
+        selectedStop={selectedStop}
+        selectedBusStop={selectedBusStop}
+        activeRouteRef={activeRouteRef}
+        onSelectBusStop={selectBusStop}
+        onClearRoute={() => setActiveRouteRef(null)}
+        favoriteIds={favoriteIds}
+      />
+
+      {selectedBusStop && (
+        <BusStopPanel
+          stop={selectedBusStop}
+          lines={busStopLines}
+          schedules={busStopSchedules}
+          address={busStopAddress}
+          reference={busStopReference}
+          loadingLines={loadingBusStopLines}
+          enrichmentWarning={busStopEnrichmentWarning}
+          onClose={() => setSelectedBusStop(null)}
+          onSelectRoute={showRouteStops}
+        />
+      )}
 
       {stops.length > 0 && (
         <div className="card stack">
@@ -782,7 +1000,7 @@ export default function LinesSchedulesView({
             Ao Vivo / Pontos
           </button>
         </div>
-        <LiveStopsView />
+        <LiveStopsView lines={lines} />
       </div>
     )
   }
