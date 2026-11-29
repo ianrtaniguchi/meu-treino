@@ -171,6 +171,11 @@ describe('outbox (fila de envio)', () => {
       dayOfMonth: 10,
       category: 'Moradia',
     })
+    await db.busStopFavorites.put({
+      id: 'node%2F6052',
+      stopId: 'node/6052',
+      nickname: 'Faculdade',
+    })
     await setSetting('expenseCategories', ['Alimentação', 'Moradia'])
     await waitPendingOutbox()
 
@@ -179,10 +184,14 @@ describe('outbox (fila de envio)', () => {
     expect(await db.expenses.count()).toBe(0)
     expect(await db.expenseLimits.count()).toBe(0)
     expect(await db.recurringExpenses.count()).toBe(0)
+    expect(await db.busStopFavorites.count()).toBe(0)
     expect(await db.settings.get('expenseCategories')).toBeUndefined()
     expect(await db.outbox.count()).toBe(0)
     expect((await listSnapshots())[0].data.tables.expenses).toMatchObject([
       { id: 'private-expense', amountCents: 3099 },
+    ])
+    expect((await listSnapshots())[0].data.tables.busStopFavorites).toMatchObject([
+      { id: 'node%2F6052', stopId: 'node/6052', nickname: 'Faculdade' },
     ])
     await waitPendingOutbox()
     expect(await cloud.adapter.fetchAll('another-uid')).toEqual([])
@@ -204,6 +213,11 @@ describe('outbox (fila de envio)', () => {
       dayOfMonth: 10,
       category: 'Moradia',
     })
+    await db.busStopFavorites.put({
+      id: 'node%2F6052',
+      stopId: 'node/6052',
+      nickname: 'Casa',
+    })
     await setSetting('expenseCategories', ['Alimentação', 'Moradia'])
     await waitPendingOutbox()
 
@@ -211,11 +225,14 @@ describe('outbox (fila de envio)', () => {
 
     const ownerRecords = await cloud.adapter.fetchAll('owner-uid')
     expect(ownerRecords.map((record) => record.table).sort()).toEqual([
+      'busStopFavorites',
       'expenseLimits',
       'expenses',
       'recurringExpenses',
       'settings',
     ])
+    expect(ownerRecords.find((record) => record.table === 'busStopFavorites')?.id)
+      .toBe('busStopFavorites:node%2F6052')
     expect(await cloud.adapter.fetchAll('another-uid')).toEqual([])
   })
 

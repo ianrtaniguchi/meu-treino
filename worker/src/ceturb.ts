@@ -14,6 +14,11 @@
 
 export const CETURB_ONIBUS_BASE_URL = 'https://api.onibus.ceturb.es.gov.br'
 export const CETURB_PARTIDAS_BASE_URL = 'https://api.partidas.ceturb.es.gov.br'
+/**
+ * Endpoints de previsão em tempo real da Geocontrol (gvbus-previsao.geocontrol.com.br).
+ * ATENÇÃO: estes endpoints NÃO são documentados publicamente e podem mudar ou ficar
+ * indisponíveis sem aviso prévio.
+ */
 export const GEOCONTROL_BASE_URL =
   'https://gvbus-previsao.geocontrol.com.br/pontual-previsao/Previsao'
 

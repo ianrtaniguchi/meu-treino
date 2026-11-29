@@ -33,7 +33,7 @@ export default defineConfig({
         ],
       },
       workbox: {
-        globPatterns: ['**/*.{js,css,html,png,svg,ico,webmanifest}'],
+        globPatterns: ['**/*.{js,css,html,json,png,svg,ico,webmanifest}'],
         globIgnores: ['**/push-sw.js'],
         importScripts: ['push-sw.js'],
         navigateFallback: `${base}index.html`,

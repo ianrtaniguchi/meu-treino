@@ -133,6 +133,69 @@ export interface Snapshot {
   data: Backup
 }
 
+export interface BusStop {
+  id: string
+  lat: number
+  lon: number
+  municipality: string
+  name: string | null
+  ref: string | null
+  operator: 'pmv' | 'ceturb' | 'other' | null
+  shelter: boolean
+  direction: string | null
+  routeRefs: string[]
+  isTerminal?: boolean
+  street?: string | null
+}
+
+export interface BusStopFavorite extends SyncMeta {
+  id: string
+  stopId: string
+  nickname: string
+}
+
+export interface BusStopLine {
+  id: string
+  name: string
+  ref?: string
+  operator?: string
+}
+
+export interface BusStopLineCache {
+  id: string
+  stopId: string
+  queriedAt: number
+  source: 'osm' | 'geocontrol' | 'osm+geocontrol'
+  lines: BusStopLine[]
+  address?: string
+  reference?: string
+  direction?: string
+  geocontrolStopId?: number
+}
+
+export interface BusStopSchedule {
+  time: string
+  lineId?: string
+  direction?: string
+  terminalName?: string
+}
+
+export interface BusStopScheduleCache {
+  id: string
+  stopId: string
+  serviceDate: string
+  queriedAt: number
+  schedules: BusStopSchedule[]
+}
+
+export interface BusStopCacheMeta {
+  key: string
+  datasetVersion: string
+  importedAt: number
+  attribution: string
+  license: string
+}
+
 export const TABLE_NAMES = [
   'exercises',
   'routines',
@@ -143,6 +206,7 @@ export const TABLE_NAMES = [
   'expenses',
   'expenseLimits',
   'recurringExpenses',
+  'busStopFavorites',
   'settings',
 ] as const
 export type TableName = (typeof TABLE_NAMES)[number]

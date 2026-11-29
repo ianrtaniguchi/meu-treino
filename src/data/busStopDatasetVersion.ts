@@ -1,0 +1,1 @@
+export const BUS_STOP_DATASET_VERSION = 'sha256:824e3dcd4964d719857cc9725b25fb0eb9fb85f59f0e1b27c7b46ba73ffa12fc'

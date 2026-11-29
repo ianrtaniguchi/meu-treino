@@ -42,7 +42,7 @@ export type GeocontrolJson =
   | boolean
   | null
   | GeocontrolJson[]
-  | { [key: string]: GeocontrolJson }
+  | { [key: string]: GeocontrolJson | undefined }
 
 /**
  * Fallback local com as principais linhas da Grande Vitória (Transcol + Aquaviário + Bike GV)
@@ -635,6 +635,11 @@ function getWorkerBaseUrl(override?: string): string {
   return (override ?? ASSISTANT_WORKER_URL ?? '').trim().replace(/\/+$/, '')
 }
 
+/**
+ * Proxy para os endpoints Geocontrol de previsão ao vivo e detalhes de paradas.
+ * ATENÇÃO: esses endpoints não são documentados publicamente e podem mudar sem aviso;
+ * o recurso pode ser desligado em Configurações (`geocontrolLiveEnabled`).
+ */
 async function postGeocontrol(
   endpoint: string,
   payload: Record<string, GeocontrolJson>,

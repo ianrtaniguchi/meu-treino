@@ -226,5 +226,12 @@ A aba **`~/assistente`** adiciona um coach técnico de calistenia e nutrição c
   - O histórico do chat fica na chave local `assistantHistory` (excluída do backup JSON, preservada ao importar backups e fora da sincronização com o Firestore), com botão **`$ limpar`** no topo da aba.
   - Veja o passo a passo completo de publicação das regras e deploy do Worker em [`worker/README.md`](worker/README.md) e configure a URL final em [`src/assistantConfig.ts`](src/assistantConfig.ts).
 
+## Ônibus (Mapa de Pontos, Ceturb-ES e Geocontrol)
+
+- **Mapa e busca offline de pontos**: os pontos da Grande Vitória ficam em [`public/data/bus-stops.json`](public/data/bus-stops.json) (derivados de dados do OpenStreetMap, atribuição `© OpenStreetMap contributors · ODbL`, cacheados localmente no Dexie). Os arquivos brutos locais em `data/osm-coverage/` são ignorados pelo Git.
+- **Quadro de horários da Ceturb-ES**: as APIs oficiais da Ceturb (`api.onibus.ceturb.es.gov.br` e `api.partidas.ceturb.es.gov.br`) informam **horários de partida nos terminais**, não o horário exato de passagem em cada ponto intermediário.
+- **Previsão ao vivo (Geocontrol)**: o proxy no Worker (`POST /geocontrol/*` → `https://gvbus-previsao.geocontrol.com.br/pontual-previsao/Previsao/...`) consulta estimativas em tempo real e dados complementares de paradas. **Atenção:** esses endpoints da Geocontrol **não são documentados publicamente e podem mudar ou ficar indisponíveis sem aviso**. Você pode ligar ou desligar esse recurso a qualquer momento em **Configurações → ônibus → previsão ao vivo (Geocontrol)** (padrão ligada). Quando desligada ou em caso de falha, o painel exibe **"Previsão ao vivo indisponível"**, sem erro e sem manter estimativas antigas.
+
+
 
 
