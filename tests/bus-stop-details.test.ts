@@ -226,10 +226,18 @@ describe('bus stop detail helpers', () => {
     expect(html).toContain('partidas do terminal, não horário de passagem neste ponto')
   })
 
-  it('shows "Previsão ao vivo indisponível" without stale estimates or errors when disabled, offline, or unavailable', () => {
+  it('shows the specific reason when live estimates cannot be shown and hides stale estimates', () => {
     expect(SYNCABLE_SETTINGS.has('geocontrolLiveEnabled')).toBe(true)
 
-    for (const liveStatus of ['disabled', 'unavailable', 'offline'] as const) {
+    const cases = [
+      { liveStatus: 'disabled', expected: 'Previsão desligada nas configurações' },
+      { liveStatus: 'auth-required', expected: 'Faça login' },
+      { liveStatus: 'no-match', expected: 'Sem correspondência para este ponto' },
+      { liveStatus: 'unavailable', expected: 'Serviço não respondeu' },
+      { liveStatus: 'offline', expected: 'Serviço não respondeu' },
+    ] as const
+
+    for (const { liveStatus, expected } of cases) {
       const html = renderToStaticMarkup(
         createElement(BusStopPanel, {
           stop,
@@ -241,6 +249,7 @@ describe('bus stop detail helpers', () => {
           loadingLines: false,
           enrichmentWarning: null,
           estimates: [{ lineId: '500', minutes: 7 }],
+          estimatesUpdatedAt: 1_795_951_800_000,
           liveStatus,
           loadingScheduleLineId: null,
           scheduleMessage: null,
@@ -254,10 +263,42 @@ describe('bus stop detail helpers', () => {
         }),
       )
 
-      expect(html).toContain('Previsão ao vivo indisponível')
+      expect(html).toContain(expected)
       expect(html).not.toContain('7 min')
+      expect(html).not.toContain('Última atualização:')
       expect(html).not.toContain('role="alert"')
     }
+  })
+
+  it('shows last updated timestamp when live estimate data is ready', () => {
+    const html = renderToStaticMarkup(
+      createElement(BusStopPanel, {
+        stop,
+        isFavorite: false,
+        nickname: '',
+        lines: [{ id: '0500', name: 'Terminal A / Terminal B', ref: '500' }],
+        schedules: [],
+        direction: 'Centro',
+        loadingLines: false,
+        enrichmentWarning: null,
+        estimates: [{ lineId: '500', minutes: 7 }],
+        estimatesUpdatedAt: new Date(2026, 10, 29, 8, 30).getTime(),
+        liveStatus: 'ready',
+        loadingScheduleLineId: null,
+        scheduleMessage: null,
+        favoriteError: null,
+        savingFavorite: false,
+        onClose: () => {},
+        onToggleFavorite: () => {},
+        onSaveNickname: () => {},
+        onSelectRoute: () => {},
+        onLoadSchedules: () => {},
+      }),
+    )
+
+    expect(html).toContain('500: 7 min')
+    expect(html).toContain('Última atualização:')
+    expect(html).toContain('29/11')
   })
 
   it('preserves OSM routeRefs from bus-stops.json and reports honestly when a stop has no linked lines', () => {

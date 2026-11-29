@@ -4,6 +4,7 @@ import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import {
   filterLines,
+  GeocontrolHttpError,
   listarPontosDeParada,
   obterEstimativasPorOrigem,
   pesquisarPontosDeParada,
@@ -41,6 +42,7 @@ import {
   getGeocontrolEstimates,
   getGeocontrolBusStopLines,
   getGeocontrolProgrammedSchedules,
+  getGeocontrolServerTimestamp,
   getOsmBusStopLines,
   getUpcomingCeturbSchedules,
   mergeBusStopLines,
@@ -49,7 +51,7 @@ import {
   type GeocontrolStopDetail,
 } from './busStopDetails'
 import { searchBusStops } from './busStopSearch'
-import BusStopPanel from './BusStopPanel'
+import BusStopPanel, { type LiveEstimateStatus } from './BusStopPanel'
 import LineDetailView from './LineDetailView'
 
 interface LinesSchedulesViewProps {
@@ -419,7 +421,8 @@ function LiveStopsView({ lines }: { lines: CeturbLine[] }) {
   const [busStopEnrichmentWarning, setBusStopEnrichmentWarning] = useState<string | null>(null)
   const geocontrolLiveSetting = useSetting<boolean>('geocontrolLiveEnabled', true)
   const [liveEstimates, setLiveEstimates] = useState<ReturnType<typeof getGeocontrolEstimates>>([])
-  const [liveStatus, setLiveStatus] = useState<'loading' | 'ready' | 'unavailable' | 'offline' | 'disabled'>('loading')
+  const [liveUpdatedAt, setLiveUpdatedAt] = useState<number | null>(null)
+  const [liveStatus, setLiveStatus] = useState<LiveEstimateStatus>('loading')
   const [loadingScheduleLineId, setLoadingScheduleLineId] = useState<string | null>(null)
   const [scheduleMessage, setScheduleMessage] = useState<{ lineKey: string; text: string } | null>(null)
   const [activeRouteRef, setActiveRouteRef] = useState<string | null>(null)
@@ -510,6 +513,7 @@ function LiveStopsView({ lines }: { lines: CeturbLine[] }) {
     setBusStopDirection('')
     setBusStopEnrichmentWarning(null)
     setLiveEstimates([])
+    setLiveUpdatedAt(null)
     setLiveStatus(
       liveWaiting
         ? 'loading'
@@ -527,6 +531,7 @@ function LiveStopsView({ lines }: { lines: CeturbLine[] }) {
       if (!active || estimateInFlight || !liveEnabled) return
       if (!navigator.onLine) {
         setLiveEstimates([])
+        setLiveUpdatedAt(null)
         setLiveStatus('offline')
         return
       }
@@ -537,12 +542,18 @@ function LiveStopsView({ lines }: { lines: CeturbLine[] }) {
         if (active) {
           hasEstimateResponse = true
           setLiveEstimates(getGeocontrolEstimates(response))
+          setLiveUpdatedAt(getGeocontrolServerTimestamp(response) ?? Date.now())
           setLiveStatus('ready')
         }
-      } catch {
+      } catch (error) {
         if (active) {
           setLiveEstimates([])
-          setLiveStatus(navigator.onLine ? 'unavailable' : 'offline')
+          setLiveUpdatedAt(null)
+          if (error instanceof GeocontrolHttpError && (error.status === 401 || error.status === 403)) {
+            setLiveStatus('auth-required')
+          } else {
+            setLiveStatus(navigator.onLine ? 'unavailable' : 'offline')
+          }
         }
       } finally {
         estimateInFlight = false
@@ -605,6 +616,8 @@ function LiveStopsView({ lines }: { lines: CeturbLine[] }) {
         let searchResponse: GeocontrolJson | null = null
         let detailResponse: GeocontrolJson | null = null
         let detailStop: GeocontrolStopDetail | undefined
+        let authFailed = false
+        let serviceFailed = false
         if (navigator.onLine) {
           try {
             if (candidateId) {
@@ -644,8 +657,12 @@ function LiveStopsView({ lines }: { lines: CeturbLine[] }) {
                 }
               }
             }
-          } catch {
-            // Endpoints da Geocontrol não são documentados publicamente; falha degrada sem erro visível.
+          } catch (error) {
+            if (error instanceof GeocontrolHttpError && (error.status === 401 || error.status === 403)) {
+              authFailed = true
+            } else {
+              serviceFailed = true
+            }
           }
         }
 
@@ -697,7 +714,16 @@ function LiveStopsView({ lines }: { lines: CeturbLine[] }) {
           if (navigator.onLine) startEstimatePolling(candidateId)
         } else if (active) {
           setLiveEstimates([])
-          setLiveStatus(navigator.onLine ? 'unavailable' : 'offline')
+          setLiveUpdatedAt(null)
+          setLiveStatus(
+            !navigator.onLine
+              ? 'offline'
+              : authFailed
+                ? 'auth-required'
+                : serviceFailed
+                  ? 'unavailable'
+                  : 'no-match',
+          )
         }
       } catch {
         if (active) {
@@ -923,6 +949,7 @@ function LiveStopsView({ lines }: { lines: CeturbLine[] }) {
           loadingLines={loadingBusStopLines}
           enrichmentWarning={busStopEnrichmentWarning}
           estimates={liveEstimates}
+          estimatesUpdatedAt={liveUpdatedAt}
           liveStatus={liveStatus}
           loadingScheduleLineId={loadingScheduleLineId}
           scheduleMessage={scheduleMessage}

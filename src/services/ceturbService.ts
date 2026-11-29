@@ -635,6 +635,16 @@ function getWorkerBaseUrl(override?: string): string {
   return (override ?? ASSISTANT_WORKER_URL ?? '').trim().replace(/\/+$/, '')
 }
 
+export class GeocontrolHttpError extends Error {
+  readonly status: number
+
+  constructor(status: number, message: string) {
+    super(message)
+    this.name = 'GeocontrolHttpError'
+    this.status = status
+  }
+}
+
 /**
  * Proxy para os endpoints Geocontrol de previsão ao vivo e detalhes de paradas.
  * ATENÇÃO: esses endpoints não são documentados publicamente e podem mudar sem aviso;
@@ -647,7 +657,7 @@ async function postGeocontrol(
 ): Promise<GeocontrolJson> {
   const workerUrl = getWorkerBaseUrl(options.workerBaseUrl)
   if (!workerUrl) {
-    throw new Error('O serviço de ônibus em tempo real não está configurado.')
+    throw new GeocontrolHttpError(503, 'O serviço de ônibus em tempo real não está configurado.')
   }
 
   const response = await (options.fetcher ?? fetch)(`${workerUrl}/geocontrol/${endpoint}`, {
@@ -660,7 +670,10 @@ async function postGeocontrol(
     cache: 'no-store',
   })
   if (!response.ok) {
-    throw new Error(`Falha ao consultar dados Geocontrol (${response.status}).`)
+    throw new GeocontrolHttpError(
+      response.status,
+      `Falha ao consultar dados Geocontrol (${response.status}).`,
+    )
   }
   return (await response.json()) as GeocontrolJson
 }
