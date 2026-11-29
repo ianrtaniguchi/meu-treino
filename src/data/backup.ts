@@ -42,7 +42,13 @@ export function parseBackup(text: string): Backup {
   if (!raw.tables || typeof raw.tables !== 'object') throw new BackupError('Backup sem tabelas.')
   const tables = {} as Backup['tables']
   for (const t of TABLE_NAMES) {
-    const rows = raw.tables[t] ?? (v < 4 && ['expenses', 'expenseLimits', 'recurringExpenses'].includes(t) ? [] : undefined)
+    const rows =
+      raw.tables[t] ??
+      (v < 4 && ['expenses', 'expenseLimits', 'recurringExpenses'].includes(t)
+        ? []
+        : t === 'busStopFavorites' && v < 6
+          ? []
+          : undefined)
     if (!Array.isArray(rows)) throw new BackupError(`Tabela "${t}" ausente ou inválida.`)
     const pk = pkOf(t)
     for (const r of rows) {
@@ -111,6 +117,17 @@ export function parseBackup(text: string): Backup {
       recurring.dayOfMonth > 31
     ) {
       throw new BackupError('Gasto fixo inválido no backup.')
+    }
+    for (const favorite of tables.busStopFavorites) {
+      if (
+        typeof favorite.stopId !== 'string' ||
+        !/^(node|way)\/[1-9]\d*$/.test(favorite.stopId) ||
+        favorite.id !== encodeURIComponent(favorite.stopId) ||
+        typeof favorite.nickname !== 'string' ||
+        favorite.nickname.length > 40
+      ) {
+        throw new BackupError('Favorito de ponto de ônibus inválido no backup.')
+      }
     }
   }
   // Migrações de backups antigos (espelham as do Dexie)

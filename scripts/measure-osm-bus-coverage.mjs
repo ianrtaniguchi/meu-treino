@@ -598,6 +598,7 @@ function compactPayload(stops) {
       hasShelter(tags),
       firstTag(tags, DIRECTION_TAGS) || null,
       [...stop.routeRefs].sort(),
+      firstTag(tags, ['addr:street', 'addr:place', 'addr:suburb']) || null,
     ]
   })
 }

@@ -37,6 +37,11 @@ async function fill() {
     dayOfMonth: 10,
     category: 'Moradia',
   })
+  await db.busStopFavorites.add({
+    id: 'node%2F101',
+    stopId: 'node/101',
+    nickname: 'Faculdade',
+  })
   await setSetting('goals', { kcal: 2000, p: 100, c: 200, g: 60 })
   await setSetting('expenseCategories', ['Alimentação', 'Moradia'])
 }
@@ -87,6 +92,7 @@ describe('migração de schema', () => {
     expect(b.tables.expenses).toEqual([])
     expect(b.tables.expenseLimits).toEqual([])
     expect(b.tables.recurringExpenses).toEqual([])
+    expect(b.tables.busStopFavorites).toEqual([])
   })
 })
 
@@ -122,6 +128,9 @@ describe('exportar → importar', () => {
     expect(exported.tables.expenses).toHaveLength(1)
     expect(exported.tables.expenseLimits).toHaveLength(1)
     expect(exported.tables.recurringExpenses).toHaveLength(1)
+    expect(exported.tables.busStopFavorites).toMatchObject([
+      { id: 'node%2F101', stopId: 'node/101', nickname: 'Faculdade' },
+    ])
     expect(exported.tables.settings.find((row) => row.key === 'expenseCategories')?.value).toEqual(['Alimentação', 'Moradia'])
     const text = JSON.stringify(exported)
 

@@ -3,6 +3,7 @@ import { BUS_STOP_DATASET_VERSION } from './busStopDatasetVersion'
 import type {
   BusStop,
   BusStopCacheMeta,
+  BusStopFavorite,
   BusStopLine,
   BusStopLineCache,
   BusStopSchedule,
@@ -24,6 +25,7 @@ type CompactStop = [
   boolean,
   string | null,
   string[],
+  string | null,
 ]
 
 interface BusStopsAsset {
@@ -43,7 +45,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function isCompactStop(value: unknown): value is CompactStop {
-  if (!Array.isArray(value) || value.length !== 10) return false
+  if (!Array.isArray(value) || value.length !== 11) return false
   return (
     typeof value[0] === 'string' &&
     /^(node|way)\/[1-9]\d*$/.test(value[0]) &&
@@ -60,7 +62,8 @@ function isCompactStop(value: unknown): value is CompactStop {
     typeof value[7] === 'boolean' &&
     (value[8] === null || typeof value[8] === 'string') &&
     Array.isArray(value[9]) &&
-    value[9].every((ref) => typeof ref === 'string')
+    value[9].every((ref) => typeof ref === 'string') &&
+    (value[10] === null || typeof value[10] === 'string')
   )
 }
 
@@ -86,8 +89,8 @@ export function parseBusStopsAsset(value: unknown): BusStopsAsset {
   }
 }
 
-function toBusStop([id, lat, lon, municipality, name, ref, operator, shelter, direction, routeRefs]: CompactStop): BusStop {
-  return { id, lat, lon, municipality, name, ref, operator, shelter, direction, routeRefs }
+function toBusStop([id, lat, lon, municipality, name, ref, operator, shelter, direction, routeRefs, street]: CompactStop): BusStop {
+  return { id, lat, lon, municipality, name, ref, operator, shelter, direction, routeRefs, street }
 }
 
 async function saveAsset(asset: BusStopsAsset): Promise<void> {
@@ -178,4 +181,34 @@ export async function cacheBusStopSchedules(
     queriedAt,
   }
   await db.busStopScheduleCache.put(entry)
+}
+
+export function busStopFavoriteRecordId(stopId: string): string {
+  return encodeURIComponent(stopId)
+}
+
+export async function listBusStopFavorites(): Promise<BusStopFavorite[]> {
+  return db.busStopFavorites.toArray()
+}
+
+export async function saveBusStopFavorite(stopId: string, nickname: string): Promise<void> {
+  if (!/^(node|way)\/[1-9]\d*$/.test(stopId)) {
+    throw new Error('O identificador do ponto de ônibus é inválido.')
+  }
+  const cleanNickname = nickname.trim()
+  if (cleanNickname.length > 40) {
+    throw new Error('O apelido pode ter no máximo 40 caracteres.')
+  }
+  const id = busStopFavoriteRecordId(stopId)
+  await db.busStopFavorites.put({
+    id,
+    stopId,
+    nickname: cleanNickname,
+    updatedAt: Date.now(),
+    deleted: false,
+  })
+}
+
+export async function removeBusStopFavorite(stopId: string): Promise<void> {
+  await db.busStopFavorites.delete(busStopFavoriteRecordId(stopId))
 }

@@ -1,29 +1,48 @@
+import { useEffect, useState } from 'react'
 import type { BusStop, BusStopLine, BusStopSchedule } from '../../data/types'
 
 interface BusStopPanelProps {
   stop: BusStop
+  isFavorite: boolean
+  nickname: string
   lines: BusStopLine[]
   schedules: BusStopSchedule[]
   address?: string
   reference?: string
   loadingLines: boolean
   enrichmentWarning: string | null
+  favoriteError: string | null
+  savingFavorite: boolean
   onClose: () => void
+  onToggleFavorite: () => void
+  onSaveNickname: (nickname: string) => void
   onSelectRoute: (ref: string) => void
 }
 
 export default function BusStopPanel({
   stop,
+  isFavorite,
+  nickname,
   lines,
   schedules,
   address,
   reference,
   loadingLines,
   enrichmentWarning,
+  favoriteError,
+  savingFavorite,
   onClose,
+  onToggleFavorite,
+  onSaveNickname,
   onSelectRoute,
 }: BusStopPanelProps) {
-  const title = stop.name || (stop.ref ? `Ponto #${stop.ref}` : 'Ponto sem identificação')
+  const [nicknameDraft, setNicknameDraft] = useState(nickname)
+  useEffect(() => setNicknameDraft(nickname), [nickname, stop.id])
+
+  const title =
+    nickname.trim() ||
+    stop.name ||
+    (stop.ref ? `Ponto #${stop.ref}` : 'Ponto sem identificação')
   const place = [address, reference].filter(Boolean).join(' · ')
   const addressSummary = [
     place || 'Endereço não informado',
@@ -62,6 +81,48 @@ export default function BusStopPanel({
           <span className="muted small">Previsão ao vivo</span>
           <div>Indisponível</div>
         </div>
+      </div>
+
+      <div className="stack" style={{ gap: 6 }}>
+        <button
+          type="button"
+          className={`small ${isFavorite ? 'on' : 'ghost'}`}
+          onClick={onToggleFavorite}
+          disabled={savingFavorite}
+          style={{ minHeight: 44, alignSelf: 'flex-start' }}
+          aria-pressed={isFavorite}
+        >
+          {isFavorite ? 'Remover dos favoritos' : 'Favoritar ponto'}
+        </button>
+        {isFavorite && (
+          <form
+            className="row"
+            style={{ gap: 8 }}
+            onSubmit={(event) => {
+              event.preventDefault()
+              onSaveNickname(nicknameDraft)
+            }}
+          >
+            <input
+              type="text"
+              value={nicknameDraft}
+              onChange={(event) => setNicknameDraft(event.target.value)}
+              placeholder="Ex.: Faculdade ou Casa"
+              aria-label="Apelido do ponto favorito"
+              maxLength={40}
+              style={{ minHeight: 44, flex: 1, minWidth: 0 }}
+            />
+            <button
+              type="submit"
+              className="small"
+              disabled={savingFavorite || nicknameDraft.trim() === nickname.trim()}
+              style={{ minHeight: 44 }}
+            >
+              Salvar
+            </button>
+          </form>
+        )}
+        {favoriteError && <div className="small red" role="alert">{favoriteError}</div>}
       </div>
 
       <div className="stack" style={{ gap: 6 }}>

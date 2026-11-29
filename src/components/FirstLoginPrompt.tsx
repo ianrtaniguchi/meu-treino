@@ -86,6 +86,9 @@ export default function FirstLoginPrompt({
                   <div>
                     <b>{local.routines}</b> <span className="muted small">rotinas</span>
                   </div>
+                  <div>
+                    <b>{local.busStopFavorites}</b> <span className="muted small">pontos favoritos</span>
+                  </div>
                 </div>
               </div>
 
@@ -103,6 +106,9 @@ export default function FirstLoginPrompt({
                   </div>
                   <div>
                     <b>{cloud.routines}</b> <span className="muted small">rotinas</span>
+                  </div>
+                  <div>
+                    <b>{cloud.busStopFavorites}</b> <span className="muted small">pontos favoritos</span>
                   </div>
                 </div>
               </div>

@@ -1,13 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { useLiveQuery } from 'dexie-react-hooks'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import {
   filterLines,
-  getFavoriteStopIds,
   listarPontosDeParada,
-  obterEstimativasPorOrigem,
   pesquisarPontosDeParada,
-  toggleFavoriteStopId,
   type GeocontrolJson,
 } from '../../services/ceturbService'
 import type { CeturbLine } from '../../types/ceturb'
@@ -18,9 +16,19 @@ import {
   getCachedBusStopLines,
   getCachedBusStopSchedules,
   getCachedBusStops,
+  removeBusStopFavorite,
+  saveBusStopFavorite,
 } from '../../data/busStops'
-import type { BusStop, BusStopLine, BusStopSchedule } from '../../data/types'
+import { db } from '../../data/db'
+import type {
+  BusStop,
+  BusStopFavorite,
+  BusStopLine,
+  BusStopLineCache,
+  BusStopSchedule,
+} from '../../data/types'
 import {
+  busStopDistanceMeters,
   clusterProjectedBusStops,
   getVisibleBusStops,
 } from './busStopViewport'
@@ -32,6 +40,7 @@ import {
   mergeBusStopLines,
   normalizeLineRef,
 } from './busStopDetails'
+import { searchBusStops } from './busStopSearch'
 import BusStopPanel from './BusStopPanel'
 import LineDetailView from './LineDetailView'
 
@@ -137,20 +146,6 @@ function SearchIcon() {
   )
 }
 
-function RefreshIcon() {
-  return (
-    <svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none">
-      <path
-        d="M20 7v5h-5M4.6 9a7.5 7.5 0 0 1 12.8-2L20 12M4 17v-5h5m10.4 3a7.5 7.5 0 0 1-12.8 2L4 12"
-        stroke="currentColor"
-        strokeWidth="1.7"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  )
-}
-
 function StarIcon({ active }: { active: boolean }) {
   return (
     <svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18">
@@ -166,19 +161,21 @@ function StarIcon({ active }: { active: boolean }) {
 }
 
 function BusStopsMap({
-  selectedStop,
+  busStops,
+  loadError,
   selectedBusStop,
   activeRouteRef,
   onSelectBusStop,
   onClearRoute,
-  favoriteIds,
+  favorites,
 }: {
-  selectedStop: Stop | null
+  busStops: BusStop[]
+  loadError: string
   selectedBusStop: BusStop | null
   activeRouteRef: string | null
   onSelectBusStop: (stop: BusStop) => void
   onClearRoute: () => void
-  favoriteIds: number[]
+  favorites: BusStopFavorite[]
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const mapRef = useRef<L.Map | null>(null)
@@ -187,11 +184,13 @@ function BusStopsMap({
   const [locating, setLocating] = useState(false)
   const [mapError, setMapError] = useState('')
   const [userLocation, setUserLocation] = useState<[number, number] | null>(null)
-  const [busStops, setBusStops] = useState<BusStop[]>([])
-  const [loadError, setLoadError] = useState('')
   const [mapVersion, setMapVersion] = useState(0)
   const [offline, setOffline] = useState(!navigator.onLine)
   const [tilesUnavailable, setTilesUnavailable] = useState(false)
+  const favoriteByStopId = useMemo(
+    () => new Map(favorites.map((favorite) => [favorite.stopId, favorite])),
+    [favorites],
+  )
   const routeStops = useMemo(() => {
     if (!activeRouteRef) return busStops
     const activeRef = normalizeLineRef(activeRouteRef)
@@ -201,11 +200,29 @@ function BusStopsMap({
   }, [activeRouteRef, busStops])
   const locatedStops = useMemo(() => {
     if (!userLocation || activeRouteRef) return routeStops
-    return routeStops.filter(
+    const nearby = routeStops.filter(
       (stop) => L.latLng(userLocation).distanceTo([stop.lat, stop.lon]) <= 8000,
     )
-  }, [activeRouteRef, routeStops, userLocation])
-  const favoriteIdsKey = favoriteIds.join(',')
+    const included = new Set(nearby.map((stop) => stop.id))
+    for (const stop of routeStops) {
+      if (favoriteByStopId.has(stop.id)) included.add(stop.id)
+    }
+    return routeStops.filter((stop) => included.has(stop.id))
+  }, [activeRouteRef, favoriteByStopId, routeStops, userLocation])
+  const nearbyStops = useMemo(() => {
+    if (!userLocation) return []
+    return busStops
+      .map((stop) => ({
+        stop,
+        distance: busStopDistanceMeters(
+          { lat: userLocation[0], lon: userLocation[1] },
+          { lat: stop.lat, lon: stop.lon },
+        ),
+      }))
+      .filter(({ distance }) => distance <= 8000)
+      .sort((first, second) => first.distance - second.distance)
+      .slice(0, 5)
+  }, [busStops, userLocation])
 
   useEffect(() => {
     const node = containerRef.current
@@ -241,32 +258,6 @@ function BusStopsMap({
   }, [])
 
   useEffect(() => {
-    let active = true
-    void ensureBusStopsCached()
-      .then(async (result) => {
-        const cachedStops = await getCachedBusStops()
-        if (!active) return
-        setBusStops(cachedStops)
-        setLoadError('')
-        if (result.status === 'offline-cache' && result.warning) {
-          setLoadError(`Usando os pontos salvos neste aparelho. ${result.warning}`)
-        }
-      })
-      .catch((error: unknown) => {
-        if (active) {
-          setLoadError(
-            error instanceof Error
-              ? error.message
-              : 'Não foi possível carregar o mapa de pontos de ônibus.',
-          )
-        }
-      })
-    return () => {
-      active = false
-    }
-  }, [])
-
-  useEffect(() => {
     const updateOnlineState = () => setOffline(!navigator.onLine)
     window.addEventListener('online', updateOnlineState)
     window.addEventListener('offline', updateOnlineState)
@@ -297,13 +288,47 @@ function BusStopsMap({
       east: currentBounds.getEast(),
       west: currentBounds.getWest(),
     })
-    const projected = visibleStops.map((stop) => ({
+    const visibleFavorites = visibleStops.filter((stop) => favoriteByStopId.has(stop.id))
+    const projected = visibleStops
+      .filter((stop) => !favoriteByStopId.has(stop.id))
+      .map((stop) => ({
       stop,
       ...map.latLngToContainerPoint([stop.lat, stop.lon]),
-    }))
+      }))
     const cellSize = map.getZoom() >= 17 ? 36 : 64
     const clusters = clusterProjectedBusStops(projected, cellSize)
-    const favoriteRefs = new Set(favoriteIdsKey.split(',').filter(Boolean))
+
+    const addStopMarker = (stop: BusStop, favorite: boolean) => {
+      const savedFavorite = favoriteByStopId.get(stop.id)
+      const name =
+        savedFavorite?.nickname.trim() ||
+        stop.name ||
+        (stop.ref ? `Ponto #${stop.ref}` : 'Ponto sem identificação')
+      const terminal = stop.isTerminal === true
+      const icon = L.divIcon({
+        className: `bus-stop-pin${favorite ? ' favorite' : ''}${terminal ? ' terminal' : ''}`,
+        html: '<span></span>',
+        iconSize: [24, 24],
+        iconAnchor: [12, 12],
+      })
+      const marker = L.marker([stop.lat, stop.lon], {
+        icon,
+        keyboard: true,
+        title: name,
+        alt: name,
+        zIndexOffset: favorite ? 500 : 0,
+      })
+      const popup = document.createElement('div')
+      const title = document.createElement('strong')
+      title.textContent = name
+      const details = document.createElement('div')
+      details.textContent = [stop.street, stop.municipality].filter(Boolean).join(' · ')
+      popup.append(title, details)
+      marker
+        .bindPopup(popup)
+        .on('click', () => onSelectBusStop(stop))
+        .addTo(layer)
+    }
 
     for (const cluster of clusters) {
       if (cluster.stops.length > 1) {
@@ -322,45 +347,10 @@ function BusStopsMap({
         continue
       }
 
-      const stop = cluster.stops[0]
-      const name = stop.name || (stop.ref ? `Ponto #${stop.ref}` : 'Ponto sem identificação')
-      const favorite = stop.ref !== null && favoriteRefs.has(stop.ref)
-      const terminal = stop.isTerminal === true
-      const icon = L.divIcon({
-        className: `bus-stop-pin${favorite ? ' favorite' : ''}${terminal ? ' terminal' : ''}`,
-        html: '<span></span>',
-        iconSize: [24, 24],
-        iconAnchor: [12, 12],
-      })
-      const marker = L.marker([stop.lat, stop.lon], {
-        icon,
-        keyboard: true,
-        title: name,
-        alt: name,
-        zIndexOffset: favorite ? 500 : 0,
-      })
-      const popup = document.createElement('div')
-      const title = document.createElement('strong')
-      title.textContent = name
-      const municipality = document.createElement('div')
-      municipality.textContent = stop.municipality
-      popup.append(title, municipality)
-      marker
-        .bindPopup(popup)
-        .on('click', () => onSelectBusStop(stop))
-        .addTo(layer)
+      addStopMarker(cluster.stops[0], false)
     }
-  }, [locatedStops, favoriteIdsKey, mapVersion, onSelectBusStop])
-
-  useEffect(() => {
-    const map = mapRef.current
-    if (!map || selectedStop?.latitude === undefined || selectedStop.longitude === undefined) return
-    map.flyTo(
-      [selectedStop.latitude, selectedStop.longitude],
-      Math.max(map.getZoom(), 15),
-      { duration: 0.6 },
-    )
-  }, [selectedStop?.id, selectedStop?.latitude, selectedStop?.longitude])
+    for (const stop of visibleFavorites) addStopMarker(stop, true)
+  }, [locatedStops, favoriteByStopId, mapVersion, onSelectBusStop])
 
   useEffect(() => {
     const map = mapRef.current
@@ -436,6 +426,34 @@ function BusStopsMap({
         </div>
       </div>
       <div ref={containerRef} className="bus-stops-map" role="application" aria-label="Mapa interativo de paradas" />
+      {userLocation && (
+        <div className="stack bus-nearby-list">
+          <b>Pontos perto de mim</b>
+          {nearbyStops.length > 0 ? nearbyStops.map(({ stop, distance }) => {
+            const favorite = favoriteByStopId.get(stop.id)
+            const title =
+              favorite?.nickname.trim() ||
+              stop.name ||
+              (stop.ref ? `Ponto #${stop.ref}` : 'Ponto sem identificação')
+            const distanceLabel =
+              distance < 1000 ? `${Math.round(distance)} m` : `${(distance / 1000).toFixed(1)} km`
+            return (
+              <button
+                key={stop.id}
+                type="button"
+                className="small ghost bus-nearby-stop"
+                onClick={() => onSelectBusStop(stop)}
+                style={{ minHeight: 44 }}
+              >
+                <span>{title}</span>
+                <span className="muted small">{distanceLabel}</span>
+              </button>
+            )
+          }) : (
+            <div className="muted small">Nenhum ponto encontrado no raio de 8 km.</div>
+          )}
+        </div>
+      )}
       {loadError && <div className="small amber" role="status">{loadError}</div>}
       {mapError && <div className="small amber" role="status">{mapError}</div>}
       {busStops.length === 0 && !loadError && (
@@ -463,10 +481,6 @@ function localServiceDate(): string {
 
 function LiveStopsView({ lines }: { lines: CeturbLine[] }) {
   const [query, setQuery] = useState('')
-  const [stops, setStops] = useState<Stop[]>([])
-  const [favoriteIds, setFavoriteIds] = useState<number[]>(() => getFavoriteStopIds())
-  const [favoriteStops, setFavoriteStops] = useState<Stop[]>([])
-  const [selectedStop, setSelectedStop] = useState<Stop | null>(null)
   const [selectedBusStop, setSelectedBusStop] = useState<BusStop | null>(null)
   const [busStopLines, setBusStopLines] = useState<BusStopLine[]>([])
   const [busStopSchedules, setBusStopSchedules] = useState<BusStopSchedule[]>([])
@@ -475,16 +489,72 @@ function LiveStopsView({ lines }: { lines: CeturbLine[] }) {
   const [loadingBusStopLines, setLoadingBusStopLines] = useState(false)
   const [busStopEnrichmentWarning, setBusStopEnrichmentWarning] = useState<string | null>(null)
   const [activeRouteRef, setActiveRouteRef] = useState<string | null>(null)
-  const [estimates, setEstimates] = useState<Record<string, GeocontrolJson>[]>([])
   const [hasSearched, setHasSearched] = useState(false)
-  const [searching, setSearching] = useState(false)
-  const [loadingEstimates, setLoadingEstimates] = useState(false)
+  const [savingFavorite, setSavingFavorite] = useState(false)
+  const [loadError, setLoadError] = useState('')
   const [searchError, setSearchError] = useState<string | null>(null)
-  const [estimateError, setEstimateError] = useState<string | null>(null)
   const [favoriteError, setFavoriteError] = useState<string | null>(null)
-  const [refreshedAt, setRefreshedAt] = useState<Date | null>(null)
-  const [refreshVersion, setRefreshVersion] = useState(0)
-  const favoriteIdsKey = favoriteIds.join(',')
+  const busStops = useLiveQuery(() => getCachedBusStops(), [], [] as BusStop[]) ?? []
+  const favorites = useLiveQuery(
+    () => db.busStopFavorites.toArray(),
+    [],
+    [] as BusStopFavorite[],
+  ) ?? []
+  const lineCache = useLiveQuery(
+    () => db.busStopLineCache.toArray(),
+    [],
+    [] as BusStopLineCache[],
+  ) ?? []
+  const favoriteByStopId = useMemo(
+    () => new Map(favorites.map((favorite) => [favorite.stopId, favorite])),
+    [favorites],
+  )
+  const stopsById = useMemo(() => new Map(busStops.map((stop) => [stop.id, stop])), [busStops])
+  const cachedAddresses = useMemo(
+    () =>
+      new Map(
+        lineCache
+          .map((cache) => [
+            cache.stopId,
+            [cache.address, cache.reference].filter(Boolean).join(' '),
+          ] as const)
+          .filter(([, address]) => Boolean(address)),
+      ),
+    [lineCache],
+  )
+  const searchResults = useMemo(
+    () => (hasSearched ? searchBusStops(busStops, query, favorites, cachedAddresses) : []),
+    [busStops, cachedAddresses, favorites, hasSearched, query],
+  )
+  const favoriteStops = useMemo(
+    () =>
+      favorites
+        .map((favorite) => ({ favorite, stop: stopsById.get(favorite.stopId) }))
+        .filter((entry): entry is { favorite: BusStopFavorite; stop: BusStop } => Boolean(entry.stop)),
+    [favorites, stopsById],
+  )
+
+  useEffect(() => {
+    let active = true
+    void ensureBusStopsCached()
+      .then((result) => {
+        if (active && result.status === 'offline-cache' && result.warning) {
+          setLoadError(`Usando os pontos salvos neste aparelho. ${result.warning}`)
+        }
+      })
+      .catch((error: unknown) => {
+        if (active) {
+          setLoadError(
+            error instanceof Error
+              ? error.message
+              : 'Não foi possível carregar o mapa de pontos de ônibus.',
+          )
+        }
+      })
+    return () => {
+      active = false
+    }
+  }, [])
 
   const selectedBusStopId = selectedBusStop?.id
   useEffect(() => {
@@ -593,121 +663,61 @@ function LiveStopsView({ lines }: { lines: CeturbLine[] }) {
       active = false
     }
   }, [selectedBusStopId, lines])
-  useEffect(() => {
-    let active = true
-    const ids = favoriteIdsKey ? favoriteIdsKey.split(',').map(Number) : []
-    if (ids.length === 0) {
-      setFavoriteStops([])
-      setFavoriteError(null)
-      return () => {
-        active = false
-      }
-    }
-    void listarPontosDeParada(ids)
-      .then((response) => {
-        if (active) {
-          setFavoriteStops(stopsFrom(response))
-          setFavoriteError(null)
-        }
-      })
-      .catch((error: unknown) => {
-        if (active) {
-          setFavoriteError(
-            error instanceof Error ? error.message : 'Não foi possível carregar os pontos favoritos.',
-          )
-        }
-      })
-    return () => {
-      active = false
-    }
-  }, [favoriteIdsKey])
-
-  const selectedStopId = selectedStop?.id
-  useEffect(() => {
-    if (!selectedStopId) return
-    let active = true
-    let inFlight = false
-    const refresh = async () => {
-      if (inFlight) return
-      inFlight = true
-      setLoadingEstimates(true)
-      try {
-        const response = await obterEstimativasPorOrigem(selectedStopId)
-        if (active) {
-          setEstimates(recordsFrom(response))
-          setEstimateError(null)
-          setRefreshedAt(new Date())
-        }
-      } catch (error) {
-        if (active) {
-          setEstimateError(
-            error instanceof Error ? error.message : 'Não foi possível atualizar as previsões.',
-          )
-        }
-      } finally {
-        inFlight = false
-        if (active) setLoadingEstimates(false)
-      }
-    }
-    void refresh()
-    const intervalId = window.setInterval(() => void refresh(), 30_000)
-    return () => {
-      active = false
-      window.clearInterval(intervalId)
-    }
-  }, [selectedStopId, refreshVersion])
-
-  const search = async (event: FormEvent<HTMLFormElement>) => {
+  const search = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     const text = query.trim()
     if (!text) {
-      setSearchError('Digite um nome, rua ou referência para buscar.')
+      setSearchError('Digite um nome, número, apelido ou rua para buscar.')
       return
     }
-    setSearching(true)
     setSearchError(null)
     setHasSearched(true)
-    setSelectedStop(null)
-    setSelectedBusStop(null)
-    setEstimates([])
-    try {
-      setStops(stopsFrom(await pesquisarPontosDeParada(text)))
-    } catch (error) {
-      setStops([])
-      setSearchError(
-        error instanceof Error ? error.message : 'Não foi possível pesquisar pontos de parada.',
-      )
-    } finally {
-      setSearching(false)
-    }
-  }
-
-  const toggleFavorite = (stop: Stop) => {
-    const next = toggleFavoriteStopId(stop.id)
-    setFavoriteIds(next)
-    setFavoriteError(null)
-  }
-
-  const selectStop = useCallback((stop: Stop) => {
     setSelectedBusStop(null)
     setActiveRouteRef(null)
-    setSelectedStop(stop)
-    setEstimates([])
-    setEstimateError(null)
-    setRefreshedAt(null)
-  }, [])
+  }
 
   const selectBusStop = useCallback((stop: BusStop) => {
-    setSelectedStop(null)
     setSelectedBusStop(stop)
     setActiveRouteRef(null)
-    setEstimates([])
+    setFavoriteError(null)
   }, [])
 
   const showRouteStops = useCallback((ref: string) => {
     setSelectedBusStop(null)
     setActiveRouteRef(ref)
   }, [])
+
+  const onClearRoute = useCallback(() => setActiveRouteRef(null), [])
+
+  const toggleFavorite = async () => {
+    if (!selectedBusStop) return
+    setSavingFavorite(true)
+    setFavoriteError(null)
+    try {
+      if (favoriteByStopId.has(selectedBusStop.id)) {
+        await removeBusStopFavorite(selectedBusStop.id)
+      } else {
+        await saveBusStopFavorite(selectedBusStop.id, '')
+      }
+    } catch (error) {
+      setFavoriteError(error instanceof Error ? error.message : 'Não foi possível salvar o favorito.')
+    } finally {
+      setSavingFavorite(false)
+    }
+  }
+
+  const saveNickname = async (nickname: string) => {
+    if (!selectedBusStop || !favoriteByStopId.has(selectedBusStop.id)) return
+    setSavingFavorite(true)
+    setFavoriteError(null)
+    try {
+      await saveBusStopFavorite(selectedBusStop.id, nickname)
+    } catch (error) {
+      setFavoriteError(error instanceof Error ? error.message : 'Não foi possível salvar o apelido.')
+    } finally {
+      setSavingFavorite(false)
+    }
+  }
 
   return (
     <div className="stack">
@@ -716,89 +726,111 @@ function LiveStopsView({ lines }: { lines: CeturbLine[] }) {
           <input
             type="search"
             value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder="Buscar por ponto, rua ou referência"
-            aria-label="Buscar pontos de parada por nome, rua ou referência"
+            onChange={(event) => {
+              const value = event.target.value
+              setQuery(value)
+              setHasSearched(Boolean(value.trim()))
+              setSearchError(null)
+            }}
+            placeholder="Nome, número, apelido ou rua"
+            aria-label="Buscar ponto por nome, número, apelido ou rua"
             style={{ minHeight: 44, flex: 1, minWidth: 0 }}
           />
           <button
             type="submit"
-            aria-label="Buscar pontos de parada"
-            title="Buscar pontos de parada"
-            disabled={searching}
+            aria-label="Buscar pontos neste aparelho"
+            title="Buscar pontos neste aparelho"
             style={{ minHeight: 44, minWidth: 44 }}
           >
-            {searching ? '...' : <SearchIcon />}
+            <SearchIcon />
           </button>
         </form>
         {searchError && <div className="red small">{searchError}</div>}
         <div className="muted small">
-          Procure pelo nome da parada, endereço ou ponto de referência.
+          Busca offline por nome, código do ponto, apelido ou rua.
         </div>
       </div>
 
       <div className="card stack">
         <div className="row between">
           <b>Pontos favoritos</b>
-          <span className="muted small">{favoriteIds.length}</span>
+          <span className="muted small">{favorites.length}</span>
         </div>
-        {favoriteError && <div className="amber small">{favoriteError}</div>}
         {favoriteStops.length > 0 ? (
           <div className="chips">
-            {favoriteStops.map((stop) => (
-              <button
-                key={stop.id}
-                type="button"
-                className={`small ${selectedStop?.id === stop.id ? 'on' : ''}`}
-                onClick={() => selectStop(stop)}
-                style={{ minHeight: 44 }}
-              >
-                {stop.name}
-              </button>
-            ))}
+            {favoriteStops.map(({ favorite, stop }) => {
+              const title =
+                favorite.nickname.trim() ||
+                stop.name ||
+                (stop.ref ? `Ponto #${stop.ref}` : 'Ponto sem identificação')
+              return (
+                <button
+                  key={favorite.id}
+                  type="button"
+                  className={`small ${selectedBusStop?.id === stop.id ? 'on' : ''}`}
+                  onClick={() => selectBusStop(stop)}
+                  style={{ minHeight: 44 }}
+                  aria-label={`Abrir favorito ${title}`}
+                >
+                  <StarIcon active />
+                  {title}
+                </button>
+              )
+            })}
           </div>
-        ) : favoriteIds.length === 0 ? (
-          <div className="muted small">Marque uma parada com a estrela para acessá-la rapidamente.</div>
-        ) : !favoriteError ? (
-          <div className="muted small">Carregando os detalhes dos pontos favoritos...</div>
-        ) : null}
+        ) : favorites.length === 0 ? (
+          <div className="muted small">Marque um ponto como favorito para acesso rápido.</div>
+        ) : (
+          <div className="muted small">Alguns favoritos não estão neste conjunto de pontos offline.</div>
+        )}
       </div>
 
       <BusStopsMap
-        selectedStop={selectedStop}
+        busStops={busStops}
+        loadError={loadError}
         selectedBusStop={selectedBusStop}
         activeRouteRef={activeRouteRef}
         onSelectBusStop={selectBusStop}
-        onClearRoute={() => setActiveRouteRef(null)}
-        favoriteIds={favoriteIds}
+        onClearRoute={onClearRoute}
+        favorites={favorites}
       />
 
       {selectedBusStop && (
         <BusStopPanel
           stop={selectedBusStop}
+          isFavorite={Boolean(favoriteByStopId.get(selectedBusStop.id))}
+          nickname={favoriteByStopId.get(selectedBusStop.id)?.nickname || ''}
           lines={busStopLines}
           schedules={busStopSchedules}
-          address={busStopAddress}
+          address={busStopAddress || selectedBusStop.street || ''}
           reference={busStopReference}
           loadingLines={loadingBusStopLines}
           enrichmentWarning={busStopEnrichmentWarning}
+          favoriteError={favoriteError}
+          savingFavorite={savingFavorite}
           onClose={() => setSelectedBusStop(null)}
+          onToggleFavorite={() => void toggleFavorite()}
+          onSaveNickname={(nickname) => void saveNickname(nickname)}
           onSelectRoute={showRouteStops}
         />
       )}
 
-      {stops.length > 0 && (
+      {searchResults.length > 0 && (
         <div className="card stack">
-          <b>Resultados ({stops.length})</b>
-          {stops.map((stop) => {
-            const favorite = favoriteIds.includes(stop.id)
+          <b>Resultados ({searchResults.length})</b>
+          {searchResults.map((stop) => {
+            const favorite = favoriteByStopId.get(stop.id)
+            const title =
+              favorite?.nickname.trim() ||
+              stop.name ||
+              (stop.ref ? `Ponto #${stop.ref}` : 'Ponto sem identificação')
             return (
               <div key={stop.id} className="item" style={{ justifyContent: 'space-between', gap: 8 }}>
                 <button
                   type="button"
                   className="grow"
-                  onClick={() => selectStop(stop)}
-                  aria-pressed={selectedStop?.id === stop.id}
+                  onClick={() => selectBusStop(stop)}
+                  aria-pressed={selectedBusStop?.id === stop.id}
                   style={{
                     minHeight: 44,
                     padding: '6px 8px',
@@ -809,131 +841,25 @@ function LiveStopsView({ lines }: { lines: CeturbLine[] }) {
                     cursor: 'pointer',
                   }}
                 >
-                  <span style={{ display: 'block', fontWeight: 600 }}>{stop.name}</span>
-                  {(stop.address || stop.reference) && (
-                    <span className="muted small">
-                      {[stop.address, stop.reference].filter(Boolean).join(' · ')}
-                    </span>
-                  )}
+                  <span style={{ display: 'block', fontWeight: 600 }}>{title}</span>
+                  <span className="muted small">
+                    {[stop.ref ? `Ponto #${stop.ref}` : '', stop.street, stop.municipality]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </span>
                 </button>
-                <button
-                  type="button"
-                  className={`small ${favorite ? 'on' : 'ghost'}`}
-                  onClick={() => toggleFavorite(stop)}
-                  aria-label={
-                    favorite
-                      ? `Remover ${stop.name} dos favoritos`
-                      : `Favoritar ${stop.name}`
-                  }
-                  title={favorite ? 'Remover dos favoritos' : 'Favoritar ponto'}
-                  style={{ minHeight: 44, minWidth: 44 }}
-                >
-                  <StarIcon active={favorite} />
-                </button>
+                {favorite && <span className="chip"><StarIcon active /> Favorito</span>}
               </div>
             )
           })}
         </div>
       )}
 
-      {hasSearched && !searching && !searchError && stops.length === 0 && (
+      {hasSearched && !searchError && searchResults.length === 0 && (
         <div className="card muted small">
-          Nenhum ponto encontrado. Tente outra rua, nome ou referência.
+          Nenhum ponto encontrado. Tente outro código, apelido ou nome de rua.
         </div>
       )}
-
-      {selectedStop && (
-        <div className="card stack bus-stop-sheet" role="region" aria-label="Detalhes e previsões do ponto">
-          <div className="row between" style={{ gap: 8 }}>
-            <div>
-              <b>{selectedStop.name}</b>
-              {(selectedStop.address || selectedStop.reference) && (
-                <div className="muted small">
-                  {[selectedStop.address, selectedStop.reference].filter(Boolean).join(' · ')}
-                </div>
-              )}
-            </div>
-            <div className="row" style={{ gap: 6 }}>
-              <button
-                type="button"
-                className={`small ${favoriteIds.includes(selectedStop.id) ? 'on' : 'ghost'}`}
-                onClick={() => toggleFavorite(selectedStop)}
-                aria-label={favoriteIds.includes(selectedStop.id) ? 'Remover ponto dos favoritos' : 'Favoritar ponto'}
-                style={{ minHeight: 44, minWidth: 44 }}
-              >
-                <StarIcon active={favoriteIds.includes(selectedStop.id)} />
-              </button>
-              <button
-                type="button"
-                className="small ghost"
-                disabled={loadingEstimates}
-                onClick={() => setRefreshVersion((version) => version + 1)}
-                aria-label="Atualizar previsões de chegada"
-                title="Atualizar previsões"
-                style={{ minHeight: 44, minWidth: 44 }}
-              >
-                <RefreshIcon />
-              </button>
-              <button
-                type="button"
-                className="small ghost"
-                onClick={() => setSelectedStop(null)}
-                aria-label="Fechar detalhes do ponto"
-                style={{ minHeight: 44, minWidth: 44 }}
-              >
-                ×
-              </button>
-            </div>
-          </div>
-          <div className="muted small">
-            Previsões de chegada
-            {refreshedAt && (
-              <> · atualizado às {refreshedAt.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</>
-            )}
-          </div>
-          {loadingEstimates && estimates.length === 0 && (
-            <div className="muted small">Consultando previsões em tempo real...</div>
-          )}
-          {estimateError && <div className="red small">{estimateError}</div>}
-          {!loadingEstimates && !estimateError && estimates.length === 0 && (
-            <div className="muted small">Nenhuma previsão disponível para este ponto agora.</div>
-          )}
-          {estimates.map((estimate, index) => {
-            const line =
-              fieldValue(estimate, ['linha', 'codigoLinha', 'numeroLinha', 'nomeLinha']) ||
-              'Linha não identificada'
-            const arrival = fieldValue(estimate, [
-              'estimativa',
-              'previsao',
-              'previsaoChegada',
-              'horarioPrevisto',
-              'tempoChegada',
-              'minutos',
-            ])
-            const destination = fieldValue(estimate, [
-              'destino',
-              'descricaoLinha',
-              'itinerario',
-              'sentido',
-            ])
-            return (
-              <div key={`${line}-${arrival}-${index}`} className="item row between">
-                <div className="row grow" style={{ gap: 10 }}>
-                  <span className="bus-badge">{line}</span>
-                  {destination && <span className="muted small">{destination}</span>}
-                </div>
-                <b>{arrival || 'Previsão indisponível'}</b>
-              </div>
-            )
-          })}
-          <div className="muted small">Atualização automática a cada 30 segundos.</div>
-          <div className="muted small">Dados em tempo real: Geocontrol / GVBus / Ceturb-ES</div>
-        </div>
-      )}
-
-      <div className="muted small" style={{ textAlign: 'center', padding: '4px 8px' }}>
-        Dados em tempo real: Geocontrol / GVBus / Ceturb-ES
-      </div>
     </div>
   )
 }

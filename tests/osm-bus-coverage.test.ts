@@ -45,6 +45,7 @@ const pointElements = [
       name: 'Ponto 1000',
       ref: '500',
       operator: 'PMV',
+      'addr:street': 'Avenida Central',
     },
   },
   {
@@ -59,6 +60,7 @@ const pointElements = [
       operator: 'Ceturb-ES',
       shelter: 'yes',
       destination: 'Terminal Centro',
+      'addr:street': 'Avenida Central',
     },
   },
   {
@@ -144,7 +146,8 @@ describe('raw Overpass bus coverage measurement', () => {
     const asset = JSON.parse(readFileSync(outputFile, 'utf8'))
 
     expect(asset.stops).toHaveLength(3)
-    expect(asset.stops[0]).toHaveLength(10)
+    expect(asset.stops[0]).toHaveLength(11)
+    expect(asset.stops[0][10]).toBe('Avenida Central')
     expect(asset.stops[0][0]).toMatch(/^(node|way)\//)
     expect(asset.attribution).toBe('© OpenStreetMap contributors')
     expect(asset.license).toBe('ODbL-1.0')

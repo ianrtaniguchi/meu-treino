@@ -145,6 +145,13 @@ export interface BusStop {
   direction: string | null
   routeRefs: string[]
   isTerminal?: boolean
+  street?: string | null
+}
+
+export interface BusStopFavorite extends SyncMeta {
+  id: string
+  stopId: string
+  nickname: string
 }
 
 export interface BusStopLine {
@@ -196,6 +203,7 @@ export const TABLE_NAMES = [
   'expenses',
   'expenseLimits',
   'recurringExpenses',
+  'busStopFavorites',
   'settings',
 ] as const
 export type TableName = (typeof TABLE_NAMES)[number]

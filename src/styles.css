@@ -1396,6 +1396,17 @@ html[data-theme="dark"] .bus-stops-map .leaflet-tile-pane {
 .bus-map-attribution {
   text-align: right;
 }
+.bus-nearby-list {
+  gap: 6px;
+}
+.bus-nearby-stop {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  text-align: left;
+}
 .bus-stop-pin {
   background: transparent;
   border: 0;

@@ -154,6 +154,7 @@ export interface SyncSideCounts {
   sessions: number
   meals: number
   body: number
+  busStopFavorites: number
   expenses: number
   expenseLimits: number
   recurringExpenses: number
@@ -173,10 +174,11 @@ export interface FirstLoginPreview {
 }
 
 export async function getLocalCounts(): Promise<SyncSideCounts> {
-  const [sessions, meals, body, expenses, expenseLimits, recurringExpenses, routines, exercises, foods] = await Promise.all([
+  const [sessions, meals, body, busStopFavorites, expenses, expenseLimits, recurringExpenses, routines, exercises, foods] = await Promise.all([
     db.sessions.count(),
     db.meals.count(),
     db.body.count(),
+    db.busStopFavorites.count(),
     db.expenses.count(),
     db.expenseLimits.count(),
     db.recurringExpenses.count(),
@@ -190,6 +192,7 @@ export async function getLocalCounts(): Promise<SyncSideCounts> {
     sessions,
     meals,
     body,
+    busStopFavorites,
     expenses,
     expenseLimits,
     recurringExpenses,
@@ -197,7 +200,7 @@ export async function getLocalCounts(): Promise<SyncSideCounts> {
     customExercises,
     customFoods,
     totalUserItems:
-      sessions + meals + body + expenses + expenseLimits + recurringExpenses + routines + customExercises + customFoods,
+      sessions + meals + body + busStopFavorites + expenses + expenseLimits + recurringExpenses + routines + customExercises + customFoods,
   }
 }
 
@@ -206,6 +209,7 @@ export function getCloudCounts(records: CloudRecord[]): SyncSideCounts {
   const sessions = active.filter((r) => r.table === 'sessions').length
   const meals = active.filter((r) => r.table === 'meals').length
   const body = active.filter((r) => r.table === 'body').length
+  const busStopFavorites = active.filter((r) => r.table === 'busStopFavorites').length
   const expenses = active.filter((r) => r.table === 'expenses').length
   const expenseLimits = active.filter((r) => r.table === 'expenseLimits').length
   const recurringExpenses = active.filter((r) => r.table === 'recurringExpenses').length
@@ -216,6 +220,7 @@ export function getCloudCounts(records: CloudRecord[]): SyncSideCounts {
     sessions,
     meals,
     body,
+    busStopFavorites,
     expenses,
     expenseLimits,
     recurringExpenses,
@@ -223,7 +228,7 @@ export function getCloudCounts(records: CloudRecord[]): SyncSideCounts {
     customExercises,
     customFoods,
     totalUserItems:
-      sessions + meals + body + expenses + expenseLimits + recurringExpenses + routines + customExercises + customFoods,
+      sessions + meals + body + busStopFavorites + expenses + expenseLimits + recurringExpenses + routines + customExercises + customFoods,
   }
 }
 
@@ -475,7 +480,7 @@ export async function completeFirstLoginMerge(
     await runApplyingRemote(async () => {
       await db.transaction('rw', [...TABLE_NAMES.map((t) => db.table(t)), db.outbox], async () => {
         await db.outbox.clear()
-        for (const t of ['sessions', 'routines', 'meals', 'body'] as TableName[]) {
+        for (const t of ['sessions', 'routines', 'meals', 'body', 'busStopFavorites'] as TableName[]) {
           await db.table(t).clear()
         }
         // Remove exercícios/alimentos criados pelo usuário
@@ -654,6 +659,7 @@ export async function isolateAccountOnSwitch(nextUid: string): Promise<boolean> 
             'expenses',
             'expenseLimits',
             'recurringExpenses',
+            'busStopFavorites',
           ] as TableName[]) {
             await db.table(t).clear()
           }

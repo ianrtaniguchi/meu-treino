@@ -1,11 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { db } from '../src/data/db'
+import { db, getRawRecord, waitPendingOutbox } from '../src/data/db'
 import {
   BUS_STOPS_ATTRIBUTION,
   BUS_STOPS_LICENSE,
   cacheBusStopLines,
   cacheBusStopSchedules,
   ensureBusStopsCached,
+  listBusStopFavorites,
+  removeBusStopFavorite,
+  saveBusStopFavorite,
   getCachedBusStopLines,
   getCachedBusStopSchedules,
   getCachedBusStops,
@@ -24,6 +27,7 @@ const stopRow = [
   false,
   null,
   ['500'],
+  'Avenida Vitória',
 ]
 
 function asset(overrides: Record<string, unknown> = {}) {
@@ -59,6 +63,7 @@ describe('bus stop local cache', () => {
         shelter: false,
         direction: null,
         routeRefs: ['500'],
+        street: 'Avenida Vitória',
       },
     ])
     expect(await db.busStopCacheMeta.get('bus-stops')).toMatchObject({
@@ -106,5 +111,18 @@ describe('bus stop local cache', () => {
       queriedAt: 1_800_000_000_001,
       schedules,
     })
+  })
+
+  it('stores favorites under slash-safe IDs and propagates removal as a tombstone', async () => {
+    await saveBusStopFavorite('node/101', 'Casa')
+
+    expect(await listBusStopFavorites()).toMatchObject([
+      { id: 'node%2F101', stopId: 'node/101', nickname: 'Casa' },
+    ])
+    await removeBusStopFavorite('node/101')
+    await waitPendingOutbox()
+
+    expect(await listBusStopFavorites()).toEqual([])
+    expect(await getRawRecord('busStopFavorites', 'node%2F101')).toMatchObject({ deleted: true })
   })
 })
