@@ -1,6 +1,7 @@
 import { createElement } from 'react'
 import { describe, expect, it } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
+import { SYNCABLE_SETTINGS } from '../src/data/db'
 import type { BusStop } from '../src/data/types'
 import BusStopPanel from '../src/components/onibus/BusStopPanel'
 import {
@@ -217,5 +218,39 @@ describe('bus stop detail helpers', () => {
 
     expect(html).toContain('bus-stop-favorite-button')
     expect(html).toContain('partidas do terminal, não horário de passagem neste ponto')
+  })
+
+  it('shows "Previsão ao vivo indisponível" without stale estimates or errors when disabled, offline, or unavailable', () => {
+    expect(SYNCABLE_SETTINGS.has('geocontrolLiveEnabled')).toBe(true)
+
+    for (const liveStatus of ['disabled', 'unavailable', 'offline'] as const) {
+      const html = renderToStaticMarkup(
+        createElement(BusStopPanel, {
+          stop,
+          isFavorite: false,
+          nickname: '',
+          lines: [{ id: '0500', name: 'Terminal A / Terminal B', ref: '500' }],
+          schedules: [],
+          direction: 'Centro',
+          loadingLines: false,
+          enrichmentWarning: null,
+          estimates: [{ lineId: '500', minutes: 7 }],
+          liveStatus,
+          loadingScheduleLineId: null,
+          scheduleMessage: null,
+          favoriteError: null,
+          savingFavorite: false,
+          onClose: () => {},
+          onToggleFavorite: () => {},
+          onSaveNickname: () => {},
+          onSelectRoute: () => {},
+          onLoadSchedules: () => {},
+        }),
+      )
+
+      expect(html).toContain('Previsão ao vivo indisponível')
+      expect(html).not.toContain('7 min')
+      expect(html).not.toContain('role="alert"')
+    }
   })
 })

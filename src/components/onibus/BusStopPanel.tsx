@@ -15,7 +15,7 @@ interface BusStopPanelProps {
   loadingLines: boolean
   enrichmentWarning: string | null
   estimates: GeocontrolEstimate[]
-  liveStatus: 'loading' | 'ready' | 'unavailable' | 'offline'
+  liveStatus: 'loading' | 'ready' | 'unavailable' | 'offline' | 'disabled'
   loadingScheduleLineId: string | null
   scheduleMessage: { lineKey: string; text: string } | null
   favoriteError: string | null
@@ -110,22 +110,20 @@ export default function BusStopPanel({
         <div>
           <span className="muted small">Previsão ao vivo</span>
           <div className="bus-stop-estimates" aria-live="polite">
-            {liveStatus === 'loading' && estimates.length === 0
-              ? 'Consultando…'
-              : liveStatus === 'offline'
-                ? 'Previsão ao vivo indisponível offline'
-                : liveStatus === 'unavailable'
-                  ? 'Não foi possível consultar a previsão ao vivo.'
-                  : estimates.length > 0
-                    ? estimates.map((estimate, index) => (
-                        <span key={`${estimate.lineId || estimate.lineName || 'linha'}:${estimate.minutes}:${index}`}>
-                          {estimate.lineId || estimate.lineName
-                            ? `${estimate.lineId || estimate.lineName}: `
-                            : ''}
-                          {estimate.minutes} min
-                        </span>
-                      ))
-                    : 'Sem previsões disponíveis.'}
+            {liveStatus === 'disabled' || liveStatus === 'unavailable' || liveStatus === 'offline'
+              ? 'Previsão ao vivo indisponível'
+              : liveStatus === 'loading' && estimates.length === 0
+                ? 'Consultando…'
+                : estimates.length > 0
+                  ? estimates.map((estimate, index) => (
+                      <span key={`${estimate.lineId || estimate.lineName || 'linha'}:${estimate.minutes}:${index}`}>
+                        {estimate.lineId || estimate.lineName
+                          ? `${estimate.lineId || estimate.lineName}: `
+                          : ''}
+                        {estimate.minutes} min
+                      </span>
+                    ))
+                  : 'Sem previsões disponíveis.'}
           </div>
         </div>
       </div>

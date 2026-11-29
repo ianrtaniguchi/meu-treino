@@ -88,6 +88,8 @@ export default function Config() {
   const mainNavTabsKey = getMainNavTabsSettingKey(syncStatus.user?.uid)
   const savedMainNavTabs = useSetting<unknown>(mainNavTabsKey, DEFAULT_MAIN_NAV_TABS)
   const [mainNavTabsDraft, setMainNavTabsDraft] = useState<MainNavTab[]>(DEFAULT_MAIN_NAV_TABS)
+  const geocontrolLiveSetting = useSetting<boolean>('geocontrolLiveEnabled', true)
+  const geocontrolLiveEnabled = geocontrolLiveSetting !== false
   const [persisted, setPersisted] = useState<boolean | null>(null)
   const [usage, setUsage] = useState<{ used?: number; quota?: number }>({})
   const [pending, setPending] = useState<Backup | null>(null)
@@ -1086,6 +1088,31 @@ export default function Config() {
             <button className="small" onClick={() => restore(s.id, fmtDateTime(s.createdAt))}>Restaurar</button>
           </div>
         ))}
+      </div>
+
+      <h2>ônibus</h2>
+      <div className="card stack">
+        <div className="row between">
+          <div className="grow">
+            previsão ao vivo (Geocontrol)
+            <div className="muted small">
+              Consulta estimativas em tempo real nos pontos do mapa. Endpoints não documentados publicamente; desligue se ficarem indisponíveis.
+            </div>
+          </div>
+          <button
+            type="button"
+            className={geocontrolLiveEnabled ? 'on' : ''}
+            style={{ minHeight: 44 }}
+            aria-pressed={geocontrolLiveEnabled}
+            onClick={async () => {
+              const next = !geocontrolLiveEnabled
+              await setSetting('geocontrolLiveEnabled', next)
+              toast(next ? 'Previsão ao vivo ligada' : 'Previsão ao vivo desligada')
+            }}
+          >
+            {geocontrolLiveEnabled ? 'ligada' : 'desligada'}
+          </button>
+        </div>
       </div>
 
       <h2>treino</h2>

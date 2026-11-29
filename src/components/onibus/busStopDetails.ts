@@ -112,6 +112,11 @@ function estimateMinutes(value: GeocontrolJson, key: string): number | null {
   return Number.isFinite(minutes) && minutes >= 0 ? Math.round(minutes) : null
 }
 
+/**
+ * Extrai estimativas ao vivo em minutos das respostas da Geocontrol.
+ * Nota: os endpoints Geocontrol não são documentados publicamente e o formato
+ * dos campos pode mudar; em falha ou recurso desligado o painel degrada sem erro.
+ */
 export function getGeocontrolEstimates(value: GeocontrolJson): GeocontrolEstimate[] {
   const estimates: GeocontrolEstimate[] = []
   const visit = (item: GeocontrolJson) => {

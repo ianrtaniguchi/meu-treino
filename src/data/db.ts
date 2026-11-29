@@ -17,6 +17,7 @@ export const SYNCABLE_SETTINGS = new Set([
   'faculdadeData',
   'expenseCategories',
   'mainNavTabs',
+  'geocontrolLiveEnabled',
 ])
 
 export function isSyncableSettingKey(key: string): boolean {
