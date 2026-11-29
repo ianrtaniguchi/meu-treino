@@ -11,6 +11,15 @@ import {
   type GeocontrolJson,
 } from '../../services/ceturbService'
 import type { CeturbLine } from '../../types/ceturb'
+import {
+  ensureBusStopsCached,
+  getCachedBusStops,
+} from '../../data/busStops'
+import type { BusStop } from '../../data/types'
+import {
+  clusterProjectedBusStops,
+  getVisibleBusStops,
+} from './busStopViewport'
 import LineDetailView from './LineDetailView'
 
 interface LinesSchedulesViewProps {
@@ -144,27 +153,31 @@ function StarIcon({ active }: { active: boolean }) {
 }
 
 function BusStopsMap({
-  stops,
-  onSelectStop,
   selectedStop,
+  favoriteIds,
 }: {
-  stops: Stop[]
-  onSelectStop: (stop: Stop) => void
   selectedStop: Stop | null
+  favoriteIds: number[]
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const mapRef = useRef<L.Map | null>(null)
   const markerLayerRef = useRef<L.LayerGroup | null>(null)
+  const fittedInitialBoundsRef = useRef(false)
   const [locating, setLocating] = useState(false)
   const [mapError, setMapError] = useState('')
   const [userLocation, setUserLocation] = useState<[number, number] | null>(null)
+  const [busStops, setBusStops] = useState<BusStop[]>([])
+  const [loadError, setLoadError] = useState('')
+  const [mapVersion, setMapVersion] = useState(0)
+  const [offline, setOffline] = useState(!navigator.onLine)
+  const [tilesUnavailable, setTilesUnavailable] = useState(false)
   const locatedStops = useMemo(() => {
-    if (!userLocation) return stops
-    return stops.filter((stop) => {
-      if (stop.latitude === undefined || stop.longitude === undefined) return false
-      return L.latLng(userLocation).distanceTo([stop.latitude, stop.longitude]) <= 8000
-    })
-  }, [stops, userLocation])
+    if (!userLocation) return busStops
+    return busStops.filter(
+      (stop) => L.latLng(userLocation).distanceTo([stop.lat, stop.lon]) <= 8000,
+    )
+  }, [busStops, userLocation])
+  const favoriteIdsKey = favoriteIds.join(',')
 
   useEffect(() => {
     const node = containerRef.current
@@ -173,18 +186,66 @@ function BusStopsMap({
       center: [-20.3155, -40.3128],
       zoom: 12,
       scrollWheelZoom: false,
+      attributionControl: false,
     })
-    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      attribution: '&copy; OpenStreetMap contributors',
-      maxZoom: 20,
+    L.control.attribution({ position: 'topright', prefix: false }).addTo(map)
+    const tileLayer = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      attribution:
+        '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap contributors</a>',
+      maxZoom: 19,
+      updateWhenIdle: true,
+      updateWhenZooming: false,
     }).addTo(map)
+    tileLayer.on('tileerror', () => setTilesUnavailable(true))
+    tileLayer.on('tileload', () => setTilesUnavailable(false))
+    const updateViewport = () => setMapVersion((version) => version + 1)
+    map.on('moveend zoomend', updateViewport)
     mapRef.current = map
     markerLayerRef.current = L.layerGroup().addTo(map)
     window.setTimeout(() => map.invalidateSize(), 0)
     return () => {
+      map.off('moveend zoomend', updateViewport)
       map.remove()
       mapRef.current = null
       markerLayerRef.current = null
+      fittedInitialBoundsRef.current = false
+    }
+  }, [])
+
+  useEffect(() => {
+    let active = true
+    void ensureBusStopsCached()
+      .then(async (result) => {
+        const cachedStops = await getCachedBusStops()
+        if (!active) return
+        setBusStops(cachedStops)
+        setLoadError('')
+        if (result.status === 'offline-cache' && result.warning) {
+          setLoadError(`Usando os pontos salvos neste aparelho. ${result.warning}`)
+        }
+      })
+      .catch((error: unknown) => {
+        if (active) {
+          setLoadError(
+            error instanceof Error
+              ? error.message
+              : 'Não foi possível carregar o mapa de pontos de ônibus.',
+          )
+        }
+      })
+    return () => {
+      active = false
+    }
+  }, [])
+
+  useEffect(() => {
+    const updateOnlineState = () => setOffline(!navigator.onLine)
+    window.addEventListener('online', updateOnlineState)
+    window.addEventListener('offline', updateOnlineState)
+    updateOnlineState()
+    return () => {
+      window.removeEventListener('online', updateOnlineState)
+      window.removeEventListener('offline', updateOnlineState)
     }
   }, [])
 
@@ -193,28 +254,72 @@ function BusStopsMap({
     const layer = markerLayerRef.current
     if (!map || !layer) return
     layer.clearLayers()
-    const mappedStops = locatedStops.filter(
-      (stop) => stop.latitude !== undefined && stop.longitude !== undefined,
-    )
-    const pin = L.divIcon({
-      className: 'bus-stop-pin',
-      html: '<span></span>',
-      iconSize: [24, 24],
-      iconAnchor: [12, 12],
-    })
-    const bounds: L.LatLngTuple[] = []
-    for (const stop of mappedStops) {
-      const point: L.LatLngTuple = [stop.latitude!, stop.longitude!]
-      bounds.push(point)
-      L.marker(point, { icon: pin })
-        .bindTooltip(stop.name, { direction: 'top', offset: [0, -10] })
-        .on('click', () => onSelectStop(stop))
-        .addTo(layer)
+    if (locatedStops.length === 0) return
+
+    if (!userLocation && !fittedInitialBoundsRef.current) {
+      const bounds = L.latLngBounds(locatedStops.map((stop) => [stop.lat, stop.lon]))
+      map.fitBounds(bounds, { padding: [28, 28], maxZoom: 13 })
+      fittedInitialBoundsRef.current = true
     }
-    if (bounds.length > 1 && !userLocation) map.fitBounds(bounds, { padding: [24, 24], maxZoom: 15 })
-    else if (bounds.length === 1 && !userLocation) map.setView(bounds[0], 14)
-    else if (userLocation) map.setView(userLocation, 14)
-  }, [locatedStops, onSelectStop, userLocation])
+
+    const currentBounds = map.getBounds()
+    const visibleStops = getVisibleBusStops(locatedStops, {
+      north: currentBounds.getNorth(),
+      south: currentBounds.getSouth(),
+      east: currentBounds.getEast(),
+      west: currentBounds.getWest(),
+    })
+    const projected = visibleStops.map((stop) => ({
+      stop,
+      ...map.latLngToContainerPoint([stop.lat, stop.lon]),
+    }))
+    const cellSize = map.getZoom() >= 17 ? 36 : 64
+    const clusters = clusterProjectedBusStops(projected, cellSize)
+    const favoriteRefs = new Set(favoriteIdsKey.split(',').filter(Boolean))
+
+    for (const cluster of clusters) {
+      if (cluster.stops.length > 1) {
+        const point = map.containerPointToLatLng([cluster.x, cluster.y])
+        const icon = L.divIcon({
+          className: 'bus-stop-cluster-icon',
+          html: `<span>${cluster.stops.length}</span>`,
+          iconSize: [42, 42],
+          iconAnchor: [21, 21],
+        })
+        L.marker(point, { icon, keyboard: true, title: `${cluster.stops.length} pontos de ônibus` })
+          .on('click', () => {
+            map.flyTo(point, Math.min(map.getZoom() + 2, 18), { duration: 0.35 })
+          })
+          .addTo(layer)
+        continue
+      }
+
+      const stop = cluster.stops[0]
+      const name = stop.name || (stop.ref ? `Ponto #${stop.ref}` : 'Ponto sem identificação')
+      const favorite = stop.ref !== null && favoriteRefs.has(stop.ref)
+      const terminal = stop.isTerminal === true
+      const icon = L.divIcon({
+        className: `bus-stop-pin${favorite ? ' favorite' : ''}${terminal ? ' terminal' : ''}`,
+        html: '<span></span>',
+        iconSize: [24, 24],
+        iconAnchor: [12, 12],
+      })
+      const marker = L.marker([stop.lat, stop.lon], {
+        icon,
+        keyboard: true,
+        title: name,
+        alt: name,
+        zIndexOffset: favorite ? 500 : 0,
+      })
+      const popup = document.createElement('div')
+      const title = document.createElement('strong')
+      title.textContent = name
+      const municipality = document.createElement('div')
+      municipality.textContent = stop.municipality
+      popup.append(title, municipality)
+      marker.bindPopup(popup).addTo(layer)
+    }
+  }, [locatedStops, favoriteIdsKey, mapVersion, userLocation])
 
   useEffect(() => {
     const map = mapRef.current
@@ -257,9 +362,10 @@ function BusStopsMap({
       <div className="row between">
         <div>
           <b>Mapa de paradas</b>
-          <div className="muted small">
-            {locatedStops.filter((stop) => stop.latitude !== undefined && stop.longitude !== undefined).length} pontos no mapa
-            {userLocation ? ' · raio de 8 km' : ' · Grande Vitória'}
+          <div className="muted small" role={offline || tilesUnavailable ? 'status' : undefined}>
+            {busStops.length} pontos carregados
+            {userLocation ? ' · até 8 km' : ' · Grande Vitória'}
+            {offline ? ' · mapa sem conexão' : tilesUnavailable ? ' · mapa base indisponível' : ''}
           </div>
         </div>
         <button
@@ -268,18 +374,22 @@ function BusStopsMap({
           style={{ minHeight: 44 }}
           disabled={locating}
           onClick={centerOnUser}
-          aria-label="Centralizar mapa na minha localização"
+          aria-label="Mostrar pontos perto da minha localização"
         >
-          {locating ? 'localizando…' : 'minha localização'}
+          {locating ? 'localizando…' : 'perto de mim'}
         </button>
       </div>
       <div ref={containerRef} className="bus-stops-map" role="application" aria-label="Mapa interativo de paradas" />
+      {loadError && <div className="small amber" role="status">{loadError}</div>}
       {mapError && <div className="small amber" role="status">{mapError}</div>}
+      {busStops.length === 0 && !loadError && (
+        <div className="muted small">Carregando os pontos do cache local...</div>
+      )}
       {userLocation && locatedStops.length === 0 && (
-        <div className="muted small">Nenhum ponto próximo entre os resultados carregados. Pesquise uma parada para exibi-la no mapa.</div>
+        <div className="muted small">Nenhum ponto encontrado no raio de 8 km.</div>
       )}
       <div className="muted small bus-map-attribution">
-        © OpenStreetMap contributors
+        Dados dos pontos: © OpenStreetMap contributors · ODbL
       </div>
     </section>
   )
@@ -301,11 +411,6 @@ function LiveStopsView() {
   const [refreshedAt, setRefreshedAt] = useState<Date | null>(null)
   const [refreshVersion, setRefreshVersion] = useState(0)
   const favoriteIdsKey = favoriteIds.join(',')
-  const mapStops = useMemo(
-    () => [...new Map([...favoriteStops, ...stops].map((stop) => [stop.id, stop])).values()],
-    [favoriteStops, stops],
-  )
-
   useEffect(() => {
     let active = true
     const ids = favoriteIdsKey ? favoriteIdsKey.split(',').map(Number) : []
@@ -462,11 +567,7 @@ function LiveStopsView() {
         ) : null}
       </div>
 
-      <BusStopsMap
-        stops={mapStops}
-        onSelectStop={selectStop}
-        selectedStop={selectedStop}
-      />
+      <BusStopsMap selectedStop={selectedStop} favoriteIds={favoriteIds} />
 
       {stops.length > 0 && (
         <div className="card stack">

@@ -144,6 +144,7 @@ export interface BusStop {
   shelter: boolean
   direction: string | null
   routeRefs: string[]
+  isTerminal?: boolean
 }
 
 export interface BusStopLine {
