@@ -4,6 +4,7 @@ import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import {
   filterLines,
+  GeocontrolHttpError,
   listarPontosDeParada,
   obterEstimativasPorOrigem,
   pesquisarPontosDeParada,
@@ -36,17 +37,21 @@ import {
   getVisibleBusStops,
 } from './busStopViewport'
 import {
+  extractGeocontrolStopIds,
+  extractGeocontrolStops,
   getGeocontrolEstimates,
   getGeocontrolBusStopLines,
   getGeocontrolProgrammedSchedules,
+  getGeocontrolServerTimestamp,
   getOsmBusStopLines,
   getUpcomingCeturbSchedules,
-  matchesGeocontrolStop,
   mergeBusStopLines,
   normalizeLineRef,
+  selectBestGeocontrolStopMatch,
+  type GeocontrolStopDetail,
 } from './busStopDetails'
 import { searchBusStops } from './busStopSearch'
-import BusStopPanel from './BusStopPanel'
+import BusStopPanel, { type LiveEstimateStatus } from './BusStopPanel'
 import LineDetailView from './LineDetailView'
 
 interface LinesSchedulesViewProps {
@@ -61,93 +66,6 @@ interface LinesSchedulesViewProps {
 }
 
 const QUICK_FILTERS = ['500', '501', '503', '506', '507', '508', 'Ifes', 'Aquaviário']
-
-interface Stop {
-  id: number
-  ref: string
-  name: string
-  address: string
-  reference: string
-  direction: string
-  latitude?: number
-  longitude?: number
-}
-
-function isRecord(value: GeocontrolJson): value is Record<string, GeocontrolJson> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function recordsFrom(value: GeocontrolJson): Record<string, GeocontrolJson>[] {
-  if (Array.isArray(value)) return value.filter(isRecord)
-  if (!isRecord(value)) return []
-
-  const containers = [
-    'dados',
-    'data',
-    'resultados',
-    'pontos',
-    'pontosDeParada',
-    'estimativas',
-    'previsoes',
-    'items',
-    'rows',
-  ]
-  for (const [key, nested] of Object.entries(value)) {
-    if (containers.includes(key.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase())) {
-      const nestedRecords = recordsFrom(nested)
-      if (nestedRecords.length > 0) return nestedRecords
-    }
-  }
-  return [value]
-}
-
-function fieldValue(record: Record<string, GeocontrolJson>, keys: string[]): string {
-  for (const wanted of keys) {
-    const normalizedWanted = wanted.toLowerCase().replace(/[^a-z0-9]/g, '')
-    for (const [key, value] of Object.entries(record)) {
-      const normalizedKey = key.toLowerCase().replace(/[^a-z0-9]/g, '')
-      if (normalizedKey === normalizedWanted && value !== null && typeof value !== 'object') {
-        return String(value)
-      }
-    }
-  }
-  return ''
-}
-
-function toStop(record: Record<string, GeocontrolJson>): Stop | null {
-  const idText = fieldValue(record, [
-    'idPontoDeParada',
-    'pontoDeParadaId',
-    'pontoId',
-    'id',
-    'codigo',
-    'codigoPonto',
-  ])
-  const id = Number(idText)
-  if (!Number.isSafeInteger(id) || id <= 0) return null
-  const latitudeText = fieldValue(record, ['latitude', 'lat', 'y']).replace(',', '.')
-  const longitudeText = fieldValue(record, ['longitude', 'lon', 'lng', 'long', 'x']).replace(',', '.')
-  const latitude = latitudeText ? Number(latitudeText) : Number.NaN
-  const longitude = longitudeText ? Number(longitudeText) : Number.NaN
-  return {
-    id,
-    ref: fieldValue(record, ['codigoPonto', 'codigo', 'ref', 'numeroPonto']),
-    name:
-      fieldValue(record, ['nome', 'nomePonto', 'nomePontoDeParada', 'descricao']) ||
-      `Ponto ${id}`,
-    address: fieldValue(record, ['endereco', 'logradouro', 'rua', 'localizacao']),
-    reference: fieldValue(record, ['referencia', 'pontoReferencia', 'complemento', 'bairro']),
-    direction: fieldValue(record, ['sentido', 'direcao', 'destino', 'descricaoSentido']),
-    ...(Number.isFinite(latitude) && Math.abs(latitude) <= 90 ? { latitude } : {}),
-    ...(Number.isFinite(longitude) && Math.abs(longitude) <= 180 ? { longitude } : {}),
-  }
-}
-
-function stopsFrom(value: GeocontrolJson): Stop[] {
-  return recordsFrom(value)
-    .map(toStop)
-    .filter((stop): stop is Stop => stop !== null)
-}
 
 function SearchIcon() {
   return (
@@ -503,7 +421,8 @@ function LiveStopsView({ lines }: { lines: CeturbLine[] }) {
   const [busStopEnrichmentWarning, setBusStopEnrichmentWarning] = useState<string | null>(null)
   const geocontrolLiveSetting = useSetting<boolean>('geocontrolLiveEnabled', true)
   const [liveEstimates, setLiveEstimates] = useState<ReturnType<typeof getGeocontrolEstimates>>([])
-  const [liveStatus, setLiveStatus] = useState<'loading' | 'ready' | 'unavailable' | 'offline' | 'disabled'>('loading')
+  const [liveUpdatedAt, setLiveUpdatedAt] = useState<number | null>(null)
+  const [liveStatus, setLiveStatus] = useState<LiveEstimateStatus>('loading')
   const [loadingScheduleLineId, setLoadingScheduleLineId] = useState<string | null>(null)
   const [scheduleMessage, setScheduleMessage] = useState<{ lineKey: string; text: string } | null>(null)
   const [activeRouteRef, setActiveRouteRef] = useState<string | null>(null)
@@ -594,6 +513,7 @@ function LiveStopsView({ lines }: { lines: CeturbLine[] }) {
     setBusStopDirection('')
     setBusStopEnrichmentWarning(null)
     setLiveEstimates([])
+    setLiveUpdatedAt(null)
     setLiveStatus(
       liveWaiting
         ? 'loading'
@@ -611,6 +531,7 @@ function LiveStopsView({ lines }: { lines: CeturbLine[] }) {
       if (!active || estimateInFlight || !liveEnabled) return
       if (!navigator.onLine) {
         setLiveEstimates([])
+        setLiveUpdatedAt(null)
         setLiveStatus('offline')
         return
       }
@@ -621,12 +542,18 @@ function LiveStopsView({ lines }: { lines: CeturbLine[] }) {
         if (active) {
           hasEstimateResponse = true
           setLiveEstimates(getGeocontrolEstimates(response))
+          setLiveUpdatedAt(getGeocontrolServerTimestamp(response) ?? Date.now())
           setLiveStatus('ready')
         }
-      } catch {
+      } catch (error) {
         if (active) {
           setLiveEstimates([])
-          setLiveStatus(navigator.onLine ? 'unavailable' : 'offline')
+          setLiveUpdatedAt(null)
+          if (error instanceof GeocontrolHttpError && (error.status === 401 || error.status === 403)) {
+            setLiveStatus('auth-required')
+          } else {
+            setLiveStatus(navigator.onLine ? 'unavailable' : 'offline')
+          }
         }
       } finally {
         estimateInFlight = false
@@ -688,29 +615,54 @@ function LiveStopsView({ lines }: { lines: CeturbLine[] }) {
         candidateId = cachedLineData?.geocontrolStopId
         let searchResponse: GeocontrolJson | null = null
         let detailResponse: GeocontrolJson | null = null
-        let detailStop: Stop | undefined
+        let detailStop: GeocontrolStopDetail | undefined
+        let authFailed = false
+        let serviceFailed = false
         if (navigator.onLine) {
           try {
-            const searchText = busStop.ref || `${busStop.lat.toFixed(5)}, ${busStop.lon.toFixed(5)}`
-            searchResponse = await pesquisarPontosDeParada(searchText)
-            const candidate = stopsFrom(searchResponse).find((stop) =>
-              matchesGeocontrolStop(busStop, {
-                id: stop.id,
-                ref: stop.ref || undefined,
-                ...(stop.latitude !== undefined ? { latitude: stop.latitude } : {}),
-                ...(stop.longitude !== undefined ? { longitude: stop.longitude } : {}),
-              }),
-            )
-
-            if (candidate) {
-              candidateId = candidate.id
-              detailStop = candidate
-              detailResponse = await listarPontosDeParada([candidate.id])
-              detailStop =
-                stopsFrom(detailResponse).find((stop) => stop.id === candidate.id) || candidate
+            if (candidateId) {
+              if (!cachedLineData?.address || !cachedLineData?.direction) {
+                detailResponse = await listarPontosDeParada([candidateId])
+                detailStop = extractGeocontrolStops(detailResponse).find((stop) => stop.id === candidateId)
+              }
+            } else {
+              const searchTerms = [
+                ...new Set(
+                  [
+                    busStop.ref?.trim(),
+                    busStop.name?.trim(),
+                    busStop.street?.trim(),
+                    `${busStop.lat.toFixed(5)}, ${busStop.lon.toFixed(5)}`,
+                  ].filter((term): term is string => Boolean(term)),
+                ),
+              ]
+              for (const searchText of searchTerms) {
+                const candidateSearch = await pesquisarPontosDeParada(searchText)
+                searchResponse = candidateSearch
+                const directStops = extractGeocontrolStops(candidateSearch)
+                const missingIds = extractGeocontrolStopIds(candidateSearch).filter(
+                  (id) => !directStops.some((stop) => stop.id === id),
+                )
+                let listedStops: GeocontrolStopDetail[] = []
+                if (missingIds.length > 0) {
+                  detailResponse = await listarPontosDeParada(missingIds.slice(0, 50))
+                  listedStops = extractGeocontrolStops(detailResponse)
+                }
+                const allCandidates = [...directStops, ...listedStops]
+                const candidate = selectBestGeocontrolStopMatch(busStop, allCandidates, 30)
+                if (candidate) {
+                  candidateId = candidate.id
+                  detailStop = candidate
+                  break
+                }
+              }
             }
-          } catch {
-            // Endpoints da Geocontrol não são documentados publicamente; falha degrada sem erro visível.
+          } catch (error) {
+            if (error instanceof GeocontrolHttpError && (error.status === 401 || error.status === 403)) {
+              authFailed = true
+            } else {
+              serviceFailed = true
+            }
           }
         }
 
@@ -762,7 +714,16 @@ function LiveStopsView({ lines }: { lines: CeturbLine[] }) {
           if (navigator.onLine) startEstimatePolling(candidateId)
         } else if (active) {
           setLiveEstimates([])
-          setLiveStatus(navigator.onLine ? 'unavailable' : 'offline')
+          setLiveUpdatedAt(null)
+          setLiveStatus(
+            !navigator.onLine
+              ? 'offline'
+              : authFailed
+                ? 'auth-required'
+                : serviceFailed
+                  ? 'unavailable'
+                  : 'no-match',
+          )
         }
       } catch {
         if (active) {
@@ -988,6 +949,7 @@ function LiveStopsView({ lines }: { lines: CeturbLine[] }) {
           loadingLines={loadingBusStopLines}
           enrichmentWarning={busStopEnrichmentWarning}
           estimates={liveEstimates}
+          estimatesUpdatedAt={liveUpdatedAt}
           liveStatus={liveStatus}
           loadingScheduleLineId={loadingScheduleLineId}
           scheduleMessage={scheduleMessage}

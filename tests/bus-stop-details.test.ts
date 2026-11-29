@@ -1,16 +1,22 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { createElement } from 'react'
 import { describe, expect, it } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { SYNCABLE_SETTINGS } from '../src/data/db'
+import { parseBusStopsAsset } from '../src/data/busStops'
 import type { BusStop } from '../src/data/types'
 import BusStopPanel from '../src/components/onibus/BusStopPanel'
 import {
+  extractGeocontrolStopIds,
+  extractGeocontrolStops,
   getGeocontrolEstimates,
   getGeocontrolBusStopLines,
   getGeocontrolProgrammedSchedules,
   getOsmBusStopLines,
   getUpcomingCeturbSchedules,
   matchesGeocontrolStop,
+  selectBestGeocontrolStopMatch,
 } from '../src/components/onibus/busStopDetails'
 import { normalizeScheduleBundle } from '../src/services/ceturbService'
 import type { GeocontrolJson } from '../src/services/ceturbService'
@@ -220,10 +226,18 @@ describe('bus stop detail helpers', () => {
     expect(html).toContain('partidas do terminal, não horário de passagem neste ponto')
   })
 
-  it('shows "Previsão ao vivo indisponível" without stale estimates or errors when disabled, offline, or unavailable', () => {
+  it('shows the specific reason when live estimates cannot be shown and hides stale estimates', () => {
     expect(SYNCABLE_SETTINGS.has('geocontrolLiveEnabled')).toBe(true)
 
-    for (const liveStatus of ['disabled', 'unavailable', 'offline'] as const) {
+    const cases = [
+      { liveStatus: 'disabled', expected: 'Previsão desligada nas configurações' },
+      { liveStatus: 'auth-required', expected: 'Faça login' },
+      { liveStatus: 'no-match', expected: 'Sem correspondência para este ponto' },
+      { liveStatus: 'unavailable', expected: 'Serviço não respondeu' },
+      { liveStatus: 'offline', expected: 'Serviço não respondeu' },
+    ] as const
+
+    for (const { liveStatus, expected } of cases) {
       const html = renderToStaticMarkup(
         createElement(BusStopPanel, {
           stop,
@@ -235,6 +249,7 @@ describe('bus stop detail helpers', () => {
           loadingLines: false,
           enrichmentWarning: null,
           estimates: [{ lineId: '500', minutes: 7 }],
+          estimatesUpdatedAt: 1_795_951_800_000,
           liveStatus,
           loadingScheduleLineId: null,
           scheduleMessage: null,
@@ -248,9 +263,165 @@ describe('bus stop detail helpers', () => {
         }),
       )
 
-      expect(html).toContain('Previsão ao vivo indisponível')
+      expect(html).toContain(expected)
       expect(html).not.toContain('7 min')
+      expect(html).not.toContain('Última atualização:')
       expect(html).not.toContain('role="alert"')
     }
+  })
+
+  it('shows last updated timestamp when live estimate data is ready', () => {
+    const html = renderToStaticMarkup(
+      createElement(BusStopPanel, {
+        stop,
+        isFavorite: false,
+        nickname: '',
+        lines: [{ id: '0500', name: 'Terminal A / Terminal B', ref: '500' }],
+        schedules: [],
+        direction: 'Centro',
+        loadingLines: false,
+        enrichmentWarning: null,
+        estimates: [{ lineId: '500', minutes: 7 }],
+        estimatesUpdatedAt: new Date(2026, 10, 29, 8, 30).getTime(),
+        liveStatus: 'ready',
+        loadingScheduleLineId: null,
+        scheduleMessage: null,
+        favoriteError: null,
+        savingFavorite: false,
+        onClose: () => {},
+        onToggleFavorite: () => {},
+        onSaveNickname: () => {},
+        onSelectRoute: () => {},
+        onLoadSchedules: () => {},
+      }),
+    )
+
+    expect(html).toContain('500: 7 min')
+    expect(html).toContain('Última atualização:')
+    expect(html).toContain('29/11')
+  })
+
+  it('preserves OSM routeRefs from bus-stops.json and reports honestly when a stop has no linked lines', () => {
+    const rawAsset = JSON.parse(
+      readFileSync(resolve(process.cwd(), 'public', 'data', 'bus-stops.json'), 'utf8'),
+    )
+    const asset = parseBusStopsAsset(rawAsset)
+    const stop6147 = asset.stops.find((entry) => entry[5] === '6147')
+    const linkedStop = asset.stops.find((entry) => entry[9].length > 0)
+
+    expect(stop6147).toBeDefined()
+    expect(stop6147?.[9]).toEqual([])
+    expect(linkedStop).toBeDefined()
+
+    const linkedBusStop: BusStop = {
+      id: linkedStop![0],
+      lat: linkedStop![1],
+      lon: linkedStop![2],
+      municipality: linkedStop![3],
+      name: linkedStop![4],
+      ref: linkedStop![5],
+      operator: linkedStop![6],
+      shelter: linkedStop![7],
+      direction: linkedStop![8],
+      routeRefs: linkedStop![9],
+      street: linkedStop![10],
+    }
+    const resolvedLines = getOsmBusStopLines(linkedBusStop, [])
+    expect(resolvedLines.length).toBeGreaterThan(0)
+
+    const unlinkedHtml = renderToStaticMarkup(
+      createElement(BusStopPanel, {
+        stop: { ...stop, routeRefs: [] },
+        isFavorite: false,
+        nickname: '',
+        lines: [],
+        schedules: [],
+        direction: '',
+        loadingLines: false,
+        enrichmentWarning: null,
+        estimates: [],
+        liveStatus: 'ready',
+        loadingScheduleLineId: null,
+        scheduleMessage: null,
+        favoriteError: null,
+        savingFavorite: false,
+        onClose: () => {},
+        onToggleFavorite: () => {},
+        onSaveNickname: () => {},
+        onSelectRoute: () => {},
+        onLoadSchedules: () => {},
+      }),
+    )
+
+    expect(unlinkedHtml).toContain('Nenhuma linha vinculada a este ponto no OpenStreetMap ou no serviço.')
+  })
+
+  it('extracts numeric stop IDs and identificador/logradouro details from Geocontrol payloads', () => {
+    const searchPayload: GeocontrolJson = { pontosDeParada: [6233, 6234] }
+    expect(extractGeocontrolStopIds(searchPayload)).toEqual([6233, 6234])
+
+    const detailPayload: GeocontrolJson = {
+      pontosDeParada: [
+        {
+          id: 6233,
+          identificador: '110376v',
+          descricao: 'Em Frente a Antiga Casa do Cidadão Nº 147',
+          logradouro: 'Rua Coronel Monjardim',
+          municipio: 'VITÓRIA',
+          latitude: -20.3181068,
+          longitude: -40.3381927,
+        },
+      ],
+    }
+    expect(extractGeocontrolStops(detailPayload)).toEqual([
+      {
+        id: 6233,
+        ref: '110376v',
+        name: 'Em Frente a Antiga Casa do Cidadão Nº 147',
+        address: 'Rua Coronel Monjardim',
+        reference: '',
+        direction: '',
+        latitude: -20.3181068,
+        longitude: -40.3381927,
+      },
+    ])
+  })
+
+  it('matches Geocontrol stops by ref or closest distance within 30 meters', () => {
+    const p6147: BusStop = {
+      ...stop,
+      id: 'node/4834757983',
+      lat: -20.28865,
+      lon: -40.29684,
+      ref: '6147',
+      operator: 'pmv',
+      routeRefs: [],
+    }
+
+    // ~15m away vs ~25m away vs ~45m away
+    const near15m = { id: 9001, ref: '110500v', latitude: -20.28878, longitude: -40.29684 }
+    const near25m = { id: 9002, ref: '110501v', latitude: -20.28887, longitude: -40.29684 }
+    const far45m = { id: 9003, ref: '110502v', latitude: -20.28906, longitude: -40.29684 }
+
+    expect(selectBestGeocontrolStopMatch(p6147, [far45m, near25m, near15m], 30)?.id).toBe(9001)
+    expect(selectBestGeocontrolStopMatch(p6147, [far45m], 30)).toBeUndefined()
+    expect(selectBestGeocontrolStopMatch(p6147, [near15m, { id: 9004, ref: '6147' }], 30)?.id).toBe(9004)
+  })
+
+  it('computes live estimate minutes from Geocontrol horarioNaOrigem and horarioDoServidor', () => {
+    const serverTime = 1_795_951_800_000
+    const payload: GeocontrolJson = {
+      horarioDoServidor: serverTime,
+      pontoDeOrigemId: 6233,
+      estimativas: [
+        { linhaId: 800, horarioNaOrigem: serverTime + 15 * 60_000 },
+        { linhaId: 506, horarioNaOrigem: serverTime - 20_000 },
+      ],
+    }
+
+    expect(getGeocontrolEstimates(payload)).toEqual([
+      { lineId: '800', minutes: 15 },
+      { lineId: '506', minutes: 0 },
+    ])
   })
 })

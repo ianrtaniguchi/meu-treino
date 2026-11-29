@@ -3,6 +3,24 @@ import type { BusStop, BusStopLine, BusStopSchedule } from '../../data/types'
 import type { GeocontrolEstimate } from './busStopDetails'
 import { normalizeLineRef } from './busStopDetails'
 
+export type LiveEstimateStatus =
+  | 'loading'
+  | 'ready'
+  | 'disabled'
+  | 'auth-required'
+  | 'no-match'
+  | 'unavailable'
+  | 'offline'
+
+function formatLastUpdated(timestampMs: number): string {
+  return new Intl.DateTimeFormat('pt-BR', {
+    day: '2-digit',
+    month: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(new Date(timestampMs))
+}
+
 interface BusStopPanelProps {
   stop: BusStop
   isFavorite: boolean
@@ -15,7 +33,8 @@ interface BusStopPanelProps {
   loadingLines: boolean
   enrichmentWarning: string | null
   estimates: GeocontrolEstimate[]
-  liveStatus: 'loading' | 'ready' | 'unavailable' | 'offline' | 'disabled'
+  estimatesUpdatedAt?: number | null
+  liveStatus: LiveEstimateStatus
   loadingScheduleLineId: string | null
   scheduleMessage: { lineKey: string; text: string } | null
   favoriteError: string | null
@@ -53,6 +72,7 @@ export default function BusStopPanel({
   loadingLines,
   enrichmentWarning,
   estimates,
+  estimatesUpdatedAt = null,
   liveStatus,
   loadingScheduleLineId,
   scheduleMessage,
@@ -110,21 +130,35 @@ export default function BusStopPanel({
         <div>
           <span className="muted small">Previsão ao vivo</span>
           <div className="bus-stop-estimates" aria-live="polite">
-            {liveStatus === 'disabled' || liveStatus === 'unavailable' || liveStatus === 'offline'
-              ? 'Previsão ao vivo indisponível'
-              : liveStatus === 'loading' && estimates.length === 0
-                ? 'Consultando…'
-                : estimates.length > 0
-                  ? estimates.map((estimate, index) => (
-                      <span key={`${estimate.lineId || estimate.lineName || 'linha'}:${estimate.minutes}:${index}`}>
-                        {estimate.lineId || estimate.lineName
-                          ? `${estimate.lineId || estimate.lineName}: `
-                          : ''}
-                        {estimate.minutes} min
-                      </span>
-                    ))
-                  : 'Sem previsões disponíveis.'}
+            {liveStatus === 'disabled'
+              ? 'Previsão desligada nas configurações.'
+              : liveStatus === 'auth-required'
+                ? 'Faça login para consultar a previsão ao vivo.'
+                : liveStatus === 'no-match'
+                  ? 'Sem correspondência para este ponto.'
+                  : liveStatus === 'unavailable' || liveStatus === 'offline'
+                    ? 'Serviço não respondeu.'
+                    : liveStatus === 'loading' && estimates.length === 0
+                      ? 'Consultando…'
+                      : estimates.length > 0
+                        ? estimates.map((estimate, index) => (
+                            <span key={`${estimate.lineId || estimate.lineName || 'linha'}:${estimate.minutes}:${index}`}>
+                              {estimate.lineId || estimate.lineName
+                                ? `${estimate.lineId || estimate.lineName}: `
+                                : ''}
+                              {estimate.minutes} min
+                            </span>
+                          ))
+                        : 'Sem previsões disponíveis.'}
           </div>
+          {liveStatus === 'ready' &&
+            estimatesUpdatedAt !== null &&
+            Number.isFinite(estimatesUpdatedAt) &&
+            estimatesUpdatedAt > 0 && (
+              <div className="muted small">
+                Última atualização: {formatLastUpdated(estimatesUpdatedAt)}
+              </div>
+            )}
         </div>
       </div>
 
@@ -253,7 +287,9 @@ export default function BusStopPanel({
             })}
           </div>
         ) : !loadingLines ? (
-          <div className="muted small">Linhas não identificadas para este ponto.</div>
+          <div className="muted small">
+            Nenhuma linha vinculada a este ponto no OpenStreetMap ou no serviço.
+          </div>
         ) : null}
         {enrichmentWarning && (
           <div className="muted small" role="status">{enrichmentWarning}</div>
