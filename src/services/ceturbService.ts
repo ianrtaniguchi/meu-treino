@@ -42,7 +42,7 @@ export type GeocontrolJson =
   | boolean
   | null
   | GeocontrolJson[]
-  | { [key: string]: GeocontrolJson }
+  | { [key: string]: GeocontrolJson | undefined }
 
 /**
  * Fallback local com as principais linhas da Grande Vitória (Transcol + Aquaviário + Bike GV)
