@@ -10,6 +10,14 @@ export interface GeocontrolStopCandidate {
   longitude?: number
 }
 
+export interface GeocontrolStopDetail extends GeocontrolStopCandidate {
+  ref: string
+  name: string
+  address: string
+  reference: string
+  direction: string
+}
+
 export interface GeocontrolEstimate {
   lineId?: string
   lineName?: string
@@ -73,22 +81,131 @@ export function mergeBusStopLines(...groups: BusStopLine[][]): BusStopLine[] {
   return [...merged.values()]
 }
 
+const STOP_COLLECTION_KEYS = new Set([
+  'dados',
+  'data',
+  'resultados',
+  'pontos',
+  'pontosdeparada',
+  'estimativas',
+  'previsoes',
+  'items',
+  'rows',
+])
+
+function stopRecordsFrom(value: GeocontrolJson): Record<string, GeocontrolJson>[] {
+  if (Array.isArray(value)) return value.filter(isRecord)
+  if (!isRecord(value)) return []
+
+  for (const [key, nested] of Object.entries(value)) {
+    if (STOP_COLLECTION_KEYS.has(normalizeKey(key))) {
+      const nestedRecords = stopRecordsFrom(nested)
+      if (nestedRecords.length > 0) return nestedRecords
+    }
+  }
+  return [value]
+}
+
+export function extractGeocontrolStopIds(value: GeocontrolJson): number[] {
+  const ids = new Set<number>()
+  const collect = (node: GeocontrolJson) => {
+    if (typeof node === 'number') {
+      if (Number.isSafeInteger(node) && node > 0) ids.add(node)
+      return
+    }
+    if (Array.isArray(node)) {
+      node.forEach(collect)
+      return
+    }
+    if (!isRecord(node)) return
+    for (const [key, nested] of Object.entries(node)) {
+      if (STOP_COLLECTION_KEYS.has(normalizeKey(key))) {
+        collect(nested)
+      }
+    }
+  }
+  collect(value)
+  return [...ids]
+}
+
+export function extractGeocontrolStops(value: GeocontrolJson): GeocontrolStopDetail[] {
+  return stopRecordsFrom(value)
+    .map((record): GeocontrolStopDetail | null => {
+      const idText = scalarField(record, [
+        'idPontoDeParada',
+        'pontoDeParadaId',
+        'pontoId',
+        'id',
+        'codigo',
+        'codigoPonto',
+      ])
+      const id = Number(idText)
+      if (!Number.isSafeInteger(id) || id <= 0) return null
+      const latitudeText = scalarField(record, ['latitude', 'lat', 'y']).replace(',', '.')
+      const longitudeText = scalarField(record, ['longitude', 'lon', 'lng', 'long', 'x']).replace(',', '.')
+      const latitude = latitudeText ? Number(latitudeText) : Number.NaN
+      const longitude = longitudeText ? Number(longitudeText) : Number.NaN
+      return {
+        id,
+        ref: scalarField(record, ['identificador', 'codigoPonto', 'codigo', 'ref', 'numeroPonto']),
+        name:
+          scalarField(record, ['nome', 'nomePonto', 'nomePontoDeParada', 'descricao']) ||
+          `Ponto ${id}`,
+        address: scalarField(record, ['endereco', 'logradouro', 'rua', 'localizacao']),
+        reference: scalarField(record, ['referencia', 'pontoReferencia', 'complemento', 'bairro']),
+        direction: scalarField(record, ['sentido', 'direcao', 'destino', 'descricaoSentido']),
+        ...(Number.isFinite(latitude) && Math.abs(latitude) <= 90 ? { latitude } : {}),
+        ...(Number.isFinite(longitude) && Math.abs(longitude) <= 180 ? { longitude } : {}),
+      }
+    })
+    .filter((stop): stop is GeocontrolStopDetail => stop !== null)
+}
+
+function matchesGeocontrolStopByRef(stop: BusStop, candidate: GeocontrolStopCandidate): boolean {
+  const refText = stop.ref?.trim()
+  if (!refText) return false
+  const refId = Number(refText)
+  if (Number.isSafeInteger(refId) && refId > 0 && candidate.id === refId) return true
+  const candidateRef = candidate.ref?.trim()
+  if (!candidateRef) return false
+  return candidateRef === refText || normalizeLineRef(candidateRef) === normalizeLineRef(refText)
+}
+
 export function matchesGeocontrolStop(
   stop: BusStop,
   candidate: GeocontrolStopCandidate,
-  maxDistanceMeters = 40,
+  maxDistanceMeters = 30,
 ): boolean {
-  const refId = stop.ref ? Number(stop.ref) : Number.NaN
-  if (
-    Number.isSafeInteger(refId) &&
-    refId > 0 &&
-    (candidate.id === refId || candidate.ref === stop.ref)
-  ) return true
+  if (matchesGeocontrolStopByRef(stop, candidate)) return true
   if (candidate.latitude === undefined || candidate.longitude === undefined) return false
   return busStopDistanceMeters(
     { lat: stop.lat, lon: stop.lon },
     { lat: candidate.latitude, lon: candidate.longitude },
   ) <= maxDistanceMeters
+}
+
+export function selectBestGeocontrolStopMatch<T extends GeocontrolStopCandidate>(
+  stop: BusStop,
+  candidates: T[],
+  maxDistanceMeters = 30,
+): T | undefined {
+  const refMatch = candidates.find((candidate) => matchesGeocontrolStopByRef(stop, candidate))
+  if (refMatch) return refMatch
+
+  let best: T | undefined
+  let bestDistance = Number.POSITIVE_INFINITY
+  for (const candidate of candidates) {
+    if (candidate.latitude === undefined || candidate.longitude === undefined) continue
+    const distance = busStopDistanceMeters(
+      { lat: stop.lat, lon: stop.lon },
+      { lat: candidate.latitude, lon: candidate.longitude },
+    )
+    if (distance <= maxDistanceMeters && distance < bestDistance) {
+      best = candidate
+      bestDistance = distance
+    }
+  }
+  return best
 }
 
 function estimateMinutes(value: GeocontrolJson, key: string): number | null {
@@ -112,6 +229,16 @@ function estimateMinutes(value: GeocontrolJson, key: string): number | null {
   return Number.isFinite(minutes) && minutes >= 0 ? Math.round(minutes) : null
 }
 
+export function getGeocontrolServerTimestamp(value: GeocontrolJson): number | null {
+  if (!isRecord(value)) return null
+  for (const [key, field] of Object.entries(value)) {
+    if (normalizeKey(key) === 'horariodoservidor' && typeof field === 'number' && Number.isFinite(field) && field > 0) {
+      return field
+    }
+  }
+  return null
+}
+
 /**
  * Extrai estimativas ao vivo em minutos das respostas da Geocontrol.
  * Nota: os endpoints Geocontrol não são documentados publicamente e o formato
@@ -119,13 +246,15 @@ function estimateMinutes(value: GeocontrolJson, key: string): number | null {
  */
 export function getGeocontrolEstimates(value: GeocontrolJson): GeocontrolEstimate[] {
   const estimates: GeocontrolEstimate[] = []
-  const visit = (item: GeocontrolJson) => {
+  const rootServerTime = getGeocontrolServerTimestamp(value)
+  const visit = (item: GeocontrolJson, currentServerTime: number | null) => {
     if (Array.isArray(item)) {
-      item.forEach(visit)
+      item.forEach((child) => visit(child, currentServerTime))
       return
     }
     if (!isRecord(item)) return
 
+    const itemServerTime = getGeocontrolServerTimestamp(item) ?? currentServerTime
     const minuteKeys = new Set([
       'minutos',
       'previsaominutos',
@@ -146,8 +275,21 @@ export function getGeocontrolEstimates(value: GeocontrolJson): GeocontrolEstimat
       if (minutes !== null) break
     }
 
+    if (minutes === null && itemServerTime !== null) {
+      let originTimestamp: number | null = null
+      for (const [key, field] of Object.entries(item)) {
+        if (normalizeKey(key) === 'horarionaorigem' && typeof field === 'number' && Number.isFinite(field)) {
+          originTimestamp = field
+          break
+        }
+      }
+      if (originTimestamp !== null) {
+        minutes = Math.max(0, Math.round((originTimestamp - itemServerTime) / 60_000))
+      }
+    }
+
     if (minutes !== null) {
-      const lineId = scalarField(item, ['codigoLinha', 'linha', 'lineId', 'refLinha'])
+      const lineId = scalarField(item, ['codigoLinha', 'linha', 'lineId', 'linhaId', 'refLinha'])
       const lineName = scalarField(item, ['nomeLinha', 'descricaoLinha', 'lineName'])
       estimates.push({
         ...(lineId ? { lineId } : {}),
@@ -155,9 +297,9 @@ export function getGeocontrolEstimates(value: GeocontrolJson): GeocontrolEstimat
         minutes,
       })
     }
-    Object.values(item).forEach(visit)
+    Object.values(item).forEach((child) => visit(child, itemServerTime))
   }
-  visit(value)
+  visit(value, rootServerTime)
 
   return [...new Map(estimates.map((estimate) => [
     `${normalizeLineRef(estimate.lineId || estimate.lineName || '')}:${estimate.minutes}`,

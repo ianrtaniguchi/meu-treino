@@ -8,12 +8,15 @@ import { parseBusStopsAsset } from '../src/data/busStops'
 import type { BusStop } from '../src/data/types'
 import BusStopPanel from '../src/components/onibus/BusStopPanel'
 import {
+  extractGeocontrolStopIds,
+  extractGeocontrolStops,
   getGeocontrolEstimates,
   getGeocontrolBusStopLines,
   getGeocontrolProgrammedSchedules,
   getOsmBusStopLines,
   getUpcomingCeturbSchedules,
   matchesGeocontrolStop,
+  selectBestGeocontrolStopMatch,
 } from '../src/components/onibus/busStopDetails'
 import { normalizeScheduleBundle } from '../src/services/ceturbService'
 import type { GeocontrolJson } from '../src/services/ceturbService'
@@ -310,5 +313,74 @@ describe('bus stop detail helpers', () => {
     )
 
     expect(unlinkedHtml).toContain('Nenhuma linha vinculada a este ponto no OpenStreetMap ou no serviço.')
+  })
+
+  it('extracts numeric stop IDs and identificador/logradouro details from Geocontrol payloads', () => {
+    const searchPayload: GeocontrolJson = { pontosDeParada: [6233, 6234] }
+    expect(extractGeocontrolStopIds(searchPayload)).toEqual([6233, 6234])
+
+    const detailPayload: GeocontrolJson = {
+      pontosDeParada: [
+        {
+          id: 6233,
+          identificador: '110376v',
+          descricao: 'Em Frente a Antiga Casa do Cidadão Nº 147',
+          logradouro: 'Rua Coronel Monjardim',
+          municipio: 'VITÓRIA',
+          latitude: -20.3181068,
+          longitude: -40.3381927,
+        },
+      ],
+    }
+    expect(extractGeocontrolStops(detailPayload)).toEqual([
+      {
+        id: 6233,
+        ref: '110376v',
+        name: 'Em Frente a Antiga Casa do Cidadão Nº 147',
+        address: 'Rua Coronel Monjardim',
+        reference: '',
+        direction: '',
+        latitude: -20.3181068,
+        longitude: -40.3381927,
+      },
+    ])
+  })
+
+  it('matches Geocontrol stops by ref or closest distance within 30 meters', () => {
+    const p6147: BusStop = {
+      ...stop,
+      id: 'node/4834757983',
+      lat: -20.28865,
+      lon: -40.29684,
+      ref: '6147',
+      operator: 'pmv',
+      routeRefs: [],
+    }
+
+    // ~15m away vs ~25m away vs ~45m away
+    const near15m = { id: 9001, ref: '110500v', latitude: -20.28878, longitude: -40.29684 }
+    const near25m = { id: 9002, ref: '110501v', latitude: -20.28887, longitude: -40.29684 }
+    const far45m = { id: 9003, ref: '110502v', latitude: -20.28906, longitude: -40.29684 }
+
+    expect(selectBestGeocontrolStopMatch(p6147, [far45m, near25m, near15m], 30)?.id).toBe(9001)
+    expect(selectBestGeocontrolStopMatch(p6147, [far45m], 30)).toBeUndefined()
+    expect(selectBestGeocontrolStopMatch(p6147, [near15m, { id: 9004, ref: '6147' }], 30)?.id).toBe(9004)
+  })
+
+  it('computes live estimate minutes from Geocontrol horarioNaOrigem and horarioDoServidor', () => {
+    const serverTime = 1_795_951_800_000
+    const payload: GeocontrolJson = {
+      horarioDoServidor: serverTime,
+      pontoDeOrigemId: 6233,
+      estimativas: [
+        { linhaId: 800, horarioNaOrigem: serverTime + 15 * 60_000 },
+        { linhaId: 506, horarioNaOrigem: serverTime - 20_000 },
+      ],
+    }
+
+    expect(getGeocontrolEstimates(payload)).toEqual([
+      { lineId: '800', minutes: 15 },
+      { lineId: '506', minutes: 0 },
+    ])
   })
 })
