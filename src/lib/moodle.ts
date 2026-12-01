@@ -45,6 +45,23 @@ export interface MoodleCalendarEvent {
   timesort?: number
   timestart?: number
   url?: string
+  modulename?: string
+  instance?: number
+}
+
+export interface MoodleAssignment {
+  id: number
+  name: string
+  duedate: number
+}
+
+export interface MoodleAssignmentsCourse {
+  id: number
+  assignments: MoodleAssignment[]
+}
+
+export interface MoodleAssignmentsResponse {
+  courses: MoodleAssignmentsCourse[]
 }
 
 export interface MoodleSiteInfo {
@@ -159,7 +176,13 @@ export async function requestMoodleToken(
 export function handleMoodleApiResponse(payload: unknown, storage?: StorageLike): boolean {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return false
   const response = payload as Record<string, unknown>
-  if (response.errorcode !== 'invalidtoken' && !response.exception) return false
+  const invalidTokenCodes = ['invalidtoken', 'accessexception']
+  if (
+    !invalidTokenCodes.includes(String(response.errorcode ?? '')) &&
+    !invalidTokenCodes.includes(String(response.exception ?? ''))
+  ) {
+    return false
+  }
 
   clearMoodleToken(storage)
   if (typeof window !== 'undefined') {
@@ -198,6 +221,10 @@ async function requestMoodleApi<T>(
     )
   } catch {
     throw new Error('serviço não respondeu')
+  }
+
+  if (response.status === 429) {
+    throw new Error('limite de tentativas por hora atingido. Tente novamente mais tarde.')
   }
 
   let payload: unknown
@@ -247,4 +274,15 @@ export function core_calendar_get_action_events_by_timesort(
     },
     options,
   )
+}
+
+export function mod_assign_get_assignments(
+  courseIds: number[],
+  baseUrl = MOODLE_BASE_URL,
+  options: MoodleApiOptions = {},
+): Promise<MoodleAssignmentsResponse> {
+  const params = Object.fromEntries(
+    courseIds.map((courseId, index) => [`courseids[${index}]`, String(courseId)]),
+  )
+  return requestMoodleApi(baseUrl, 'mod_assign_get_assignments', params, options)
 }

@@ -11,8 +11,11 @@ import {
   core_webservice_get_site_info,
   MOODLE_BASE_URL,
   MOODLE_TOKEN_INVALID_EVENT,
+  mod_assign_get_assignments,
   readMoodleToken,
   requestMoodleToken,
+  type MoodleAssignment,
+  type MoodleAssignmentsCourse,
   type MoodleCalendarEvent,
   type MoodleCourse,
 } from '../lib/moodle'
@@ -39,6 +42,26 @@ const MOODLE_CACHE_KEY = 'meu_treino_moodle_cache'
 interface MoodleCache {
   courses: MoodleCourse[]
   events: MoodleCalendarEvent[]
+  assignments: MoodleAssignmentsCourse[]
+  lastSyncedAt: number | null
+}
+
+interface MoodleDeadline {
+  id: string
+  name: string
+  courseId?: number
+  timestamp: number
+}
+
+interface DisplayDeadline {
+  id: string
+  name: string
+  courseName: string
+  date: string
+  time: string
+  status: 'pendente' | 'feito'
+  source: 'manual' | 'ava'
+  manualDeadline?: FacultyDeadline
 }
 
 function isMoodleCourse(value: unknown): value is MoodleCourse {
@@ -53,6 +76,18 @@ function isMoodleEvent(value: unknown): value is MoodleCalendarEvent {
   return typeof event.id === 'number' && typeof event.name === 'string'
 }
 
+function isMoodleAssignment(value: unknown): value is MoodleAssignment {
+  if (!value || typeof value !== 'object') return false
+  const assignment = value as Record<string, unknown>
+  return typeof assignment.id === 'number' && typeof assignment.name === 'string' && typeof assignment.duedate === 'number'
+}
+
+function isMoodleAssignmentsCourse(value: unknown): value is MoodleAssignmentsCourse {
+  if (!value || typeof value !== 'object') return false
+  const course = value as Record<string, unknown>
+  return typeof course.id === 'number' && Array.isArray(course.assignments)
+}
+
 function readMoodleCache(): MoodleCache | null {
   try {
     const raw = localStorage.getItem(MOODLE_CACHE_KEY)
@@ -64,6 +99,12 @@ function readMoodleCache(): MoodleCache | null {
     return {
       courses: value.courses.filter(isMoodleCourse),
       events: value.events.filter(isMoodleEvent),
+      assignments: Array.isArray(value.assignments)
+        ? value.assignments
+            .filter(isMoodleAssignmentsCourse)
+            .map((course) => ({ ...course, assignments: course.assignments.filter(isMoodleAssignment) }))
+        : [],
+      lastSyncedAt: typeof value.lastSyncedAt === 'number' ? value.lastSyncedAt : null,
     }
   } catch {
     return null
@@ -111,6 +152,18 @@ function validDate(date: string): boolean {
   return parsed.getFullYear() === year && parsed.getMonth() === month - 1 && parsed.getDate() === day
 }
 
+function normalizeMoodleName(value: string): string {
+  return value.trim().toLocaleLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+}
+
+function getMoodleDateParts(timestamp: number): { date: string; time: string } {
+  const date = new Date(timestamp * 1000)
+  return {
+    date: `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`,
+    time: `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`,
+  }
+}
+
 export default function Faculdade() {
   const data = useSetting<FacultyData>(FACULDADE_SETTING_KEY, EMPTY_FACULTY_DATA) ?? EMPTY_FACULTY_DATA
   const { toast } = useUi()
@@ -131,6 +184,8 @@ export default function Faculdade() {
   const [moodleError, setMoodleError] = useState('')
   const [moodleCourses, setMoodleCourses] = useState<MoodleCourse[]>([])
   const [moodleEvents, setMoodleEvents] = useState<MoodleCalendarEvent[]>([])
+  const [moodleAssignments, setMoodleAssignments] = useState<MoodleAssignmentsCourse[]>([])
+  const [moodleLastSyncedAt, setMoodleLastSyncedAt] = useState<number | null>(null)
   const [moodleDataBusy, setMoodleDataBusy] = useState(false)
   const moodleDataRequest = useRef(false)
 
@@ -151,17 +206,33 @@ export default function Faculdade() {
       }
       const nextCourses = courses.filter(isMoodleCourse)
       const nextEvents = calendar.events.filter(isMoodleEvent)
+      const assignmentsResponse = nextCourses.length
+        ? await mod_assign_get_assignments(nextCourses.map((course) => course.id), MOODLE_BASE_URL)
+        : { courses: [] }
+      if (!assignmentsResponse || !Array.isArray(assignmentsResponse.courses)) {
+        throw new Error('serviço não respondeu')
+      }
+      const nextAssignments = assignmentsResponse.courses
+        .filter(isMoodleAssignmentsCourse)
+        .map((course) => ({ ...course, assignments: course.assignments.filter(isMoodleAssignment) }))
+      const lastSyncedAt = Date.now()
       setMoodleCourses(nextCourses)
       setMoodleEvents(nextEvents)
+      setMoodleAssignments(nextAssignments)
+      setMoodleLastSyncedAt(lastSyncedAt)
       try {
-        localStorage.setItem(MOODLE_CACHE_KEY, JSON.stringify({ courses: nextCourses, events: nextEvents }))
+        localStorage.setItem(
+          MOODLE_CACHE_KEY,
+          JSON.stringify({ courses: nextCourses, events: nextEvents, assignments: nextAssignments, lastSyncedAt }),
+        )
       } catch {
         // The live Moodle data remains available even when local caching is unavailable.
       }
     } catch (error) {
+      const message = error instanceof Error ? error.message : ''
       setMoodleError(
-        error instanceof Error && error.message === 'reconecte o AVA'
-          ? error.message
+        message === 'reconecte o AVA' || message.startsWith('limite de tentativas por hora atingido')
+          ? message
           : 'serviço não respondeu',
       )
     } finally {
@@ -175,6 +246,8 @@ export default function Faculdade() {
     if (cache) {
       setMoodleCourses(cache.courses)
       setMoodleEvents(cache.events)
+      setMoodleAssignments(cache.assignments)
+      setMoodleLastSyncedAt(cache.lastSyncedAt)
     }
     try {
       const token = readMoodleToken()
@@ -190,6 +263,8 @@ export default function Faculdade() {
       setMoodleLoginOpen(true)
       setMoodleCourses([])
       setMoodleEvents([])
+      setMoodleAssignments([])
+      setMoodleLastSyncedAt(null)
       try {
         localStorage.removeItem(MOODLE_CACHE_KEY)
       } catch {
@@ -217,10 +292,80 @@ export default function Faculdade() {
     }
     return map
   }, [data.assessments])
-  const deadlines = useMemo(
-    () => [...data.deadlines].sort((a, b) => `${a.date}T${a.time}`.localeCompare(`${b.date}T${b.time}`)),
-    [data.deadlines],
-  )
+  const displayDeadlines = useMemo(() => {
+    const now = Math.floor(Date.now() / 1000)
+    const eventDeadlines: MoodleDeadline[] = moodleEvents.flatMap((event) => {
+      const timestamp = event.timesort ?? event.timestart
+      return typeof timestamp === 'number' && timestamp > now
+        ? [{ id: `event-${event.id}`, name: event.name, courseId: event.courseid, timestamp }]
+        : []
+    })
+    const assignmentDeadlines: MoodleDeadline[] = moodleAssignments.flatMap((course) =>
+      course.assignments.flatMap((assignment) =>
+        assignment.duedate > now
+          ? [{ id: `assignment-${assignment.id}`, name: assignment.name, courseId: course.id, timestamp: assignment.duedate }]
+          : [],
+      ),
+    )
+    const avaDeadlines = [...eventDeadlines]
+    for (const assignment of assignmentDeadlines) {
+      const duplicate = avaDeadlines.some((event) => {
+        const calendarEvent = moodleEvents.find((item) => event.id === `event-${item.id}`)
+        const sameAssignment = calendarEvent?.modulename === 'assign' && calendarEvent.instance === Number(assignment.id.slice('assignment-'.length))
+        const sameDetails =
+          event.courseId === assignment.courseId &&
+          normalizeMoodleName(event.name) === normalizeMoodleName(assignment.name) &&
+          Math.abs(event.timestamp - assignment.timestamp) < 60
+        return sameAssignment || sameDetails
+      })
+      if (!duplicate) avaDeadlines.push(assignment)
+    }
+
+    const linkedManualIds = new Set<string>()
+    const displayAvaDeadlines: DisplayDeadline[] = []
+    for (const item of avaDeadlines) {
+      const parts = getMoodleDateParts(item.timestamp)
+      const moodleCourseName = item.courseId
+        ? moodleCourses.find((course) => course.id === item.courseId)?.fullname ?? 'Disciplina do AVA'
+        : 'Disciplina do AVA'
+      const localCourse = item.courseId
+        ? data.courses.find((course) => normalizeMoodleName(course.name) === normalizeMoodleName(moodleCourseName))
+        : undefined
+      const duplicateManual = localCourse
+        ? data.deadlines.find((deadline) => {
+            const deadlineParts = { date: deadline.date, time: deadline.time }
+            return deadline.courseId === localCourse.id && deadlineParts.date === parts.date && deadlineParts.time === parts.time
+          })
+        : undefined
+      if (duplicateManual) {
+        linkedManualIds.add(duplicateManual.id)
+        continue
+      }
+      displayAvaDeadlines.push({
+        id: item.id,
+        name: item.name,
+        courseName: moodleCourseName,
+        date: parts.date,
+        time: parts.time,
+        status: 'pendente',
+        source: 'ava',
+      })
+    }
+
+    const manualDeadlines: DisplayDeadline[] = data.deadlines.map((deadline) => ({
+      id: deadline.id,
+      name: `${eventLabel(deadline.type)} · ${courseById.get(deadline.courseId)?.name ?? 'Disciplina removida'}`,
+      courseName: courseById.get(deadline.courseId)?.name ?? 'Disciplina removida',
+      date: deadline.date,
+      time: deadline.time,
+      status: deadline.status,
+      source: linkedManualIds.has(deadline.id) ? 'ava' : 'manual',
+      manualDeadline: deadline,
+    }))
+    return [...manualDeadlines, ...displayAvaDeadlines].sort((a, b) =>
+      `${a.date}T${a.time}`.localeCompare(`${b.date}T${b.time}`),
+    )
+  }, [data.courses, data.deadlines, courseById, moodleAssignments, moodleCourses, moodleEvents])
 
   const persist = async (next: FacultyData): Promise<boolean> => {
     try {
@@ -583,9 +728,14 @@ export default function Faculdade() {
         {moodleConnected ? (
           <>
             <div className="row between">
-              <div className="small muted">Conectado. O token fica somente neste aparelho.</div>
+              <div className="small muted">
+                Conectado. O token fica somente neste aparelho.
+                {moodleLastSyncedAt
+                  ? ` Última sincronização: ${new Date(moodleLastSyncedAt).toLocaleString('pt-BR')}.`
+                  : ''}
+              </div>
               <button type="button" className="small" disabled={moodleDataBusy} onClick={() => void refreshMoodleData()}>
-                {moodleDataBusy ? 'atualizando...' : 'atualizar'}
+                {moodleDataBusy ? 'sincronizando...' : 'Sincronizar AVA'}
               </button>
             </div>
             {moodleError && <div className="small red" role="alert">{moodleError}</div>}
@@ -741,32 +891,58 @@ export default function Faculdade() {
             + prazo
           </button>
         </div>
-        {deadlines.length === 0 ? (
+        {displayDeadlines.length === 0 ? (
           <div className="small muted">Nenhuma prova, lista ou trabalho cadastrado.</div>
         ) : (
-          deadlines.map((deadline) => (
-            <div key={deadline.id} className={`faculty-item${deadline.status === 'feito' ? ' faculty-done' : ''}`}>
-              <div className="grow">
-                <b>{eventLabel(deadline.type)} · {courseById.get(deadline.courseId)?.name ?? 'Disciplina removida'}</b>
-                <div className="small muted">
-                  {formatDate(deadline.date)} às {deadline.time} · {deadline.status}
-                  {deadline.reminderIds?.length ? ' · push agendado' : ''}
+          displayDeadlines.map((deadline) => {
+            const manualDeadline = deadline.manualDeadline
+            return (
+              <div
+                key={`${deadline.source}-${deadline.id}`}
+                className={`faculty-item${deadline.status === 'feito' ? ' faculty-done' : ''}`}
+              >
+                <div className="grow">
+                  <b>{deadline.name}</b>
+                  {deadline.source === 'ava' && (
+                    <span className="chip" style={{ marginLeft: 8 }} aria-label="Origem: AVA">AVA</span>
+                  )}
+                  <div className="small muted">
+                    {formatDate(deadline.date)} às {deadline.time} · {deadline.status}
+                    {!manualDeadline && deadline.courseName ? ` · ${deadline.courseName}` : ''}
+                    {manualDeadline?.reminderIds?.length ? ' · push agendado' : ''}
+                  </div>
                 </div>
+                {manualDeadline && (
+                  <div className="faculty-row-actions">
+                    <button
+                      type="button"
+                      className="ghost small"
+                      aria-label={deadline.status === 'feito' ? 'Marcar como pendente' : 'Marcar como feito'}
+                      onClick={() => void toggleDeadlineStatus(manualDeadline)}
+                    >
+                      {deadline.status === 'feito' ? 'reabrir' : 'feito'}
+                    </button>
+                    <button
+                      type="button"
+                      className="ghost small"
+                      aria-label="Editar prazo"
+                      onClick={() => openDeadlineEditor(manualDeadline)}
+                    >
+                      editar
+                    </button>
+                    <button
+                      type="button"
+                      className="ghost small"
+                      aria-label="Remover prazo"
+                      onClick={() => void removeDeadline(manualDeadline.id)}
+                    >
+                      remover
+                    </button>
+                  </div>
+                )}
               </div>
-              <div className="faculty-row-actions">
-                <button
-                  type="button"
-                  className="ghost small"
-                  aria-label={deadline.status === 'feito' ? 'Marcar como pendente' : 'Marcar como feito'}
-                  onClick={() => void toggleDeadlineStatus(deadline)}
-                >
-                  {deadline.status === 'feito' ? 'reabrir' : 'feito'}
-                </button>
-                <button type="button" className="ghost small" aria-label="Editar prazo" onClick={() => openDeadlineEditor(deadline)}>editar</button>
-                <button type="button" className="ghost small" aria-label="Remover prazo" onClick={() => void removeDeadline(deadline.id)}>remover</button>
-              </div>
-            </div>
-          ))
+            )
+          })
         )}
       </section>
 

@@ -3,6 +3,7 @@ import {
   clearMoodleToken,
   handleMoodleApiResponse,
   MOODLE_TOKEN_STORAGE_KEY,
+  mod_assign_get_assignments,
   readMoodleToken,
   requestMoodleToken,
 } from '../src/lib/moodle'
@@ -90,7 +91,46 @@ describe('conexão Moodle', () => {
 
     expect(handleMoodleApiResponse({ errorcode: 'invalidtoken' }, storage)).toBe(true)
     expect(readMoodleToken(storage)).toBeNull()
+    storage.setItem(MOODLE_TOKEN_STORAGE_KEY, 'token-expirado')
+    expect(handleMoodleApiResponse({ errorcode: 'accessexception' }, storage)).toBe(true)
+    expect(readMoodleToken(storage)).toBeNull()
     expect(handleMoodleApiResponse({ errorcode: 'invalidlogin' }, storage)).toBe(false)
+    expect(handleMoodleApiResponse({ exception: 'moodle_exception' }, storage)).toBe(false)
+  })
+
+  it('consulta as tarefas de cada disciplina pelo endpoint REST e preserva o token ao receber 429', async () => {
+    const storage = makeStorage()
+    storage.setItem(MOODLE_TOKEN_STORAGE_KEY, 'token-moodle')
+    const fetcher = vi.fn(async () => new Response(JSON.stringify({ courses: [] }), { status: 200 }))
+
+    await mod_assign_get_assignments([12, 34], 'https://ava.ifes.edu.br', {
+      fetcher,
+      getIdToken: async () => 'firebase-id-token',
+      storage,
+      workerUrl: 'https://worker.example',
+    })
+
+    expect(fetcher).toHaveBeenCalledWith(
+      'https://worker.example/moodle/rest',
+      expect.objectContaining({
+        body: JSON.stringify({
+          baseUrl: 'https://ava.ifes.edu.br',
+          wstoken: 'token-moodle',
+          wsfunction: 'mod_assign_get_assignments',
+          params: { 'courseids[0]': '12', 'courseids[1]': '34' },
+        }),
+      }),
+    )
+
+    await expect(
+      mod_assign_get_assignments([12], 'https://ava.ifes.edu.br', {
+        fetcher: async () => new Response(JSON.stringify({ errorcode: 'accessexception' }), { status: 429 }),
+        getIdToken: async () => 'firebase-id-token',
+        storage,
+        workerUrl: 'https://worker.example',
+      }),
+    ).rejects.toThrow('limite de tentativas por hora atingido')
+    expect(readMoodleToken(storage)).toBe('token-moodle')
   })
 
   it('limpa apenas a chave do token ao desconectar', () => {
