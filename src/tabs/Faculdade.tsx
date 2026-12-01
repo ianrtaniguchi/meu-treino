@@ -188,6 +188,13 @@ export default function Faculdade() {
     const handleInvalidToken = () => {
       setMoodleConnected(false)
       setMoodleLoginOpen(true)
+      setMoodleCourses([])
+      setMoodleEvents([])
+      try {
+        localStorage.removeItem(MOODLE_CACHE_KEY)
+      } catch {
+        // Token invalidation still opens the reconnect form if cache storage is unavailable.
+      }
       setMoodlePassword('')
       if (moodlePasswordInput.current) moodlePasswordInput.current.value = ''
       setMoodleError('reconecte o AVA')
@@ -453,7 +460,12 @@ export default function Faculdade() {
     } catch (error) {
       setMoodleError(
         error instanceof Error &&
-          ['usuário ou senha inválidos', 'serviço não respondeu', 'limite de tentativas atingido'].includes(error.message)
+          [
+            'usuário ou senha inválidos',
+            'serviço não respondeu',
+            'limite de tentativas atingido',
+            'limite de tentativas por hora atingido. Tente novamente mais tarde.',
+          ].includes(error.message)
           ? error.message
           : 'serviço não respondeu',
       )

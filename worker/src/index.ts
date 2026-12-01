@@ -687,6 +687,115 @@ async function handleMoodleTokenRequest(
   }
 }
 
+function getMoodleRestEndpoint(baseUrl: string): URL | null {
+  let url: URL
+  try {
+    url = new URL(baseUrl)
+  } catch {
+    return null
+  }
+
+  const hostname = url.hostname.toLowerCase()
+  if (
+    url.protocol !== 'https:' ||
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash ||
+    !hostname.endsWith('.ifes.edu.br') ||
+    /^\d+(?:\.\d+)*$/.test(hostname)
+  ) {
+    return null
+  }
+
+  url.pathname = `${url.pathname.replace(/\/+$/, '')}/webservice/rest/server.php`
+  url.searchParams.set('moodlewsrestformat', 'json')
+  return url
+}
+
+async function handleMoodleRestRequest(
+  request: Request,
+  origin: string,
+  fetcher: typeof fetch,
+): Promise<Response> {
+  const contentLength = request.headers.get('Content-Length')
+  if (contentLength && Number.parseInt(contentLength, 10) > MOODLE_MAX_BODY_BYTES) {
+    return jsonResponse(400, { error: 'requisição inválida' }, origin)
+  }
+
+  let input: Record<string, unknown>
+  try {
+    const bytes = await request.arrayBuffer()
+    if (bytes.byteLength > MOODLE_MAX_BODY_BYTES) {
+      return jsonResponse(400, { error: 'requisição inválida' }, origin)
+    }
+    const parsed: unknown = JSON.parse(new TextDecoder().decode(bytes))
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return jsonResponse(400, { error: 'requisição inválida' }, origin)
+    }
+    input = parsed as Record<string, unknown>
+  } catch {
+    return jsonResponse(400, { error: 'requisição inválida' }, origin)
+  }
+
+  const baseUrl = typeof input.baseUrl === 'string' ? input.baseUrl : ''
+  const wstoken = typeof input.wstoken === 'string' ? input.wstoken : ''
+  const wsfunction = typeof input.wsfunction === 'string' ? input.wsfunction : ''
+  const params = input.params
+  const endpoint = getMoodleRestEndpoint(baseUrl)
+  if (
+    !endpoint ||
+    !wstoken ||
+    !/^[a-zA-Z0-9_]+$/.test(wsfunction) ||
+    !params ||
+    typeof params !== 'object' ||
+    Array.isArray(params)
+  ) {
+    return jsonResponse(400, { error: 'requisição inválida' }, origin)
+  }
+
+  const form = new URLSearchParams({ wstoken, wsfunction })
+  for (const [key, value] of Object.entries(params as Record<string, unknown>)) {
+    if (!key || (typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'boolean')) {
+      return jsonResponse(400, { error: 'requisição inválida' }, origin)
+    }
+    form.set(key, String(value))
+  }
+
+  try {
+    const moodleResponse = await fetcher(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: form,
+      redirect: 'manual',
+    })
+    if (
+      moodleResponse.redirected ||
+      (moodleResponse.status >= 300 && moodleResponse.status < 400) ||
+      (moodleResponse.url && new URL(moodleResponse.url).origin !== endpoint.origin)
+    ) {
+      return jsonResponse(502, { error: 'serviço não respondeu' }, origin)
+    }
+
+    let moodleBody: unknown
+    try {
+      moodleBody = await moodleResponse.json()
+    } catch {
+      return jsonResponse(502, { error: 'serviço não respondeu' }, origin)
+    }
+
+    return new Response(JSON.stringify(moodleBody), {
+      status: moodleResponse.status,
+      headers: {
+        'Content-Type': 'application/json; charset=utf-8',
+        ...buildCorsHeaders(origin),
+      },
+    })
+  } catch {
+    return jsonResponse(502, { error: 'serviço não respondeu' }, origin)
+  }
+}
+
 // ---------- Validação e montagem do corpo da requisição ----------
 
 interface ValidatedClientFields {
@@ -1814,6 +1923,7 @@ export async function handleRequest(
   const isIfesStatus = url.pathname === '/ifes/status'
   const isPushTest = url.pathname === '/push-test'
   const isMoodleToken = url.pathname === '/moodle/token'
+  const isMoodleRest = url.pathname === '/moodle/rest'
   if (
     url.pathname !== '/chat' &&
     !isAnalyzeMeal &&
@@ -1823,7 +1933,8 @@ export async function handleRequest(
     !isTranscribe &&
     !isIfesStatus &&
     !isPushTest &&
-    !isMoodleToken
+    !isMoodleToken &&
+    !isMoodleRest
   ) {
     return jsonResponse(404, { error: 'error: rota não encontrada.' }, origin)
   }
@@ -1868,6 +1979,10 @@ export async function handleRequest(
 
   if (isMoodleToken) {
     return handleMoodleTokenRequest(request, origin, env, fetcher, nowMs)
+  }
+
+  if (isMoodleRest) {
+    return handleMoodleRestRequest(request, origin, fetcher)
   }
 
   if (isIfesStatus) {

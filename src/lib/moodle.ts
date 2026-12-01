@@ -26,7 +26,9 @@ interface MoodleRequestOptions {
 
 export interface MoodleApiOptions {
   fetcher?: typeof fetch
+  getIdToken?: () => Promise<string | null>
   storage?: StorageLike
+  workerUrl?: string
 }
 
 export interface MoodleCourse {
@@ -123,7 +125,13 @@ export async function requestMoodleToken(
         error === 'serviço não respondeu' ||
         error === 'limite de tentativas atingido'
       ) {
+        if (response.status === 429) {
+          throw new Error('limite de tentativas por hora atingido. Tente novamente mais tarde.')
+        }
         throw new Error(error)
+      }
+      if (response.status === 429) {
+        throw new Error('limite de tentativas por hora atingido. Tente novamente mais tarde.')
       }
       throw new Error('serviço não respondeu')
     }
@@ -139,7 +147,8 @@ export async function requestMoodleToken(
       error instanceof Error &&
       (error.message === 'usuário ou senha inválidos' ||
         error.message === 'serviço não respondeu' ||
-        error.message === 'limite de tentativas atingido')
+        error.message === 'limite de tentativas atingido' ||
+        error.message === 'limite de tentativas por hora atingido. Tente novamente mais tarde.')
     ) {
       throw error
     }
@@ -168,21 +177,23 @@ async function requestMoodleApi<T>(
   const token = readMoodleToken(options.storage)
   if (!token) throw new Error('reconecte o AVA')
 
-  const body = new URLSearchParams({
-    wstoken: token,
-    wsfunction,
-    moodlewsrestformat: 'json',
-    ...params,
-  })
+  const getIdToken =
+    options.getIdToken ??
+    (() => getFirebaseAuth().currentUser?.getIdToken() ?? Promise.resolve(null))
+  const firebaseToken = await getIdToken()
+  if (!firebaseToken) throw new Error('serviço não respondeu')
 
   let response: Response
   try {
     response = await (options.fetcher ?? fetch)(
-      `${baseUrl.replace(/\/+$/, '')}/webservice/rest/server.php`,
+      `${(options.workerUrl ?? ASSISTANT_WORKER_URL).replace(/\/+$/, '')}/moodle/rest`,
       {
         method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
-        body,
+        headers: {
+          Authorization: `Bearer ${firebaseToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ baseUrl, wstoken: token, wsfunction, params }),
       },
     )
   } catch {
