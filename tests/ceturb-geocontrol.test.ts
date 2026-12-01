@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
-import { listarPontosDeParada, pesquisarPontosDeParada } from '../src/services/ceturbService'
+import {
+  listarPontosDeParada,
+  pesquisarPontosDeParada,
+  pesquisarPontosDeParadaPorTermos,
+} from '../src/services/ceturbService'
 
 describe('busca Geocontrol de pontos de parada', () => {
   it('cacheia resultados de pesquisa por texto e atualiza quando solicitado', async () => {
@@ -20,6 +24,28 @@ describe('busca Geocontrol de pontos de parada', () => {
         body: JSON.stringify({ texto: 'Rua-cache-geocontrol-2026' }),
       }),
     )
+  })
+
+  it('acumula buscas por termos regionais e reaproveita o cache agregado', async () => {
+    const fetcher = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const { texto } = JSON.parse(String(init?.body)) as { texto: string }
+      const id = texto === 'Rua vizinha cache 2026' ? 721 : 722
+      return new Response(JSON.stringify([{ id }]), { status: 200 })
+    })
+    const options = { fetcher, workerBaseUrl: 'https://worker.example' }
+
+    const results = await pesquisarPontosDeParadaPorTermos(
+      ['Rua vizinha cache 2026', 'Pontal cache 2026'],
+      options,
+    )
+    const cachedResults = await pesquisarPontosDeParadaPorTermos(
+      ['Pontal cache 2026', 'Rua vizinha cache 2026'],
+      options,
+    )
+
+    expect(fetcher).toHaveBeenCalledTimes(2)
+    expect(results).toHaveLength(2)
+    expect(cachedResults).toEqual(results)
   })
 
   it('carrega e agrega os detalhes de todos os IDs em lotes de até 50', async () => {

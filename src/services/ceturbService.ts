@@ -37,8 +37,10 @@ const LOCAL_ITIN_TTL_MS = 24 * 60 * 60_000 // 24h
 const LOCAL_STOP_DETAILS_TTL_MS = 6 * 60 * 60_000 // 6h
 const GEOCONTROL_SEARCH_CACHE_TTL_MS = 6 * 60 * 60_000
 const GEOCONTROL_STOP_IDS_PER_REQUEST = 50
+const GEOCONTROL_REGION_SEARCH_TERMS = ['av', 'rua', 'pontal', 'camburi', 'reta', 'a', 'e', 'o']
 
 const geocontrolSearchCache = new Map<string, { data: GeocontrolJson; savedAt: number }>()
+const geocontrolRegionSearchCache = new Map<string, { data: GeocontrolJson[]; savedAt: number }>()
 
 export type GeocontrolJson =
   | string
@@ -697,6 +699,40 @@ export async function pesquisarPontosDeParada(
   const data = await postGeocontrol('pesquisarPontosDeParada', { texto: query }, options)
   geocontrolSearchCache.set(cacheKey, { data, savedAt: nowMs })
   return data
+}
+
+export async function pesquisarPontosDeParadaPorTermos(
+  termos: string[],
+  options: CeturbServiceOptions = {},
+): Promise<GeocontrolJson[]> {
+  const queries = [...new Set(termos.map((term) => term.trim()).filter(Boolean))]
+  if (queries.length === 0) throw new Error('Informe um nome, rua ou referência para buscar pontos.')
+  const cacheKey = queries
+    .map((query) => query.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase())
+    .sort()
+    .join('|')
+  const nowMs = Date.now()
+  const cached = geocontrolRegionSearchCache.get(cacheKey)
+  if (!options.forceRefresh && cached && nowMs - cached.savedAt < GEOCONTROL_SEARCH_CACHE_TTL_MS) {
+    return cached.data
+  }
+
+  const results: GeocontrolJson[] = []
+  let firstError: unknown
+  for (const query of queries) {
+    try {
+      results.push(await pesquisarPontosDeParada(query, options))
+    } catch (error) {
+      firstError ??= error
+    }
+  }
+  if (results.length === 0 && firstError) throw firstError
+  geocontrolRegionSearchCache.set(cacheKey, { data: results, savedAt: nowMs })
+  return results
+}
+
+export function getGeocontrolRegionSearchTerms(): string[] {
+  return [...GEOCONTROL_REGION_SEARCH_TERMS]
 }
 
 export async function listarPontosDeParada(

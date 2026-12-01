@@ -183,6 +183,7 @@ export default function Faculdade() {
   const [moodlePassword, setMoodlePassword] = useState('')
   const [moodleBusy, setMoodleBusy] = useState(false)
   const [moodleError, setMoodleError] = useState('')
+  const [moodleDeadlinesWarning, setMoodleDeadlinesWarning] = useState('')
   const [liveMoodleCache, setLiveMoodleCache] = useState<MoodleCache | null>(null)
   const [moodleDataBusy, setMoodleDataBusy] = useState(false)
   const [showPastMoodleCourses, setShowPastMoodleCourses] = useState(false)
@@ -206,24 +207,38 @@ export default function Faculdade() {
     try {
       const { userid } = await core_webservice_get_site_info(MOODLE_BASE_URL)
       if (!Number.isInteger(userid) || userid < 1) throw new Error('serviço não respondeu')
-      const [courses, calendar] = await Promise.all([
-        core_enrol_get_users_courses(userid, MOODLE_BASE_URL),
-        core_calendar_get_action_events_by_timesort(userid, MOODLE_BASE_URL),
-      ])
-      if (!Array.isArray(courses) || !calendar || !Array.isArray(calendar.events)) {
-        throw new Error('serviço não respondeu')
-      }
+      const courses = await core_enrol_get_users_courses(userid, MOODLE_BASE_URL)
+      if (!Array.isArray(courses)) throw new Error('serviço não respondeu')
       const nextCourses = courses.filter(isMoodleCourse)
-      const nextEvents = calendar.events.filter(isMoodleEvent)
-      const assignmentsResponse = nextCourses.length
-        ? await mod_assign_get_assignments(nextCourses.map((course) => course.id), MOODLE_BASE_URL)
-        : { courses: [] }
-      if (!assignmentsResponse || !Array.isArray(assignmentsResponse.courses)) {
-        throw new Error('serviço não respondeu')
-      }
-      const nextAssignments = assignmentsResponse.courses
-        .filter(isMoodleAssignmentsCourse)
-        .map((course) => ({ ...course, assignments: course.assignments.filter(isMoodleAssignment) }))
+      const [calendarResult, assignmentsResult] = await Promise.allSettled([
+        core_calendar_get_action_events_by_timesort(userid, MOODLE_BASE_URL),
+        nextCourses.length
+          ? mod_assign_get_assignments(nextCourses.map((course) => course.id), MOODLE_BASE_URL)
+          : Promise.resolve({ courses: [] }),
+      ])
+      const calendar =
+        calendarResult.status === 'fulfilled' &&
+        calendarResult.value &&
+        Array.isArray(calendarResult.value.events)
+          ? calendarResult.value
+          : null
+      const assignmentsResponse =
+        assignmentsResult.status === 'fulfilled' &&
+        assignmentsResult.value &&
+        Array.isArray(assignmentsResult.value.courses)
+          ? assignmentsResult.value
+          : null
+      const nextEvents = calendar?.events.filter(isMoodleEvent) ?? []
+      const nextAssignments =
+        assignmentsResponse?.courses
+          .filter(isMoodleAssignmentsCourse)
+          .map((course) => ({ ...course, assignments: course.assignments.filter(isMoodleAssignment) })) ??
+        []
+      setMoodleDeadlinesWarning(
+        calendar && assignmentsResponse
+          ? ''
+          : 'Não foi possível atualizar todos os prazos do AVA. As disciplinas foram sincronizadas.',
+      )
       const lastSyncedAt = Date.now()
       const nextCache = {
         courses: nextCourses,
@@ -759,6 +774,9 @@ export default function Faculdade() {
               ))
             )}
             <b>Próximos prazos e entregas</b>
+            {moodleDeadlinesWarning && (
+              <div className="small muted" role="status">{moodleDeadlinesWarning}</div>
+            )}
             {moodleCache.events.length === 0 ? (
               <div className="small muted">Nenhum prazo próximo encontrado.</div>
             ) : (
