@@ -638,10 +638,12 @@ function LiveStopsView({ lines }: { lines: CeturbLine[] }) {
               const searchTerms = [
                 ...new Set(
                   [
+                    busStop.street?.trim() && busStop.municipality
+                      ? `${busStop.street.trim()}, ${busStop.municipality}`
+                      : undefined,
+                    busStop.street?.trim(),
                     busStop.ref?.trim(),
                     busStop.name?.trim(),
-                    busStop.street?.trim(),
-                    `${busStop.lat.toFixed(5)}, ${busStop.lon.toFixed(5)}`,
                   ].filter((term): term is string => Boolean(term)),
                 ),
               ]
@@ -670,7 +672,7 @@ function LiveStopsView({ lines }: { lines: CeturbLine[] }) {
                 )
                 let listedStops: GeocontrolStopDetail[] = []
                 if (missingIds.length > 0) {
-                  const listedResponse = await listarPontosDeParada(missingIds.slice(0, 50))
+                  const listedResponse = await listarPontosDeParada(missingIds)
                   detailResponses.push(listedResponse)
                   listedStops = extractGeocontrolStops(listedResponse)
                   for (const candidate of listedStops) candidatesById.set(candidate.id, candidate)

@@ -5,7 +5,7 @@ export const MOODLE_TOKEN_STORAGE_KEY = 'meu_treino_moodle_token'
 export const MOODLE_TOKEN_INVALID_EVENT = 'meu-treino:moodle-token-invalid'
 export const MOODLE_BASE_URL = 'https://ava3.cefor.ifes.edu.br'
 export const MOODLE_CACHE_SYNC_SETTING_KEY = 'faculdadeMoodleCache'
-const MOODLE_REQUEST_TIMEOUT_MS = 15_000
+const MOODLE_REQUEST_TIMEOUT_MS = 20_000
 
 interface StorageLike {
   getItem(key: string): string | null
@@ -235,67 +235,51 @@ async function requestMoodleApi<T>(
     body: JSON.stringify({ baseUrl, wstoken: token, wsfunction, params }),
   }
 
-  let response: Response | null = null
+  let response: Response
   try {
     response = await fetchWithTimeout(options.fetcher ?? fetch, workerUrl, workerRequest)
   } catch {
-    // O endpoint público pode continuar acessível quando o Worker ou seu gateway falha.
-  }
-
-  const shouldFallback = !response || [403, 502, 504].includes(response.status)
-  if (!shouldFallback && response) {
-    if (response.status === 429) {
-      throw new Error('limite de tentativas por hora atingido. Tente novamente mais tarde.')
-    }
-
-    let payload: unknown
-    try {
-      payload = await response.json()
-    } catch {
-      throw new Error('serviço não respondeu')
-    }
-
-    if (handleMoodleApiResponse(payload, options.storage)) {
-      throw new Error('reconecte o AVA')
-    }
-    if (!response.ok) throw new Error('serviço não respondeu')
-    return payload as T
-  }
-
-  const directUrl = getMoodleRestUrl(baseUrl)
-  if (!directUrl) throw new Error('serviço não respondeu')
-  const form = new URLSearchParams({
-    wstoken: token,
-    wsfunction,
-    moodlewsrestformat: 'json',
-  })
-  for (const [key, value] of Object.entries(params)) form.set(key, value)
-
-  let directResponse: Response
-  try {
-    directResponse = await fetchWithTimeout(options.fetcher ?? fetch, directUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: form,
-    })
-  } catch {
     throw new Error('serviço não respondeu')
   }
-  if (directResponse.status === 429) {
+
+  if (response.status === 429) {
     throw new Error('limite de tentativas por hora atingido. Tente novamente mais tarde.')
   }
 
   let payload: unknown
   try {
-    payload = await directResponse.json()
+    payload = await response.json()
   } catch {
     throw new Error('serviço não respondeu')
   }
-
   if (handleMoodleApiResponse(payload, options.storage)) {
     throw new Error('reconecte o AVA')
   }
-  if (!directResponse.ok) throw new Error('serviço não respondeu')
+  if (!response.ok) {
+    const fields =
+      payload && typeof payload === 'object' && !Array.isArray(payload)
+        ? (payload as Record<string, unknown>)
+        : {}
+    const detail =
+      (typeof fields.error === 'string' && fields.error) ||
+      (typeof fields.message === 'string' && fields.message) ||
+      `O Moodle respondeu HTTP ${response.status}.`
+    throw new Error(detail)
+  }
+  if (
+    payload &&
+    typeof payload === 'object' &&
+    !Array.isArray(payload) &&
+    (typeof (payload as Record<string, unknown>).exception === 'string' ||
+      typeof (payload as Record<string, unknown>).errorcode === 'string')
+  ) {
+    const fields = payload as Record<string, unknown>
+    throw new Error(
+      (typeof fields.message === 'string' && fields.message) ||
+        (typeof fields.error === 'string' && fields.error) ||
+        'O Moodle retornou um erro na solicitação.',
+    )
+  }
   return payload as T
 }
 
@@ -319,28 +303,6 @@ async function fetchWithTimeout(
     ])
   } finally {
     if (timeoutId !== undefined) clearTimeout(timeoutId)
-  }
-}
-
-function getMoodleRestUrl(baseUrl: string): string | null {
-  try {
-    const url = new URL(baseUrl)
-    if (
-      url.protocol !== 'https:' ||
-      url.username ||
-      url.password ||
-      url.search ||
-      url.hash ||
-      !url.hostname.toLowerCase().endsWith('.ifes.edu.br') ||
-      /^\d+(?:\.\d+)*$/.test(url.hostname)
-    ) {
-      return null
-    }
-    url.pathname = `${url.pathname.replace(/\/+$/, '')}/webservice/rest/server.php`
-    url.searchParams.set('moodlewsrestformat', 'json')
-    return url.toString()
-  } catch {
-    return null
   }
 }
 

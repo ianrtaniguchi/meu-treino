@@ -35,6 +35,10 @@ const LOCAL_LINES_TTL_MS = 24 * 60 * 60_000 // 24h
 const LOCAL_SCHED_TTL_MS = 6 * 60 * 60_000 // 6h
 const LOCAL_ITIN_TTL_MS = 24 * 60 * 60_000 // 24h
 const LOCAL_STOP_DETAILS_TTL_MS = 6 * 60 * 60_000 // 6h
+const GEOCONTROL_SEARCH_CACHE_TTL_MS = 6 * 60 * 60_000
+const GEOCONTROL_STOP_IDS_PER_REQUEST = 50
+
+const geocontrolSearchCache = new Map<string, { data: GeocontrolJson; savedAt: number }>()
 
 export type GeocontrolJson =
   | string
@@ -684,7 +688,15 @@ export async function pesquisarPontosDeParada(
 ): Promise<GeocontrolJson> {
   const query = texto.trim()
   if (!query) throw new Error('Informe um nome, rua ou referência para buscar pontos.')
-  return postGeocontrol('pesquisarPontosDeParada', { texto: query }, options)
+  const cacheKey = query.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase()
+  const nowMs = Date.now()
+  const cached = geocontrolSearchCache.get(cacheKey)
+  if (!options.forceRefresh && cached && nowMs - cached.savedAt < GEOCONTROL_SEARCH_CACHE_TTL_MS) {
+    return cached.data
+  }
+  const data = await postGeocontrol('pesquisarPontosDeParada', { texto: query }, options)
+  geocontrolSearchCache.set(cacheKey, { data, savedAt: nowMs })
+  return data
 }
 
 export async function listarPontosDeParada(
@@ -696,6 +708,17 @@ export async function listarPontosDeParada(
     throw new Error('A lista contém um identificador de ponto inválido.')
   }
   if (ids.length === 0) return []
+  if (ids.length > GEOCONTROL_STOP_IDS_PER_REQUEST) {
+    const responses: GeocontrolJson[] = []
+    for (let index = 0; index < ids.length; index += GEOCONTROL_STOP_IDS_PER_REQUEST) {
+      const response = await listarPontosDeParada(
+        ids.slice(index, index + GEOCONTROL_STOP_IDS_PER_REQUEST),
+        options,
+      )
+      responses.push(...(Array.isArray(response) ? response : [response]))
+    }
+    return responses
+  }
 
   const sortedIds = [...ids].sort((a, b) => a - b)
   const storageKey = `${STORAGE_KEY_STOP_DETAILS_PREFIX}${sortedIds.join(',')}`

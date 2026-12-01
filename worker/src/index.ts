@@ -89,6 +89,7 @@ export const GOOGLE_CALENDAR_EVENTS_URL =
 export const CALENDAR_TIMEZONE = 'America/Sao_Paulo'
 
 const MOODLE_MAX_BODY_BYTES = 64 * 1024
+const MOODLE_REST_TIMEOUT_MS = 20_000
 
 export const MAX_BODY_BYTES = 64 * 1024 // 64 KB
 /** Limite do corpo da rota /analyze-meal (foto do prato já reduzida no cliente, em data URL base64) */
@@ -755,19 +756,48 @@ async function handleMoodleRestRequest(
   }
 
   const form = new URLSearchParams({ wstoken, wsfunction })
+  form.set('moodlewsrestformat', 'json')
+  const appendParameter = (key: string, value: unknown, depth = 0): boolean => {
+    if (!key || depth > 10) return false
+    if (
+      typeof value === 'string' ||
+      typeof value === 'number' && Number.isFinite(value) ||
+      typeof value === 'boolean'
+    ) {
+      form.append(key, String(value))
+      return true
+    }
+    if (Array.isArray(value)) {
+      return value.every((item, index) => appendParameter(`${key}[${index}]`, item, depth + 1))
+    }
+    if (value && typeof value === 'object') {
+      return Object.entries(value).every(([nestedKey, nestedValue]) =>
+        appendParameter(`${key}[${nestedKey}]`, nestedValue, depth + 1),
+      )
+    }
+    return false
+  }
   for (const [key, value] of Object.entries(params as Record<string, unknown>)) {
-    if (!key || (typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'boolean')) {
+    if (
+      ['wstoken', 'wsfunction', 'moodlewsrestformat'].includes(key) ||
+      !appendParameter(key, value)
+    ) {
       return jsonResponse(400, { error: 'requisição inválida' }, origin)
     }
-    form.set(key, String(value))
   }
 
+  const controller = new AbortController()
+  const timeoutId = setTimeout(() => controller.abort(), MOODLE_REST_TIMEOUT_MS)
   try {
     const moodleResponse = await fetcher(endpoint, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        'User-Agent': 'MoodleMobile',
+      },
       body: form,
       redirect: 'manual',
+      signal: controller.signal,
     })
     if (
       moodleResponse.redirected ||
@@ -781,7 +811,54 @@ async function handleMoodleRestRequest(
     try {
       moodleBody = await moodleResponse.json()
     } catch {
-      return jsonResponse(502, { error: 'serviço não respondeu' }, origin)
+      return jsonResponse(
+        moodleResponse.ok ? 502 : moodleResponse.status,
+        { error: `O Moodle respondeu HTTP ${moodleResponse.status} com conteúdo inválido.` },
+        origin,
+      )
+    }
+
+    if (!moodleBody || typeof moodleBody !== 'object' || Array.isArray(moodleBody)) {
+      return new Response(JSON.stringify(moodleBody), {
+        status: moodleResponse.status,
+        headers: {
+          'Content-Type': 'application/json; charset=utf-8',
+          ...buildCorsHeaders(origin),
+        },
+      })
+    }
+    const moodleFields = moodleBody as Record<string, unknown>
+    const hasMoodleError =
+      typeof moodleFields.exception === 'string' ||
+      typeof moodleFields.errorcode === 'string' ||
+      !moodleResponse.ok
+    if (hasMoodleError) {
+      const details = [
+        typeof moodleFields.message === 'string' ? moodleFields.message : '',
+        typeof moodleFields.debuginfo === 'string' ? moodleFields.debuginfo : '',
+      ].filter(Boolean)
+      const fallback =
+        typeof moodleFields.error === 'string'
+          ? moodleFields.error
+          : `O Moodle respondeu HTTP ${moodleResponse.status}.`
+      return new Response(
+        JSON.stringify({
+          error: details.join(' — ') || fallback,
+          ...(typeof moodleFields.exception === 'string'
+            ? { exception: moodleFields.exception }
+            : {}),
+          ...(typeof moodleFields.errorcode === 'string'
+            ? { errorcode: moodleFields.errorcode }
+            : {}),
+        }),
+        {
+          status: moodleResponse.ok ? 502 : moodleResponse.status,
+          headers: {
+            'Content-Type': 'application/json; charset=utf-8',
+            ...buildCorsHeaders(origin),
+          },
+        },
+      )
     }
 
     return new Response(JSON.stringify(moodleBody), {
@@ -792,7 +869,12 @@ async function handleMoodleRestRequest(
       },
     })
   } catch {
+    if (controller.signal.aborted) {
+      return jsonResponse(504, { error: 'Tempo limite de resposta do Moodle excedido (20 s).' }, origin)
+    }
     return jsonResponse(502, { error: 'serviço não respondeu' }, origin)
+  } finally {
+    clearTimeout(timeoutId)
   }
 }
 
