@@ -149,14 +149,12 @@ describe('conexão Moodle', () => {
     expect(readMoodleToken(storage)).toBe('token-moodle')
   })
 
-  it.each([403, 502, 504])('usa o REST direto do Moodle quando o Worker retorna %i', async (status) => {
+  it.each([403, 502, 504])('não chama o host do Moodle quando o Worker retorna %i', async (status) => {
     const storage = makeStorage()
     storage.setItem(MOODLE_TOKEN_STORAGE_KEY, 'token-moodle')
     const fetcher = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
-      if (String(input) === 'https://worker.example/moodle/rest') {
-        return new Response('gateway indisponível', { status })
-      }
-      return new Response(JSON.stringify({ userid: 42 }), { status: 200 })
+      expect(String(input)).toBe('https://worker.example/moodle/rest')
+      return new Response(JSON.stringify({ error: `Moodle indisponível (${status})` }), { status })
     })
 
     await expect(
@@ -166,30 +164,17 @@ describe('conexão Moodle', () => {
         storage,
         workerUrl: 'https://worker.example',
       }),
-    ).resolves.toEqual({ userid: 42 })
+    ).rejects.toThrow(`Moodle indisponível (${status})`)
 
-    expect(fetcher).toHaveBeenCalledTimes(2)
-    expect(fetcher).toHaveBeenNthCalledWith(
-      2,
-      'https://ava3.cefor.ifes.edu.br/webservice/rest/server.php?moodlewsrestformat=json',
-      expect.objectContaining({
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: expect.any(URLSearchParams),
-      }),
-    )
-    const directBody = fetcher.mock.calls[1][1]?.body as URLSearchParams
-    expect(directBody.get('wstoken')).toBe('token-moodle')
-    expect(directBody.get('wsfunction')).toBe('core_webservice_get_site_info')
-    expect(directBody.get('moodlewsrestformat')).toBe('json')
+    expect(fetcher).toHaveBeenCalledTimes(1)
   })
 
-  it('faz fallback direto se a requisição ao Worker falhar por rede', async () => {
+  it('não tenta contornar por CORS quando a requisição ao Worker falha por rede', async () => {
     const storage = makeStorage()
     storage.setItem(MOODLE_TOKEN_STORAGE_KEY, 'token-moodle')
     const fetcher = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
-      if (String(input) === 'https://worker.example/moodle/rest') throw new TypeError('Failed to fetch')
-      return new Response(JSON.stringify({ userid: 7 }), { status: 200 })
+      expect(String(input)).toBe('https://worker.example/moodle/rest')
+      throw new TypeError('Failed to fetch')
     })
 
     await expect(
@@ -199,8 +184,32 @@ describe('conexão Moodle', () => {
         storage,
         workerUrl: 'https://worker.example',
       }),
-    ).resolves.toEqual({ userid: 7 })
-    expect(fetcher).toHaveBeenCalledTimes(2)
+    ).rejects.toThrow('serviço não respondeu')
+    expect(fetcher).toHaveBeenCalledTimes(1)
+  })
+
+  it('exibe a mensagem detalhada de exceção retornada pelo Moodle através do Worker', async () => {
+    const storage = makeStorage()
+    storage.setItem(MOODLE_TOKEN_STORAGE_KEY, 'token-moodle')
+    const fetcher = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          error: 'Parâmetro courseids inválido',
+          exception: 'invalid_parameter_exception',
+          errorcode: 'invalidparameter',
+        }),
+        { status: 502 },
+      ),
+    )
+
+    await expect(
+      core_webservice_get_site_info('https://ava3.cefor.ifes.edu.br', {
+        fetcher,
+        getIdToken: async () => 'firebase-id-token',
+        storage,
+        workerUrl: 'https://worker.example',
+      }),
+    ).rejects.toThrow('Parâmetro courseids inválido')
   })
 
   it('limpa apenas a chave do token ao desconectar', () => {

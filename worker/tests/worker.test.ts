@@ -155,7 +155,10 @@ describe('Cloudflare Worker Proxy (/chat)', () => {
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         )
       }
-      if (url.endsWith('/login/token.php') && options?.onMoodleCall) {
+      if (
+        (url.endsWith('/login/token.php') || url.endsWith('/webservice/rest/server.php?moodlewsrestformat=json')) &&
+        options?.onMoodleCall
+      ) {
         return options.onMoodleCall(url, init)
       }
       throw new Error(`URL inesperada no mock: ${url}`)
@@ -202,6 +205,7 @@ describe('Cloudflare Worker Proxy (/chat)', () => {
     payload: Record<string, unknown>,
     uid = MY_UID,
     requestNowMs = nowMs,
+    path = '/moodle/token',
   ): Promise<Request> {
     const requestNowSec = Math.floor(requestNowMs / 1000)
     const firebaseToken = await signTestJwt({
@@ -211,7 +215,7 @@ describe('Cloudflare Worker Proxy (/chat)', () => {
       iat: requestNowSec - 60,
       exp: requestNowSec + 3600,
     })
-    return new Request('https://worker.example.com/moodle/token', {
+    return new Request(`https://worker.example.com${path}`, {
       method: 'POST',
       headers: {
         Origin: ALLOWED_ORIGIN,
