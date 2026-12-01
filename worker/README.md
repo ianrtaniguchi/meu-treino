@@ -31,6 +31,13 @@ Este Cloudflare Worker atua como um proxy autenticado entre o PWA **Meu Treino**
 - `POST /suggestions` recebe contexto agregado do dia (`timeOfDay`, `workoutLogged` e `mealsLogged`), mais contagens de prazos/gastos somente para o proprietário. O Worker valida e limita esses campos e mantém sugestões em cache curto por UID e horário; não envie nomes, notas, valores de compra ou outros dados pessoais.
 - As duas rotas seguem a autenticação, allowlist de UIDs e CORS configurados acima. Após alterações nessas rotas, publique o Worker a partir desta pasta com `npm run deploy`.
 
+## Login do AVA
+
+- `POST /moodle/token` recebe `{ "baseUrl": "...", "username": "...", "password": "..." }` depois da mesma autenticação Firebase, allowlist `ALLOWED_UIDS` e validação CORS das rotas privadas.
+- O Worker aceita somente HTTPS em subdomínios `.ifes.edu.br`, chama `/login/token.php` com `service=moodle_mobile_app` e `redirect: "manual"`, e responde sucesso com apenas `{ "token": "..." }`. Redirects são recusados; erros não incluem credenciais ou mensagens do Moodle.
+- O limite é de cinco tentativas por usuário AVA em uma janela móvel de uma hora. A chave do Durable Object é o SHA-256 do nome de usuário normalizado; o SQLite guarda somente horários das tentativas, nunca usuário ou senha. A classe SQLite é provisionada pela migration `new_sqlite_classes` no `wrangler.toml`.
+- No app, somente o token fica em `localStorage` neste aparelho; nome de usuário e senha são transitórios, não entram em backup, snapshots ou sincronização. O formulário apaga a senha após cada resposta.
+
 ## Passo a Passo de Configuração e Deploy
 
 ### 1. Cadastrar ou trocar a chave `groqApiKey` no Firestore

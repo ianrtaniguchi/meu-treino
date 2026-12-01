@@ -13,6 +13,9 @@ import {
   handleGeocontrolProxyRequest,
   resetCeturbCachesForTest,
 } from './ceturb'
+import type { MoodleAttemptLimiterNamespaceLike } from './moodle'
+
+export { MoodleAttemptLimiter } from './moodle'
 
 export const DEFAULT_OWNER_UID = 'tH4A7sYnH1WDUdBVDd1mfltMPdj2'
 export const OWNER_DAILY_MSG_LIMIT = 150
@@ -63,6 +66,8 @@ export interface Env {
   RATE_LIMITER?: RateLimiterBinding
   /** Binding opcional de Workers KV para rate limiting distribuído */
   RATE_LIMIT_KV?: KVNamespaceLike
+  /** Durable Object SQLite que limita tentativas de login do AVA por usuário */
+  MOODLE_ATTEMPT_LIMITER?: MoodleAttemptLimiterNamespaceLike
   /** Secrets do Google Calendar OAuth 2.0 (opcionais; se faltarem, só a agenda retorna erro claro) */
   GOOGLE_CLIENT_ID?: string
   GOOGLE_CLIENT_SECRET?: string
@@ -82,6 +87,8 @@ export const GOOGLE_OAUTH_TOKEN_URL = 'https://oauth2.googleapis.com/token'
 export const GOOGLE_CALENDAR_EVENTS_URL =
   'https://www.googleapis.com/calendar/v3/calendars/primary/events'
 export const CALENDAR_TIMEZONE = 'America/Sao_Paulo'
+
+const MOODLE_MAX_BODY_BYTES = 64 * 1024
 
 export const MAX_BODY_BYTES = 64 * 1024 // 64 KB
 /** Limite do corpo da rota /analyze-meal (foto do prato já reduzida no cliente, em data URL base64) */
@@ -546,6 +553,138 @@ function jsonResponse(
     ...(origin ? buildCorsHeaders(origin) : {}),
   }
   return new Response(JSON.stringify(body), { status, headers })
+}
+
+function getMoodleTokenEndpoint(baseUrl: string): URL | null {
+  let url: URL
+  try {
+    url = new URL(baseUrl)
+  } catch {
+    return null
+  }
+
+  const hostname = url.hostname.toLowerCase()
+  if (
+    url.protocol !== 'https:' ||
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash ||
+    !hostname.endsWith('.ifes.edu.br') ||
+    /^\d+(?:\.\d+)*$/.test(hostname)
+  ) {
+    return null
+  }
+
+  url.pathname = `${url.pathname.replace(/\/+$/, '')}/login/token.php`
+  return url
+}
+
+async function hashMoodleUsername(username: string): Promise<string> {
+  const normalized = username.trim().toLowerCase()
+  const digest = new Uint8Array(
+    await crypto.subtle.digest('SHA-256', new TextEncoder().encode(normalized)),
+  )
+  return [...digest].map((byte) => byte.toString(16).padStart(2, '0')).join('')
+}
+
+async function handleMoodleTokenRequest(
+  request: Request,
+  origin: string,
+  env: Env,
+  fetcher: typeof fetch,
+  nowMs: number,
+): Promise<Response> {
+  const contentLength = request.headers.get('Content-Length')
+  if (contentLength && Number.parseInt(contentLength, 10) > MOODLE_MAX_BODY_BYTES) {
+    return jsonResponse(400, { error: 'requisição inválida' }, origin)
+  }
+
+  let input: Record<string, unknown>
+  try {
+    const bytes = await request.arrayBuffer()
+    if (bytes.byteLength > MOODLE_MAX_BODY_BYTES) {
+      return jsonResponse(400, { error: 'requisição inválida' }, origin)
+    }
+    const parsed: unknown = JSON.parse(new TextDecoder().decode(bytes))
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return jsonResponse(400, { error: 'requisição inválida' }, origin)
+    }
+    input = parsed as Record<string, unknown>
+  } catch {
+    return jsonResponse(400, { error: 'requisição inválida' }, origin)
+  }
+
+  const baseUrl = typeof input.baseUrl === 'string' ? input.baseUrl : ''
+  const username = typeof input.username === 'string' ? input.username.trim() : ''
+  const password = typeof input.password === 'string' ? input.password : ''
+  const endpoint = getMoodleTokenEndpoint(baseUrl)
+  if (!endpoint || !username || !password) {
+    return jsonResponse(400, { error: 'requisição inválida' }, origin)
+  }
+  if (!env.MOODLE_ATTEMPT_LIMITER) {
+    return jsonResponse(503, { error: 'serviço não respondeu' }, origin)
+  }
+
+  try {
+    const usernameHash = await hashMoodleUsername(username)
+    const limiter = env.MOODLE_ATTEMPT_LIMITER.get(
+      env.MOODLE_ATTEMPT_LIMITER.idFromName(usernameHash),
+    )
+    const limitResponse = await limiter.fetch(
+      new Request('https://moodle-attempt-limiter/check', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ nowMs }),
+      }),
+    )
+    const limitBody = (await limitResponse.json()) as { allowed?: unknown }
+    if (!limitResponse.ok || typeof limitBody.allowed !== 'boolean') {
+      return jsonResponse(503, { error: 'serviço não respondeu' }, origin)
+    }
+    if (!limitBody.allowed) {
+      return jsonResponse(429, { error: 'limite de tentativas atingido' }, origin)
+    }
+
+    const moodleResponse = await fetcher(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        username,
+        password,
+        service: 'moodle_mobile_app',
+      }),
+      redirect: 'manual',
+    })
+    if (
+      moodleResponse.redirected ||
+      (moodleResponse.status >= 300 && moodleResponse.status < 400) ||
+      (moodleResponse.url && new URL(moodleResponse.url).hostname.toLowerCase() !== endpoint.hostname.toLowerCase())
+    ) {
+      return jsonResponse(502, { error: 'serviço não respondeu' }, origin)
+    }
+
+    let moodleBody: unknown
+    try {
+      moodleBody = await moodleResponse.json()
+    } catch {
+      return jsonResponse(502, { error: 'serviço não respondeu' }, origin)
+    }
+    if (!moodleBody || typeof moodleBody !== 'object' || Array.isArray(moodleBody)) {
+      return jsonResponse(502, { error: 'serviço não respondeu' }, origin)
+    }
+
+    const responseFields = moodleBody as Record<string, unknown>
+    if (responseFields.errorcode === 'invalidlogin') {
+      return jsonResponse(401, { error: 'usuário ou senha inválidos' }, origin)
+    }
+    if (!moodleResponse.ok || typeof responseFields.token !== 'string' || !responseFields.token) {
+      return jsonResponse(502, { error: 'serviço não respondeu' }, origin)
+    }
+    return jsonResponse(200, { token: responseFields.token }, origin)
+  } catch {
+    return jsonResponse(502, { error: 'serviço não respondeu' }, origin)
+  }
 }
 
 // ---------- Validação e montagem do corpo da requisição ----------
@@ -1674,6 +1813,7 @@ export async function handleRequest(
   const isTranscribe = url.pathname === '/transcribe'
   const isIfesStatus = url.pathname === '/ifes/status'
   const isPushTest = url.pathname === '/push-test'
+  const isMoodleToken = url.pathname === '/moodle/token'
   if (
     url.pathname !== '/chat' &&
     !isAnalyzeMeal &&
@@ -1682,7 +1822,8 @@ export async function handleRequest(
     !isSuggestions &&
     !isTranscribe &&
     !isIfesStatus &&
-    !isPushTest
+    !isPushTest &&
+    !isMoodleToken
   ) {
     return jsonResponse(404, { error: 'error: rota não encontrada.' }, origin)
   }
@@ -1723,6 +1864,10 @@ export async function handleRequest(
       { error: 'error: limite de requisições por minuto atingido. Aguarde um instante.' },
       origin,
     )
+  }
+
+  if (isMoodleToken) {
+    return handleMoodleTokenRequest(request, origin, env, fetcher, nowMs)
   }
 
   if (isIfesStatus) {

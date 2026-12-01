@@ -15,6 +15,7 @@ import {
   normalizeAudioFilename,
   parseFacultyScheduleContent,
   resetWorkerCachesForTest,
+  MoodleAttemptLimiter,
   type Env,
   type JsonWebKeyWithKid,
 } from '../src/index'
@@ -108,6 +109,7 @@ describe('Cloudflare Worker Proxy (/chat)', () => {
   function createMockFetcher(options?: {
     onFirestoreCall?: (init?: RequestInit) => Response | Promise<Response>
     onGroqCall?: (init?: RequestInit) => Response | Promise<Response>
+    onMoodleCall?: (url: string, init?: RequestInit) => Response | Promise<Response>
   }): typeof fetch {
     const expectedFirestoreUrl = buildFirestoreUserDocUrl(PROJECT_ID, MY_UID)
     return async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
@@ -153,9 +155,289 @@ describe('Cloudflare Worker Proxy (/chat)', () => {
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         )
       }
+      if (url.endsWith('/login/token.php') && options?.onMoodleCall) {
+        return options.onMoodleCall(url, init)
+      }
       throw new Error(`URL inesperada no mock: ${url}`)
     }
   }
+
+  function makeMoodleAttemptLimiter() {
+    const instances = new Map<string, MoodleAttemptLimiter>()
+    return {
+      idFromName: (name: string) => name,
+      get(id: unknown) {
+        const key = String(id)
+        let limiter = instances.get(key)
+        if (!limiter) {
+          const attempts: number[] = []
+          limiter = new MoodleAttemptLimiter({
+            storage: {
+              sql: {
+                exec<T = Record<string, unknown>>(query: string, ...bindings: (string | number)[]) {
+                  let rows: unknown[] = []
+                  if (query.startsWith('DELETE FROM attempts')) {
+                    const cutoff = Number(bindings[0])
+                    for (let index = attempts.length - 1; index >= 0; index--) {
+                      if (attempts[index] <= cutoff) attempts.splice(index, 1)
+                    }
+                  } else if (query.startsWith('SELECT COUNT(*)')) {
+                    rows = [{ count: attempts.length }]
+                  } else if (query.startsWith('INSERT INTO attempts')) {
+                    attempts.push(Number(bindings[0]))
+                  }
+                  return { toArray: () => rows as T[] }
+                },
+              },
+            },
+          })
+          instances.set(key, limiter)
+        }
+        return { fetch: (request: Request) => limiter!.fetch(request) }
+      },
+    }
+  }
+
+  async function makeMoodleRequest(
+    payload: Record<string, unknown>,
+    uid = MY_UID,
+    requestNowMs = nowMs,
+  ): Promise<Request> {
+    const requestNowSec = Math.floor(requestNowMs / 1000)
+    const firebaseToken = await signTestJwt({
+      iss: `https://securetoken.google.com/${PROJECT_ID}`,
+      aud: PROJECT_ID,
+      sub: uid,
+      iat: requestNowSec - 60,
+      exp: requestNowSec + 3600,
+    })
+    return new Request('https://worker.example.com/moodle/token', {
+      method: 'POST',
+      headers: {
+        Origin: ALLOWED_ORIGIN,
+        Authorization: `Bearer ${firebaseToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(payload),
+    })
+  }
+
+  it('/moodle/token envia credenciais ao Moodle, usa redirect manual e descarta privatetoken', async () => {
+    const moodleSecret = 'senha-inventada-729'
+    let capturedUrl = ''
+    let capturedInit: RequestInit | undefined
+    const env: Env = { ...makeBaseEnv(), MOODLE_ATTEMPT_LIMITER: makeMoodleAttemptLimiter() }
+    const fetcher = createMockFetcher({
+      onMoodleCall: (url, init) => {
+        capturedUrl = url
+        capturedInit = init
+        return new Response(JSON.stringify({ token: 'moodle-token-test', privatetoken: 'private-test' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      },
+    })
+    const req = await makeMoodleRequest({
+      baseUrl: 'https://ava.ifes.edu.br/moodle/',
+      username: 'aluno-teste',
+      password: moodleSecret,
+    })
+    const response = await handleRequest(req, env, { fetcher, nowMs })
+
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ token: 'moodle-token-test' })
+    expect(capturedUrl).toBe('https://ava.ifes.edu.br/moodle/login/token.php')
+    expect(capturedInit?.redirect).toBe('manual')
+    expect(new URLSearchParams(String(capturedInit?.body)).get('service')).toBe('moodle_mobile_app')
+    expect(new URLSearchParams(String(capturedInit?.body)).get('password')).toBe(moodleSecret)
+  })
+
+  it('/moodle/token não vaza a senha em logs, respostas ou erros do Moodle', async () => {
+    const password = 'senha-inventada-echo-812'
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const env: Env = { ...makeBaseEnv(), MOODLE_ATTEMPT_LIMITER: makeMoodleAttemptLimiter() }
+    const request = () => makeMoodleRequest({
+      baseUrl: 'https://ava.ifes.edu.br',
+      username: 'aluno-teste',
+      password,
+    })
+
+    try {
+      const echoedResponse = await handleRequest(
+        await request(),
+        env,
+        {
+          nowMs,
+          fetcher: createMockFetcher({
+            onMoodleCall: () =>
+              new Response(JSON.stringify({
+                errorcode: 'invalidlogin',
+                message: `falha com ${password}`,
+              }), { status: 200 }),
+          }),
+        },
+      )
+      const echoedBody = await echoedResponse.text()
+      expect(echoedResponse.status).toBe(401)
+      expect(echoedBody).toBe('{"error":"usuário ou senha inválidos"}')
+      expect(echoedBody).not.toContain(password)
+
+      const failedResponse = await handleRequest(
+        await request(),
+        env,
+        {
+          nowMs: nowMs + 1,
+          fetcher: createMockFetcher({
+            onMoodleCall: () => {
+              throw new Error(`rede ${password}`)
+            },
+          }),
+        },
+      )
+      const failedBody = await failedResponse.text()
+      expect(failedResponse.status).toBe(502)
+      expect(failedBody).toBe('{"error":"serviço não respondeu"}')
+      expect(failedBody).not.toContain(password)
+      expect(log).not.toHaveBeenCalled()
+      expect(warn).not.toHaveBeenCalled()
+      expect(error).not.toHaveBeenCalled()
+    } finally {
+      log.mockRestore()
+      warn.mockRestore()
+      error.mockRestore()
+    }
+  })
+
+  it('/moodle/token limita a cinco tentativas por usuário em uma janela móvel de uma hora', async () => {
+    let moodleCalls = 0
+    const env: Env = { ...makeBaseEnv(), MOODLE_ATTEMPT_LIMITER: makeMoodleAttemptLimiter() }
+    const fetcher = createMockFetcher({
+      onMoodleCall: () => {
+        moodleCalls++
+        return new Response(JSON.stringify({ token: 'token' }), { status: 200 })
+      },
+    })
+
+    const simultaneous = await Promise.all(
+      Array.from({ length: 6 }, (_, attempt) =>
+        makeMoodleRequest({
+          baseUrl: 'https://ava.ifes.edu.br',
+          username: 'aluno-limite',
+          password: `senha-falsa-${attempt}`,
+        }),
+      ),
+    )
+    const concurrentResponses = await Promise.all(
+      simultaneous.map((request) => handleRequest(request, env, { fetcher, nowMs })),
+    )
+    expect(concurrentResponses.filter((response) => response.status === 200)).toHaveLength(5)
+    const blocked = concurrentResponses.find((response) => response.status === 429)
+    expect(blocked).toBeDefined()
+    expect(await blocked?.json()).toEqual({ error: 'limite de tentativas atingido' })
+    expect(moodleCalls).toBe(5)
+
+    const afterWindow = await handleRequest(
+      await makeMoodleRequest({
+        baseUrl: 'https://ava.ifes.edu.br',
+        username: 'aluno-limite',
+        password: 'senha-falsa-nova',
+      }, MY_UID, nowMs + 60 * 60 * 1000 + 1),
+      env,
+      { fetcher, nowMs: nowMs + 60 * 60 * 1000 + 1 },
+    )
+    expect(afterWindow.status).toBe(200)
+    expect(moodleCalls).toBe(6)
+  })
+
+  it('/moodle/token recusa HTTP, IP e host fora de .ifes.edu.br', async () => {
+    const env: Env = { ...makeBaseEnv(), MOODLE_ATTEMPT_LIMITER: makeMoodleAttemptLimiter() }
+    let moodleCalls = 0
+    const fetcher = createMockFetcher({
+      onMoodleCall: () => {
+        moodleCalls++
+        return new Response(JSON.stringify({ token: 'token' }), { status: 200 })
+      },
+    })
+
+    for (const baseUrl of [
+      'http://ava.ifes.edu.br',
+      'https://ava.outro.edu.br',
+      'https://127.0.0.1',
+      'https://ifes.edu.br',
+    ]) {
+      const response = await handleRequest(
+        await makeMoodleRequest({ baseUrl, username: 'aluno', password: 'senha-falsa' }),
+        env,
+        { fetcher, nowMs },
+      )
+      expect(response.status).toBe(400)
+      expect(await response.json()).toEqual({ error: 'requisição inválida' })
+    }
+    expect(moodleCalls).toBe(0)
+  })
+
+  it('/moodle/token impede redirects do Moodle', async () => {
+    let requestRedirectMode: RequestRedirect | undefined
+    let moodleCalls = 0
+    const env: Env = { ...makeBaseEnv(), MOODLE_ATTEMPT_LIMITER: makeMoodleAttemptLimiter() }
+    const fetcher = createMockFetcher({
+      onMoodleCall: (_url, init) => {
+        moodleCalls++
+        requestRedirectMode = init?.redirect
+        return new Response(null, {
+          status: 302,
+          headers: { Location: 'https://attacker.example/login/token.php' },
+        })
+      },
+    })
+    const response = await handleRequest(
+      await makeMoodleRequest({
+        baseUrl: 'https://ava.ifes.edu.br',
+        username: 'aluno',
+        password: 'senha-falsa',
+      }),
+      env,
+      { fetcher, nowMs },
+    )
+
+    expect(response.status).toBe(502)
+    expect(await response.json()).toEqual({ error: 'serviço não respondeu' })
+    expect(requestRedirectMode).toBe('manual')
+    expect(moodleCalls).toBe(1)
+  })
+
+  it('/moodle/token aplica Firebase e ALLOWED_UIDS antes de acessar o Moodle', async () => {
+    const env: Env = { ...makeBaseEnv(), MOODLE_ATTEMPT_LIMITER: makeMoodleAttemptLimiter() }
+    let moodleCalls = 0
+    const fetcher = createMockFetcher({
+      onMoodleCall: () => {
+        moodleCalls++
+        return new Response(JSON.stringify({ token: 'token' }), { status: 200 })
+      },
+    })
+    const payload = {
+      baseUrl: 'https://ava.ifes.edu.br',
+      username: 'aluno',
+      password: 'senha-falsa',
+    }
+    const missingAuth = new Request('https://worker.example.com/moodle/token', {
+      method: 'POST',
+      headers: { Origin: ALLOWED_ORIGIN, 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+    const missingAuthResponse = await handleRequest(missingAuth, env, { fetcher, nowMs })
+    const forbiddenResponse = await handleRequest(
+      await makeMoodleRequest(payload, 'uid-nao-permitido'),
+      env,
+      { fetcher, nowMs },
+    )
+
+    expect(missingAuthResponse.status).toBe(401)
+    expect(forbiddenResponse.status).toBe(403)
+    expect(moodleCalls).toBe(0)
+  })
 
   it('recusa origem não autorizada com 403 (CORS) e aceita preflight OPTIONS de origem autorizada', async () => {
     const env = makeBaseEnv()

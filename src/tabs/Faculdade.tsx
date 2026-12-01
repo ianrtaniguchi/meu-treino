@@ -1,9 +1,15 @@
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { PromptTitle } from '../components/TerminalChrome'
 import { Field, Sheet, useUi } from '../components/ui'
 import { setSetting, uid } from '../data/db'
 import { today } from '../data/stats'
 import { useSetting } from '../hooks'
+import {
+  clearMoodleToken,
+  MOODLE_TOKEN_INVALID_EVENT,
+  readMoodleToken,
+  requestMoodleToken,
+} from '../lib/moodle'
 import {
   calculateFacultyGradeProgress,
   EMPTY_FACULTY_DATA,
@@ -62,11 +68,40 @@ export default function Faculdade() {
   const { toast } = useUi()
   const photoInput = useRef<HTMLInputElement>(null)
   const cameraInput = useRef<HTMLInputElement>(null)
+  const moodlePasswordInput = useRef<HTMLInputElement>(null)
   const [editor, setEditor] = useState<Editor | null>(null)
   const [editorError, setEditorError] = useState('')
   const [photoBusy, setPhotoBusy] = useState(false)
   const [photoReview, setPhotoReview] = useState<FacultyScheduleDraft[] | null>(null)
   const [photoError, setPhotoError] = useState('')
+  const [moodleConnected, setMoodleConnected] = useState(false)
+  const [moodleLoginOpen, setMoodleLoginOpen] = useState(false)
+  const [moodleBaseUrl, setMoodleBaseUrl] = useState('')
+  const [moodleUsername, setMoodleUsername] = useState('')
+  const [moodlePassword, setMoodlePassword] = useState('')
+  const [moodleBusy, setMoodleBusy] = useState(false)
+  const [moodleError, setMoodleError] = useState('')
+
+  useEffect(() => {
+    try {
+      const token = readMoodleToken()
+      setMoodleConnected(Boolean(token))
+      setMoodleLoginOpen(!token)
+    } catch {
+      setMoodleError('serviço não respondeu')
+      setMoodleLoginOpen(true)
+    }
+
+    const handleInvalidToken = () => {
+      setMoodleConnected(false)
+      setMoodleLoginOpen(true)
+      setMoodlePassword('')
+      if (moodlePasswordInput.current) moodlePasswordInput.current.value = ''
+      setMoodleError('reconecte o AVA')
+    }
+    window.addEventListener(MOODLE_TOKEN_INVALID_EVENT, handleInvalidToken)
+    return () => window.removeEventListener(MOODLE_TOKEN_INVALID_EVENT, handleInvalidToken)
+  }, [])
 
   const courseById = useMemo(() => new Map(data.courses.map((course) => [course.id, course])), [data.courses])
   const assessmentsByCourse = useMemo(() => {
@@ -305,6 +340,46 @@ export default function Faculdade() {
     }
   }
 
+  const connectMoodle = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (moodleBusy) return
+    setMoodleBusy(true)
+    setMoodleError('')
+    try {
+      await requestMoodleToken({
+        baseUrl: moodleBaseUrl,
+        username: moodleUsername,
+        password: moodlePassword,
+      })
+      setMoodleConnected(true)
+      setMoodleLoginOpen(false)
+    } catch (error) {
+      setMoodleError(
+        error instanceof Error &&
+          ['usuário ou senha inválidos', 'serviço não respondeu', 'limite de tentativas atingido'].includes(error.message)
+          ? error.message
+          : 'serviço não respondeu',
+      )
+    } finally {
+      setMoodlePassword('')
+      if (moodlePasswordInput.current) moodlePasswordInput.current.value = ''
+      setMoodleUsername('')
+      setMoodleBaseUrl('')
+      setMoodleBusy(false)
+    }
+  }
+
+  const reconnectMoodle = () => {
+    try {
+      clearMoodleToken()
+      setMoodleConnected(false)
+      setMoodleLoginOpen(true)
+      setMoodleError('')
+    } catch {
+      setMoodleError('serviço não respondeu')
+    }
+  }
+
   const onPhoto = async (file?: File) => {
     if (!file || photoBusy) return
     setPhotoBusy(true)
@@ -387,6 +462,68 @@ export default function Faculdade() {
           </button>
         }
       />
+
+      <section className="card stack">
+        <div className="row between">
+          <b>AVA</b>
+          {moodleConnected && (
+            <button type="button" className="small" onClick={reconnectMoodle}>
+              reconectar
+            </button>
+          )}
+        </div>
+        {moodleConnected ? (
+          <div className="small muted">Conectado. O token fica somente neste aparelho.</div>
+        ) : (
+          <>
+            {!moodleLoginOpen && (
+              <button type="button" className="small" onClick={() => setMoodleLoginOpen(true)}>
+                conectar ao AVA
+              </button>
+            )}
+            {moodleLoginOpen && (
+              <form className="stack" autoComplete="off" onSubmit={(event) => void connectMoodle(event)}>
+                <label className="f">
+                  Endereço base do Moodle
+                  <input
+                    type="url"
+                    autoComplete="off"
+                    value={moodleBaseUrl}
+                    onChange={(event) => setMoodleBaseUrl(event.target.value)}
+                    required
+                  />
+                </label>
+                <label className="f">
+                  Usuário AVA
+                  <input
+                    type="text"
+                    autoComplete="off"
+                    value={moodleUsername}
+                    onChange={(event) => setMoodleUsername(event.target.value)}
+                    required
+                  />
+                </label>
+                <label className="f">
+                  Senha AVA
+                  <input
+                    ref={moodlePasswordInput}
+                    type="password"
+                    name="moodle-password"
+                    autoComplete="off"
+                    value={moodlePassword}
+                    onChange={(event) => setMoodlePassword(event.target.value)}
+                    required
+                  />
+                </label>
+                {moodleError && <div className="small red" role="alert">{moodleError}</div>}
+                <button type="submit" className="primary block" disabled={moodleBusy} style={{ minHeight: 44 }}>
+                  {moodleBusy ? 'conectando...' : 'conectar'}
+                </button>
+              </form>
+            )}
+          </>
+        )}
+      </section>
 
       <section className="card stack">
         <div className="row between">

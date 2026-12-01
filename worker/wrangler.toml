@@ -24,6 +24,14 @@ ALLOWED_UIDS = "tH4A7sYnH1WDUdBVDd1mfltMPdj2"
 # Origens permitidas no CORS (separadas por vírgula)
 ALLOWED_ORIGINS = "https://ianrtaniguchi.github.io,http://localhost:5173"
 
+[[durable_objects.bindings]]
+name = "MOODLE_ATTEMPT_LIMITER"
+class_name = "MoodleAttemptLimiter"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["MoodleAttemptLimiter"]
+
 # Secrets obrigatórios no Worker:
 #   npx wrangler secret put GROQ_API_KEY
 #   npx wrangler secret put FCM_SERVICE_ACCOUNT
