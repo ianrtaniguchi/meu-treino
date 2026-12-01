@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { PromptTitle } from '../components/TerminalChrome'
 import { Field, Sheet, useUi } from '../components/ui'
 import { setSetting, uid } from '../data/db'
@@ -6,9 +6,15 @@ import { today } from '../data/stats'
 import { useSetting } from '../hooks'
 import {
   clearMoodleToken,
+  core_calendar_get_action_events_by_timesort,
+  core_enrol_get_users_courses,
+  core_webservice_get_site_info,
+  MOODLE_BASE_URL,
   MOODLE_TOKEN_INVALID_EVENT,
   readMoodleToken,
   requestMoodleToken,
+  type MoodleCalendarEvent,
+  type MoodleCourse,
 } from '../lib/moodle'
 import {
   calculateFacultyGradeProgress,
@@ -28,6 +34,48 @@ import { cancelFacultyDeadlineReminders, replaceFacultyDeadlineReminders } from 
 const DAY_ORDER = [1, 2, 3, 4, 5, 6, 0]
 const EVENT_TYPES: FacultyEventType[] = ['prova', 'lista', 'trabalho']
 const TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)$/
+const MOODLE_CACHE_KEY = 'meu_treino_moodle_cache'
+
+interface MoodleCache {
+  courses: MoodleCourse[]
+  events: MoodleCalendarEvent[]
+}
+
+function isMoodleCourse(value: unknown): value is MoodleCourse {
+  if (!value || typeof value !== 'object') return false
+  const course = value as Record<string, unknown>
+  return typeof course.id === 'number' && typeof course.fullname === 'string'
+}
+
+function isMoodleEvent(value: unknown): value is MoodleCalendarEvent {
+  if (!value || typeof value !== 'object') return false
+  const event = value as Record<string, unknown>
+  return typeof event.id === 'number' && typeof event.name === 'string'
+}
+
+function readMoodleCache(): MoodleCache | null {
+  try {
+    const raw = localStorage.getItem(MOODLE_CACHE_KEY)
+    if (!raw) return null
+    const cache: unknown = JSON.parse(raw)
+    if (!cache || typeof cache !== 'object') return null
+    const value = cache as Record<string, unknown>
+    if (!Array.isArray(value.courses) || !Array.isArray(value.events)) return null
+    return {
+      courses: value.courses.filter(isMoodleCourse),
+      events: value.events.filter(isMoodleEvent),
+    }
+  } catch {
+    return null
+  }
+}
+
+function formatMoodleEventDate(event: MoodleCalendarEvent): string {
+  const timestamp = event.timesort ?? event.timestart
+  return typeof timestamp === 'number'
+    ? new Date(timestamp * 1000).toLocaleString('pt-BR', { dateStyle: 'medium', timeStyle: 'short' })
+    : 'data não informada'
+}
 
 type Editor =
   | { kind: 'course'; id: string; name: string; passingAverage: string }
@@ -76,13 +124,58 @@ export default function Faculdade() {
   const [photoError, setPhotoError] = useState('')
   const [moodleConnected, setMoodleConnected] = useState(false)
   const [moodleLoginOpen, setMoodleLoginOpen] = useState(false)
-  const [moodleBaseUrl, setMoodleBaseUrl] = useState('')
+  const [moodleBaseUrl, setMoodleBaseUrl] = useState(MOODLE_BASE_URL)
   const [moodleUsername, setMoodleUsername] = useState('')
   const [moodlePassword, setMoodlePassword] = useState('')
   const [moodleBusy, setMoodleBusy] = useState(false)
   const [moodleError, setMoodleError] = useState('')
+  const [moodleCourses, setMoodleCourses] = useState<MoodleCourse[]>([])
+  const [moodleEvents, setMoodleEvents] = useState<MoodleCalendarEvent[]>([])
+  const [moodleDataBusy, setMoodleDataBusy] = useState(false)
+  const moodleDataRequest = useRef(false)
+
+  const refreshMoodleData = useCallback(async () => {
+    if (moodleDataRequest.current) return
+    moodleDataRequest.current = true
+    setMoodleDataBusy(true)
+    setMoodleError('')
+    try {
+      const { userid } = await core_webservice_get_site_info(MOODLE_BASE_URL)
+      if (!Number.isInteger(userid) || userid < 1) throw new Error('serviço não respondeu')
+      const [courses, calendar] = await Promise.all([
+        core_enrol_get_users_courses(userid, MOODLE_BASE_URL),
+        core_calendar_get_action_events_by_timesort(userid, MOODLE_BASE_URL),
+      ])
+      if (!Array.isArray(courses) || !calendar || !Array.isArray(calendar.events)) {
+        throw new Error('serviço não respondeu')
+      }
+      const nextCourses = courses.filter(isMoodleCourse)
+      const nextEvents = calendar.events.filter(isMoodleEvent)
+      setMoodleCourses(nextCourses)
+      setMoodleEvents(nextEvents)
+      try {
+        localStorage.setItem(MOODLE_CACHE_KEY, JSON.stringify({ courses: nextCourses, events: nextEvents }))
+      } catch {
+        // The live Moodle data remains available even when local caching is unavailable.
+      }
+    } catch (error) {
+      setMoodleError(
+        error instanceof Error && error.message === 'reconecte o AVA'
+          ? error.message
+          : 'serviço não respondeu',
+      )
+    } finally {
+      moodleDataRequest.current = false
+      setMoodleDataBusy(false)
+    }
+  }, [])
 
   useEffect(() => {
+    const cache = readMoodleCache()
+    if (cache) {
+      setMoodleCourses(cache.courses)
+      setMoodleEvents(cache.events)
+    }
     try {
       const token = readMoodleToken()
       setMoodleConnected(Boolean(token))
@@ -102,6 +195,10 @@ export default function Faculdade() {
     window.addEventListener(MOODLE_TOKEN_INVALID_EVENT, handleInvalidToken)
     return () => window.removeEventListener(MOODLE_TOKEN_INVALID_EVENT, handleInvalidToken)
   }, [])
+
+  useEffect(() => {
+    if (moodleConnected) void refreshMoodleData()
+  }, [moodleConnected, refreshMoodleData])
 
   const courseById = useMemo(() => new Map(data.courses.map((course) => [course.id, course])), [data.courses])
   const assessmentsByCourse = useMemo(() => {
@@ -364,7 +461,6 @@ export default function Faculdade() {
       setMoodlePassword('')
       if (moodlePasswordInput.current) moodlePasswordInput.current.value = ''
       setMoodleUsername('')
-      setMoodleBaseUrl('')
       setMoodleBusy(false)
     }
   }
@@ -473,7 +569,49 @@ export default function Faculdade() {
           )}
         </div>
         {moodleConnected ? (
-          <div className="small muted">Conectado. O token fica somente neste aparelho.</div>
+          <>
+            <div className="row between">
+              <div className="small muted">Conectado. O token fica somente neste aparelho.</div>
+              <button type="button" className="small" disabled={moodleDataBusy} onClick={() => void refreshMoodleData()}>
+                {moodleDataBusy ? 'atualizando...' : 'atualizar'}
+              </button>
+            </div>
+            {moodleError && <div className="small red" role="alert">{moodleError}</div>}
+            <b>Disciplinas no AVA</b>
+            {moodleCourses.length === 0 ? (
+              <div className="small muted">Nenhuma disciplina encontrada.</div>
+            ) : (
+              moodleCourses.map((course) => (
+                <div key={course.id} className="faculty-item">
+                  <div className="grow">
+                    <b>{course.fullname}</b>
+                    {course.shortname && <div className="small muted">{course.shortname}</div>}
+                  </div>
+                </div>
+              ))
+            )}
+            <b>Próximos prazos e entregas</b>
+            {moodleEvents.length === 0 ? (
+              <div className="small muted">Nenhum prazo próximo encontrado.</div>
+            ) : (
+              moodleEvents
+                .slice()
+                .sort((a, b) => (a.timesort ?? a.timestart ?? 0) - (b.timesort ?? b.timestart ?? 0))
+                .map((event) => (
+                  <div key={event.id} className="faculty-item">
+                    <div className="grow">
+                      <b>{event.name}</b>
+                      <div className="small muted">
+                        {formatMoodleEventDate(event)}
+                        {event.courseid
+                          ? ` · ${moodleCourses.find((course) => course.id === event.courseid)?.fullname ?? 'Disciplina do AVA'}`
+                          : ''}
+                      </div>
+                    </div>
+                  </div>
+                ))
+            )}
+          </>
         ) : (
           <>
             {!moodleLoginOpen && (
@@ -490,6 +628,7 @@ export default function Faculdade() {
                     autoComplete="off"
                     value={moodleBaseUrl}
                     onChange={(event) => setMoodleBaseUrl(event.target.value)}
+                    placeholder={MOODLE_BASE_URL}
                     required
                   />
                 </label>

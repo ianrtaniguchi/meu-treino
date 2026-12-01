@@ -3,6 +3,7 @@ import { getFirebaseAuth } from '../data/sync'
 
 export const MOODLE_TOKEN_STORAGE_KEY = 'meu_treino_moodle_token'
 export const MOODLE_TOKEN_INVALID_EVENT = 'meu-treino:moodle-token-invalid'
+export const MOODLE_BASE_URL = 'https://ava3.cefor.ifes.edu.br'
 
 interface StorageLike {
   getItem(key: string): string | null
@@ -21,6 +22,35 @@ interface MoodleRequestOptions {
   getIdToken?: () => Promise<string | null>
   storage?: StorageLike
   workerUrl?: string
+}
+
+export interface MoodleApiOptions {
+  fetcher?: typeof fetch
+  storage?: StorageLike
+}
+
+export interface MoodleCourse {
+  id: number
+  fullname: string
+  shortname?: string
+  url?: string
+}
+
+export interface MoodleCalendarEvent {
+  id: number
+  name: string
+  courseid?: number
+  timesort?: number
+  timestart?: number
+  url?: string
+}
+
+export interface MoodleSiteInfo {
+  userid: number
+}
+
+export interface MoodleCalendarResponse {
+  events: MoodleCalendarEvent[]
 }
 
 function getStorage(storage?: StorageLike): StorageLike {
@@ -119,12 +149,91 @@ export async function requestMoodleToken(
 
 export function handleMoodleApiResponse(payload: unknown, storage?: StorageLike): boolean {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return false
-  const errorcode = (payload as Record<string, unknown>).errorcode
-  if (errorcode !== 'invalidtoken') return false
+  const response = payload as Record<string, unknown>
+  if (response.errorcode !== 'invalidtoken' && !response.exception) return false
 
   clearMoodleToken(storage)
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new Event(MOODLE_TOKEN_INVALID_EVENT))
   }
   return true
+}
+
+async function requestMoodleApi<T>(
+  baseUrl: string,
+  wsfunction: string,
+  params: Record<string, string>,
+  options: MoodleApiOptions = {},
+): Promise<T> {
+  const token = readMoodleToken(options.storage)
+  if (!token) throw new Error('reconecte o AVA')
+
+  const body = new URLSearchParams({
+    wstoken: token,
+    wsfunction,
+    moodlewsrestformat: 'json',
+    ...params,
+  })
+
+  let response: Response
+  try {
+    response = await (options.fetcher ?? fetch)(
+      `${baseUrl.replace(/\/+$/, '')}/webservice/rest/server.php`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
+        body,
+      },
+    )
+  } catch {
+    throw new Error('serviço não respondeu')
+  }
+
+  let payload: unknown
+  try {
+    payload = await response.json()
+  } catch {
+    throw new Error('serviço não respondeu')
+  }
+
+  if (handleMoodleApiResponse(payload, options.storage)) {
+    throw new Error('reconecte o AVA')
+  }
+  if (!response.ok) throw new Error('serviço não respondeu')
+  return payload as T
+}
+
+export function core_webservice_get_site_info(
+  baseUrl = MOODLE_BASE_URL,
+  options: MoodleApiOptions = {},
+): Promise<MoodleSiteInfo> {
+  return requestMoodleApi(baseUrl, 'core_webservice_get_site_info', {}, options)
+}
+
+export function core_enrol_get_users_courses(
+  userid: number,
+  baseUrl = MOODLE_BASE_URL,
+  options: MoodleApiOptions = {},
+): Promise<MoodleCourse[]> {
+  return requestMoodleApi(baseUrl, 'core_enrol_get_users_courses', { userid: String(userid) }, options)
+}
+
+export function core_calendar_get_action_events_by_timesort(
+  userid: number,
+  baseUrl = MOODLE_BASE_URL,
+  options: MoodleApiOptions = {},
+): Promise<MoodleCalendarResponse> {
+  const timesortfrom = Math.floor(Date.now() / 1000)
+  const timesortto = timesortfrom + 90 * 24 * 60 * 60
+  return requestMoodleApi(
+    baseUrl,
+    'core_calendar_get_action_events_by_timesort',
+    {
+      userid: String(userid),
+      timesortfrom: String(timesortfrom),
+      timesortto: String(timesortto),
+      limitnum: '50',
+    },
+    options,
+  )
 }
