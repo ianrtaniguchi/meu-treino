@@ -443,6 +443,108 @@ describe('Cloudflare Worker Proxy (/chat)', () => {
     expect(moodleCalls).toBe(0)
   })
 
+  it('/moodle/rest envia formulário REST aninhado e User-Agent MoodleMobile ao Moodle', async () => {
+    let capturedUrl = ''
+    let capturedInit: RequestInit | undefined
+    const fetcher = createMockFetcher({
+      onMoodleCall: (url, init) => {
+        capturedUrl = url
+        capturedInit = init
+        return new Response(JSON.stringify({ courses: [] }), { status: 200 })
+      },
+    })
+    const request = await makeMoodleRequest(
+      {
+        baseUrl: 'https://ava3.cefor.ifes.edu.br',
+        wstoken: 'token-rest-teste',
+        wsfunction: 'mod_assign_get_assignments',
+        params: {
+          courseids: [12, 34],
+          options: { status: 'active' },
+        },
+      },
+      MY_UID,
+      nowMs,
+      '/moodle/rest',
+    )
+    const response = await handleRequest(request, makeBaseEnv(), { fetcher, nowMs })
+
+    expect(response.status).toBe(200)
+    expect(capturedUrl).toBe(
+      'https://ava3.cefor.ifes.edu.br/webservice/rest/server.php?moodlewsrestformat=json',
+    )
+    expect(capturedInit?.headers).toEqual({
+      'Content-Type': 'application/x-www-form-urlencoded',
+      'User-Agent': 'MoodleMobile',
+    })
+    expect(capturedInit?.redirect).toBe('manual')
+    const form = new URLSearchParams(String(capturedInit?.body))
+    expect(form.get('wstoken')).toBe('token-rest-teste')
+    expect(form.get('wsfunction')).toBe('mod_assign_get_assignments')
+    expect(form.get('moodlewsrestformat')).toBe('json')
+    expect(form.get('courseids[0]')).toBe('12')
+    expect(form.get('courseids[1]')).toBe('34')
+    expect(form.get('options[status]')).toBe('active')
+  })
+
+  it('/moodle/rest retorna detalhes de exception e respostas HTTP de erro', async () => {
+    const env = makeBaseEnv()
+    const request = () =>
+      makeMoodleRequest(
+        {
+          baseUrl: 'https://ava3.cefor.ifes.edu.br',
+          wstoken: 'token-rest-teste',
+          wsfunction: 'core_webservice_get_site_info',
+          params: {},
+        },
+        MY_UID,
+        nowMs,
+        '/moodle/rest',
+      )
+    const moodleException = await handleRequest(
+      await request(),
+      env,
+      {
+        nowMs,
+        fetcher: createMockFetcher({
+          onMoodleCall: () =>
+            new Response(
+              JSON.stringify({
+                exception: 'invalid_parameter_exception',
+                errorcode: 'invalidparameter',
+                message: 'A solicitação está incompleta',
+              }),
+              { status: 200 },
+            ),
+        }),
+      },
+    )
+    expect(moodleException.status).toBe(502)
+    expect(await moodleException.json()).toMatchObject({
+      error: 'A solicitação está incompleta',
+      exception: 'invalid_parameter_exception',
+      errorcode: 'invalidparameter',
+    })
+
+    const httpError = await handleRequest(
+      await request(),
+      env,
+      {
+        nowMs,
+        fetcher: createMockFetcher({
+          onMoodleCall: () =>
+            new Response(JSON.stringify({ message: 'Moodle temporariamente indisponível' }), {
+              status: 503,
+            }),
+        }),
+      },
+    )
+    expect(httpError.status).toBe(503)
+    expect(await httpError.json()).toEqual({
+      error: 'Moodle temporariamente indisponível',
+    })
+  })
+
   it('recusa origem não autorizada com 403 (CORS) e aceita preflight OPTIONS de origem autorizada', async () => {
     const env = makeBaseEnv()
     const fetcher = createMockFetcher()
