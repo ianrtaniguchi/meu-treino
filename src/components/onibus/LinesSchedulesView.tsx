@@ -39,6 +39,7 @@ import {
 import {
   extractGeocontrolStopIds,
   extractGeocontrolStops,
+  getClosestGeocontrolStopDistance,
   getGeocontrolEstimates,
   getGeocontrolBusStopLines,
   getGeocontrolProgrammedSchedules,
@@ -246,7 +247,7 @@ function BusStopsMap({
         keyboard: true,
         title: name,
         alt: name,
-        zIndexOffset: favorite ? 500 : 0,
+        zIndexOffset: selectedBusStop?.id === stop.id ? 1000 : favorite ? 500 : 0,
       })
       const popup = document.createElement('div')
       const title = document.createElement('strong')
@@ -280,12 +281,16 @@ function BusStopsMap({
       addStopMarker(cluster.stops[0], false)
     }
     for (const stop of visibleFavorites) addStopMarker(stop, true)
-  }, [locatedStops, favoriteByStopId, mapVersion, onSelectBusStop])
+  }, [locatedStops, favoriteByStopId, mapVersion, onSelectBusStop, selectedBusStop?.id])
 
   useEffect(() => {
     const map = mapRef.current
     if (!map || !selectedBusStop) return
-    map.flyTo([selectedBusStop.lat, selectedBusStop.lon], Math.max(map.getZoom(), 15), {
+    map.once('moveend', () => {
+      const verticalOffset = Math.min(Math.round(map.getSize().y * 0.3), 150)
+      map.panBy([0, -verticalOffset], { duration: 0.25 })
+    })
+    map.flyTo([selectedBusStop.lat, selectedBusStop.lon], Math.max(map.getZoom(), 17), {
       duration: 0.6,
     })
   }, [selectedBusStop?.id, selectedBusStop?.lat, selectedBusStop?.lon])
@@ -310,7 +315,7 @@ function BusStopsMap({
       ({ coords }) => {
         const location: [number, number] = [coords.latitude, coords.longitude]
         setUserLocation(location)
-        mapRef.current?.flyTo(location, 14, { duration: 0.6 })
+        mapRef.current?.flyTo(location, 17, { duration: 0.6 })
         setLocating(false)
       },
       (error) => {
@@ -616,13 +621,17 @@ function LiveStopsView({ lines }: { lines: CeturbLine[] }) {
         let searchResponse: GeocontrolJson | null = null
         let detailResponse: GeocontrolJson | null = null
         let detailStop: GeocontrolStopDetail | undefined
+        const candidatesById = new Map<number, GeocontrolStopDetail>()
+        const searchResponseByCandidateId = new Map<number, GeocontrolJson>()
+        const detailResponses: GeocontrolJson[] = []
         let authFailed = false
         let serviceFailed = false
         if (navigator.onLine) {
           try {
             if (candidateId) {
-              if (!cachedLineData?.address || !cachedLineData?.direction) {
+              if (!cachedLineData?.address || !cachedLineData?.direction || osmLines.length === 0) {
                 detailResponse = await listarPontosDeParada([candidateId])
+                detailResponses.push(detailResponse)
                 detailStop = extractGeocontrolStops(detailResponse).find((stop) => stop.id === candidateId)
               }
             } else {
@@ -638,22 +647,33 @@ function LiveStopsView({ lines }: { lines: CeturbLine[] }) {
               ]
               for (const searchText of searchTerms) {
                 const candidateSearch = await pesquisarPontosDeParada(searchText)
-                searchResponse = candidateSearch
                 const directStops = extractGeocontrolStops(candidateSearch)
-                const missingIds = extractGeocontrolStopIds(candidateSearch).filter(
-                  (id) => !directStops.some((stop) => stop.id === id),
+                for (const candidate of directStops) {
+                  candidatesById.set(candidate.id, candidate)
+                  searchResponseByCandidateId.set(candidate.id, candidateSearch)
+                }
+                const missingIds = [
+                  ...new Set([
+                    ...extractGeocontrolStopIds(candidateSearch),
+                    ...directStops
+                      .filter((stop) => stop.latitude === undefined || stop.longitude === undefined)
+                      .map((stop) => stop.id),
+                  ]),
+                ].filter(
+                  (id) =>
+                    !directStops.some(
+                      (stop) =>
+                        stop.id === id &&
+                        stop.latitude !== undefined &&
+                        stop.longitude !== undefined,
+                    ),
                 )
                 let listedStops: GeocontrolStopDetail[] = []
                 if (missingIds.length > 0) {
-                  detailResponse = await listarPontosDeParada(missingIds.slice(0, 50))
-                  listedStops = extractGeocontrolStops(detailResponse)
-                }
-                const allCandidates = [...directStops, ...listedStops]
-                const candidate = selectBestGeocontrolStopMatch(busStop, allCandidates, 30)
-                if (candidate) {
-                  candidateId = candidate.id
-                  detailStop = candidate
-                  break
+                  const listedResponse = await listarPontosDeParada(missingIds.slice(0, 50))
+                  detailResponses.push(listedResponse)
+                  listedStops = extractGeocontrolStops(listedResponse)
+                  for (const candidate of listedStops) candidatesById.set(candidate.id, candidate)
                 }
               }
             }
@@ -662,6 +682,36 @@ function LiveStopsView({ lines }: { lines: CeturbLine[] }) {
               authFailed = true
             } else {
               serviceFailed = true
+            }
+          }
+        }
+
+        if (!candidateId) {
+          detailStop = selectBestGeocontrolStopMatch(busStop, [...candidatesById.values()], 100)
+          candidateId = detailStop?.id
+          if (candidateId) {
+            searchResponse = searchResponseByCandidateId.get(candidateId) ?? null
+            detailResponse =
+              detailResponses.find((response) =>
+                extractGeocontrolStops(response).some((stop) => stop.id === candidateId),
+              ) ?? null
+            if (detailResponse) {
+              detailStop =
+                extractGeocontrolStops(detailResponse).find((stop) => stop.id === candidateId) ??
+                detailStop
+            } else if (navigator.onLine) {
+              try {
+                detailResponse = await listarPontosDeParada([candidateId])
+                detailStop =
+                  extractGeocontrolStops(detailResponse).find((stop) => stop.id === candidateId) ??
+                  detailStop
+              } catch (error) {
+                if (error instanceof GeocontrolHttpError && (error.status === 401 || error.status === 403)) {
+                  authFailed = true
+                } else {
+                  serviceFailed = true
+                }
+              }
             }
           }
         }
@@ -715,6 +765,15 @@ function LiveStopsView({ lines }: { lines: CeturbLine[] }) {
         } else if (active) {
           setLiveEstimates([])
           setLiveUpdatedAt(null)
+          const closestDistance = getClosestGeocontrolStopDistance(
+            busStop,
+            [...candidatesById.values()],
+          )
+          if (closestDistance !== undefined) {
+            setBusStopEnrichmentWarning(
+              `Ponto oficial mais próximo a ${Math.round(closestDistance)} m; nenhum ponto encontrado em até 100 m.`,
+            )
+          }
           setLiveStatus(
             !navigator.onLine
               ? 'offline'

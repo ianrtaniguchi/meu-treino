@@ -10,6 +10,7 @@ import BusStopPanel from '../src/components/onibus/BusStopPanel'
 import {
   extractGeocontrolStopIds,
   extractGeocontrolStops,
+  getClosestGeocontrolStopDistance,
   getGeocontrolEstimates,
   getGeocontrolBusStopLines,
   getGeocontrolProgrammedSchedules,
@@ -387,7 +388,7 @@ describe('bus stop detail helpers', () => {
     ])
   })
 
-  it('matches Geocontrol stops by ref or closest distance within 30 meters', () => {
+  it('matches Geocontrol stops by ref or nearest compatible point within 100 meters', () => {
     const p6147: BusStop = {
       ...stop,
       id: 'node/4834757983',
@@ -395,17 +396,26 @@ describe('bus stop detail helpers', () => {
       lon: -40.29684,
       ref: '6147',
       operator: 'pmv',
+      street: 'Avenida Central',
+      direction: 'Centro',
       routeRefs: [],
     }
 
-    // ~15m away vs ~25m away vs ~45m away
-    const near15m = { id: 9001, ref: '110500v', latitude: -20.28878, longitude: -40.29684 }
-    const near25m = { id: 9002, ref: '110501v', latitude: -20.28887, longitude: -40.29684 }
-    const far45m = { id: 9003, ref: '110502v', latitude: -20.28906, longitude: -40.29684 }
+    const nearest = { id: 9001, ref: '110500v', latitude: -20.28872, longitude: -40.29684 }
+    const compatible = {
+      id: 9002,
+      ref: '110501v',
+      latitude: -20.28935,
+      longitude: -40.29684,
+      address: 'Av. Central',
+      direction: 'Centro',
+    }
+    const outsideRadius = { id: 9003, latitude: -20.2902, longitude: -40.29684 }
 
-    expect(selectBestGeocontrolStopMatch(p6147, [far45m, near25m, near15m], 30)?.id).toBe(9001)
-    expect(selectBestGeocontrolStopMatch(p6147, [far45m], 30)).toBeUndefined()
-    expect(selectBestGeocontrolStopMatch(p6147, [near15m, { id: 9004, ref: '6147' }], 30)?.id).toBe(9004)
+    expect(selectBestGeocontrolStopMatch(p6147, [compatible, nearest])?.id).toBe(9002)
+    expect(selectBestGeocontrolStopMatch(p6147, [outsideRadius])).toBeUndefined()
+    expect(selectBestGeocontrolStopMatch(p6147, [nearest, { id: 9004, ref: '6147' }])?.id).toBe(9004)
+    expect(getClosestGeocontrolStopDistance(p6147, [outsideRadius])).toBeGreaterThan(100)
   })
 
   it('computes live estimate minutes from Geocontrol horarioNaOrigem and horarioDoServidor', () => {

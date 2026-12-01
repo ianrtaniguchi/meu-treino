@@ -8,6 +8,10 @@ export interface GeocontrolStopCandidate {
   ref?: string
   latitude?: number
   longitude?: number
+  name?: string
+  address?: string
+  reference?: string
+  direction?: string
 }
 
 export interface GeocontrolStopDetail extends GeocontrolStopCandidate {
@@ -174,7 +178,7 @@ function matchesGeocontrolStopByRef(stop: BusStop, candidate: GeocontrolStopCand
 export function matchesGeocontrolStop(
   stop: BusStop,
   candidate: GeocontrolStopCandidate,
-  maxDistanceMeters = 30,
+  maxDistanceMeters = 100,
 ): boolean {
   if (matchesGeocontrolStopByRef(stop, candidate)) return true
   if (candidate.latitude === undefined || candidate.longitude === undefined) return false
@@ -184,15 +188,53 @@ export function matchesGeocontrolStop(
   ) <= maxDistanceMeters
 }
 
+function compatibleText(first: string | null | undefined, second: string | null | undefined): boolean {
+  const normalizedFirst = normalizeKey(first?.trim() || '')
+  const normalizedSecond = normalizeKey(second?.trim() || '')
+  if (!normalizedFirst || !normalizedSecond) return false
+  return (
+    normalizedFirst === normalizedSecond ||
+    (Math.min(normalizedFirst.length, normalizedSecond.length) >= 4 &&
+      (normalizedFirst.includes(normalizedSecond) || normalizedSecond.includes(normalizedFirst)))
+  )
+}
+
+function hasCompatibleStopContext(stop: BusStop, candidate: GeocontrolStopCandidate): boolean {
+  const osmPlaces = [stop.street, stop.name]
+  const geocontrolPlaces = [candidate.address, candidate.name, candidate.reference]
+  const placeMatches = osmPlaces.some((osmPlace) =>
+    geocontrolPlaces.some((geocontrolPlace) => compatibleText(osmPlace, geocontrolPlace)),
+  )
+  const directionMatches = compatibleText(stop.direction, candidate.direction)
+  return placeMatches || directionMatches
+}
+
+export function getClosestGeocontrolStopDistance(
+  stop: BusStop,
+  candidates: GeocontrolStopCandidate[],
+): number | undefined {
+  let closestDistance = Number.POSITIVE_INFINITY
+  for (const candidate of candidates) {
+    if (candidate.latitude === undefined || candidate.longitude === undefined) continue
+    const distance = busStopDistanceMeters(
+      { lat: stop.lat, lon: stop.lon },
+      { lat: candidate.latitude, lon: candidate.longitude },
+    )
+    if (distance < closestDistance) closestDistance = distance
+  }
+  return Number.isFinite(closestDistance) ? closestDistance : undefined
+}
+
 export function selectBestGeocontrolStopMatch<T extends GeocontrolStopCandidate>(
   stop: BusStop,
   candidates: T[],
-  maxDistanceMeters = 30,
+  maxDistanceMeters = 100,
 ): T | undefined {
   const refMatch = candidates.find((candidate) => matchesGeocontrolStopByRef(stop, candidate))
   if (refMatch) return refMatch
 
   let best: T | undefined
+  let bestContextMatch = false
   let bestDistance = Number.POSITIVE_INFINITY
   for (const candidate of candidates) {
     if (candidate.latitude === undefined || candidate.longitude === undefined) continue
@@ -200,8 +242,15 @@ export function selectBestGeocontrolStopMatch<T extends GeocontrolStopCandidate>
       { lat: stop.lat, lon: stop.lon },
       { lat: candidate.latitude, lon: candidate.longitude },
     )
-    if (distance <= maxDistanceMeters && distance < bestDistance) {
+    if (distance > maxDistanceMeters) continue
+    const contextMatch = hasCompatibleStopContext(stop, candidate)
+    if (
+      !best ||
+      (contextMatch && !bestContextMatch) ||
+      (contextMatch === bestContextMatch && distance < bestDistance)
+    ) {
       best = candidate
+      bestContextMatch = contextMatch
       bestDistance = distance
     }
   }
