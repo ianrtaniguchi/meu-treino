@@ -38,6 +38,23 @@ export interface MoodleCourse {
   fullname: string
   shortname?: string
   url?: string
+  completed?: boolean
+  hidden?: boolean
+  lastaccess?: number
+}
+
+export function filterMoodleCoursesForCurrentSemester(
+  courses: MoodleCourse[],
+  now = new Date(),
+): MoodleCourse[] {
+  const startMonth = now.getMonth() < 6 ? 0 : 6
+  const semesterStart = new Date(now.getFullYear(), startMonth, 1).getTime() / 1000
+  return courses.filter(
+    (course) =>
+      course.completed !== true &&
+      course.hidden !== true &&
+      (typeof course.lastaccess !== 'number' || course.lastaccess >= semesterStart),
+  )
 }
 
 export interface MoodleCalendarEvent {

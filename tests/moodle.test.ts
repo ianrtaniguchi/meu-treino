@@ -4,6 +4,7 @@ import {
   handleMoodleApiResponse,
   MOODLE_TOKEN_STORAGE_KEY,
   core_webservice_get_site_info,
+  filterMoodleCoursesForCurrentSemester,
   mod_assign_get_assignments,
   readMoodleToken,
   requestMoodleToken,
@@ -20,6 +21,20 @@ function makeStorage() {
 }
 
 describe('conexão Moodle', () => {
+  it('exibe somente disciplinas ativas e acessadas desde o início do semestre atual', () => {
+    const semesterStart = new Date(2026, 6, 1).getTime() / 1000
+    const courses = [
+      { id: 1, fullname: 'Disciplina atual', lastaccess: semesterStart },
+      { id: 2, fullname: 'Disciplina sem acesso recente', lastaccess: semesterStart - 1 },
+      { id: 3, fullname: 'Disciplina concluída', completed: true, lastaccess: semesterStart },
+      { id: 4, fullname: 'Disciplina oculta', hidden: true, lastaccess: semesterStart },
+      { id: 5, fullname: 'Disciplina sem lastaccess' },
+    ]
+
+    expect(filterMoodleCoursesForCurrentSemester(courses, new Date(2026, 8, 15)).map(({ id }) => id))
+      .toEqual([1, 5])
+  })
+
   it('persiste somente o token local e não armazena nome ou senha', async () => {
     const storage = makeStorage()
     const password = 'senha-inventada-139'

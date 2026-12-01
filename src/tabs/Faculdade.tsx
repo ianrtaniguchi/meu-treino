@@ -9,6 +9,7 @@ import {
   core_calendar_get_action_events_by_timesort,
   core_enrol_get_users_courses,
   core_webservice_get_site_info,
+  filterMoodleCoursesForCurrentSemester,
   MOODLE_BASE_URL,
   MOODLE_CACHE_SYNC_SETTING_KEY,
   MOODLE_TOKEN_INVALID_EVENT,
@@ -184,10 +185,17 @@ export default function Faculdade() {
   const [moodleError, setMoodleError] = useState('')
   const [liveMoodleCache, setLiveMoodleCache] = useState<MoodleCache | null>(null)
   const [moodleDataBusy, setMoodleDataBusy] = useState(false)
+  const [showPastMoodleCourses, setShowPastMoodleCourses] = useState(false)
   const moodleDataRequest = useRef(false)
   const moodleCache = useMemo(
     () => liveMoodleCache ?? normalizeMoodleCache(savedMoodleCache),
     [liveMoodleCache, savedMoodleCache],
+  )
+  const visibleMoodleCourses = useMemo(
+    () => showPastMoodleCourses
+      ? moodleCache.courses
+      : filterMoodleCoursesForCurrentSemester(moodleCache.courses),
+    [moodleCache.courses, showPastMoodleCourses],
   )
 
   const refreshMoodleData = useCallback(async () => {
@@ -725,10 +733,23 @@ export default function Faculdade() {
             </div>
             {moodleError && <div className="small red" role="alert">{moodleError}</div>}
             <b>Disciplinas no AVA</b>
-            {moodleCache.courses.length === 0 ? (
-              <div className="small muted">Nenhuma disciplina encontrada.</div>
+            <label className="row small">
+              <input
+                type="checkbox"
+                style={{ width: 24, minHeight: 24 }}
+                checked={showPastMoodleCourses}
+                onChange={(event) => setShowPastMoodleCourses(event.target.checked)}
+              />
+              Mostrar semestres anteriores
+            </label>
+            {visibleMoodleCourses.length === 0 ? (
+              <div className="small muted">
+                {showPastMoodleCourses
+                  ? 'Nenhuma disciplina encontrada.'
+                  : 'Nenhuma disciplina encontrada neste semestre.'}
+              </div>
             ) : (
-              moodleCache.courses.map((course) => (
+              visibleMoodleCourses.map((course) => (
                 <div key={course.id} className="faculty-item">
                   <div className="grow">
                     <b>{course.fullname}</b>
