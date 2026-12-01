@@ -15,6 +15,7 @@ export const SYNCABLE_SETTINGS = new Set([
   'profileName',
   'todayModulesConfig',
   'faculdadeData',
+  'faculdadeMoodleCache',
   'expenseCategories',
   'mainNavTabs',
   'geocontrolLiveEnabled',

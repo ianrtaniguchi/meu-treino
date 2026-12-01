@@ -3,6 +3,7 @@ import {
   clearMoodleToken,
   handleMoodleApiResponse,
   MOODLE_TOKEN_STORAGE_KEY,
+  core_webservice_get_site_info,
   mod_assign_get_assignments,
   readMoodleToken,
   requestMoodleToken,
@@ -131,6 +132,60 @@ describe('conexão Moodle', () => {
       }),
     ).rejects.toThrow('limite de tentativas por hora atingido')
     expect(readMoodleToken(storage)).toBe('token-moodle')
+  })
+
+  it.each([403, 502, 504])('usa o REST direto do Moodle quando o Worker retorna %i', async (status) => {
+    const storage = makeStorage()
+    storage.setItem(MOODLE_TOKEN_STORAGE_KEY, 'token-moodle')
+    const fetcher = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
+      if (String(input) === 'https://worker.example/moodle/rest') {
+        return new Response('gateway indisponível', { status })
+      }
+      return new Response(JSON.stringify({ userid: 42 }), { status: 200 })
+    })
+
+    await expect(
+      core_webservice_get_site_info('https://ava3.cefor.ifes.edu.br', {
+        fetcher,
+        getIdToken: async () => 'firebase-id-token',
+        storage,
+        workerUrl: 'https://worker.example',
+      }),
+    ).resolves.toEqual({ userid: 42 })
+
+    expect(fetcher).toHaveBeenCalledTimes(2)
+    expect(fetcher).toHaveBeenNthCalledWith(
+      2,
+      'https://ava3.cefor.ifes.edu.br/webservice/rest/server.php?moodlewsrestformat=json',
+      expect.objectContaining({
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: expect.any(URLSearchParams),
+      }),
+    )
+    const directBody = fetcher.mock.calls[1][1]?.body as URLSearchParams
+    expect(directBody.get('wstoken')).toBe('token-moodle')
+    expect(directBody.get('wsfunction')).toBe('core_webservice_get_site_info')
+    expect(directBody.get('moodlewsrestformat')).toBe('json')
+  })
+
+  it('faz fallback direto se a requisição ao Worker falhar por rede', async () => {
+    const storage = makeStorage()
+    storage.setItem(MOODLE_TOKEN_STORAGE_KEY, 'token-moodle')
+    const fetcher = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
+      if (String(input) === 'https://worker.example/moodle/rest') throw new TypeError('Failed to fetch')
+      return new Response(JSON.stringify({ userid: 7 }), { status: 200 })
+    })
+
+    await expect(
+      core_webservice_get_site_info('https://ava3.cefor.ifes.edu.br', {
+        fetcher,
+        getIdToken: async () => 'firebase-id-token',
+        storage,
+        workerUrl: 'https://worker.example',
+      }),
+    ).resolves.toEqual({ userid: 7 })
+    expect(fetcher).toHaveBeenCalledTimes(2)
   })
 
   it('limpa apenas a chave do token ao desconectar', () => {

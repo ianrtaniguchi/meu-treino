@@ -340,6 +340,37 @@ describe('soft delete', () => {
 })
 
 describe('primeiro login com dados locais', () => {
+  it('restaura Faculdade e cache do AVA da nuvem quando não há dados locais', async () => {
+    const uid = 'faculdade-user'
+    const facultyData = {
+      courses: [{ id: 'course-1', name: 'Cálculo', passingAverage: 60 }],
+      classes: [{ id: 'class-1', courseId: 'course-1', dayOfWeek: 1, startTime: '08:00', endTime: '10:00', room: 'A1' }],
+      deadlines: [{ id: 'deadline-1', courseId: 'course-1', type: 'prova', date: '2026-12-10', time: '10:00', status: 'pendente' }],
+      assessments: [{ id: 'assessment-1', courseId: 'course-1', name: 'P1', weight: 1, grade: 85 }],
+    }
+    const moodleCache = {
+      courses: [{ id: 12, fullname: 'Cálculo' }],
+      events: [{ id: 34, name: 'Entrega', courseid: 12, timesort: 1_800_000_000 }],
+      assignments: [{ id: 12, assignments: [{ id: 56, name: 'Lista', duedate: 1_800_000_000 }] }],
+      lastSyncedAt: 1_700_000_000_000,
+    }
+    await cloud.adapter.pushBatch(uid, [
+      toCloudRecord('settings', { key: 'faculdadeData', value: facultyData, updatedAt: 2000, deleted: false }),
+      toCloudRecord('settings', { key: 'faculdadeMoodleCache', value: moodleCache, updatedAt: 2000, deleted: false }),
+    ])
+
+    await syncNow(uid)
+
+    expect(await getRawRecord<{ value: unknown }>('settings', 'faculdadeData')).toMatchObject({ value: facultyData })
+    expect(await getRawRecord<{ value: unknown }>('settings', 'faculdadeMoodleCache')).toMatchObject({ value: moodleCache })
+
+    await setSetting('faculdadeMoodleCache', { ...moodleCache, lastSyncedAt: 1_800_000_000_000 })
+    await waitPendingOutbox()
+    await flushOutbox(uid)
+    const remoteCache = (await cloud.adapter.fetchAll(uid)).find((record) => record.pk === 'faculdadeMoodleCache')
+    expect(remoteCache?.payload.value).toMatchObject({ lastSyncedAt: 1_800_000_000_000 })
+  })
+
   it('detecta dados locais + dados na nuvem, gera prévia sem sobrescrever nada e cria snapshot antes do merge', async () => {
     // Dados já existentes na nuvem
     await cloud.adapter.pushBatch('user-1', [

@@ -193,6 +193,29 @@ describe('Firestore Security Rules — Isolamento Multi-Usuário e Proteção de
         method: 'create',
       }),
     ).toBe(true)
+    for (const settingKey of ['faculdadeData', 'faculdadeMoodleCache']) {
+      expect(
+        evaluateFirestoreRule(rulesText, {
+          auth: USER_A,
+          path: `users/${USER_A.uid}/records/settings:${settingKey}`,
+          method: 'get',
+        }),
+      ).toBe(true)
+      expect(
+        evaluateFirestoreRule(rulesText, {
+          auth: USER_A,
+          path: `users/${USER_A.uid}/records/settings:${settingKey}`,
+          method: 'update',
+        }),
+      ).toBe(true)
+      expect(
+        evaluateFirestoreRule(rulesText, {
+          auth: USER_B,
+          path: `users/${USER_A.uid}/records/settings:${settingKey}`,
+          method: 'get',
+        }),
+      ).toBe(false)
+    }
 
     // Usuário B nos próprios registros
     expect(

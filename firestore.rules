@@ -51,7 +51,7 @@ service cloud.firestore {
       allow read: if isUserOwner(uid);
       allow write: if false;
 
-      // Sincronização do app (users/{uid}/records/{id})
+      // Sync do app em users/{uid}/records/{id}, incluindo faculdadeData e faculdadeMoodleCache
       match /records/{id} {
         allow read, write: if isUserOwner(uid);
       }

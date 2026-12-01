@@ -10,6 +10,7 @@ import {
   core_enrol_get_users_courses,
   core_webservice_get_site_info,
   MOODLE_BASE_URL,
+  MOODLE_CACHE_SYNC_SETTING_KEY,
   MOODLE_TOKEN_INVALID_EVENT,
   mod_assign_get_assignments,
   readMoodleToken,
@@ -37,13 +38,19 @@ import { cancelFacultyDeadlineReminders, replaceFacultyDeadlineReminders } from 
 const DAY_ORDER = [1, 2, 3, 4, 5, 6, 0]
 const EVENT_TYPES: FacultyEventType[] = ['prova', 'lista', 'trabalho']
 const TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)$/
-const MOODLE_CACHE_KEY = 'meu_treino_moodle_cache'
 
 interface MoodleCache {
   courses: MoodleCourse[]
   events: MoodleCalendarEvent[]
   assignments: MoodleAssignmentsCourse[]
   lastSyncedAt: number | null
+}
+
+const EMPTY_MOODLE_CACHE: MoodleCache = {
+  courses: [],
+  events: [],
+  assignments: [],
+  lastSyncedAt: null,
 }
 
 interface MoodleDeadline {
@@ -88,26 +95,18 @@ function isMoodleAssignmentsCourse(value: unknown): value is MoodleAssignmentsCo
   return typeof course.id === 'number' && Array.isArray(course.assignments)
 }
 
-function readMoodleCache(): MoodleCache | null {
-  try {
-    const raw = localStorage.getItem(MOODLE_CACHE_KEY)
-    if (!raw) return null
-    const cache: unknown = JSON.parse(raw)
-    if (!cache || typeof cache !== 'object') return null
-    const value = cache as Record<string, unknown>
-    if (!Array.isArray(value.courses) || !Array.isArray(value.events)) return null
-    return {
-      courses: value.courses.filter(isMoodleCourse),
-      events: value.events.filter(isMoodleEvent),
-      assignments: Array.isArray(value.assignments)
-        ? value.assignments
-            .filter(isMoodleAssignmentsCourse)
-            .map((course) => ({ ...course, assignments: course.assignments.filter(isMoodleAssignment) }))
-        : [],
-      lastSyncedAt: typeof value.lastSyncedAt === 'number' ? value.lastSyncedAt : null,
-    }
-  } catch {
-    return null
+function normalizeMoodleCache(value: unknown): MoodleCache {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return EMPTY_MOODLE_CACHE
+  const cache = value as Record<string, unknown>
+  return {
+    courses: Array.isArray(cache.courses) ? cache.courses.filter(isMoodleCourse) : [],
+    events: Array.isArray(cache.events) ? cache.events.filter(isMoodleEvent) : [],
+    assignments: Array.isArray(cache.assignments)
+      ? cache.assignments
+          .filter(isMoodleAssignmentsCourse)
+          .map((course) => ({ ...course, assignments: course.assignments.filter(isMoodleAssignment) }))
+      : [],
+    lastSyncedAt: typeof cache.lastSyncedAt === 'number' ? cache.lastSyncedAt : null,
   }
 }
 
@@ -166,6 +165,7 @@ function getMoodleDateParts(timestamp: number): { date: string; time: string } {
 
 export default function Faculdade() {
   const data = useSetting<FacultyData>(FACULDADE_SETTING_KEY, EMPTY_FACULTY_DATA) ?? EMPTY_FACULTY_DATA
+  const savedMoodleCache = useSetting<unknown>(MOODLE_CACHE_SYNC_SETTING_KEY, EMPTY_MOODLE_CACHE)
   const { toast } = useUi()
   const photoInput = useRef<HTMLInputElement>(null)
   const cameraInput = useRef<HTMLInputElement>(null)
@@ -182,12 +182,13 @@ export default function Faculdade() {
   const [moodlePassword, setMoodlePassword] = useState('')
   const [moodleBusy, setMoodleBusy] = useState(false)
   const [moodleError, setMoodleError] = useState('')
-  const [moodleCourses, setMoodleCourses] = useState<MoodleCourse[]>([])
-  const [moodleEvents, setMoodleEvents] = useState<MoodleCalendarEvent[]>([])
-  const [moodleAssignments, setMoodleAssignments] = useState<MoodleAssignmentsCourse[]>([])
-  const [moodleLastSyncedAt, setMoodleLastSyncedAt] = useState<number | null>(null)
+  const [liveMoodleCache, setLiveMoodleCache] = useState<MoodleCache | null>(null)
   const [moodleDataBusy, setMoodleDataBusy] = useState(false)
   const moodleDataRequest = useRef(false)
+  const moodleCache = useMemo(
+    () => liveMoodleCache ?? normalizeMoodleCache(savedMoodleCache),
+    [liveMoodleCache, savedMoodleCache],
+  )
 
   const refreshMoodleData = useCallback(async () => {
     if (moodleDataRequest.current) return
@@ -216,17 +217,17 @@ export default function Faculdade() {
         .filter(isMoodleAssignmentsCourse)
         .map((course) => ({ ...course, assignments: course.assignments.filter(isMoodleAssignment) }))
       const lastSyncedAt = Date.now()
-      setMoodleCourses(nextCourses)
-      setMoodleEvents(nextEvents)
-      setMoodleAssignments(nextAssignments)
-      setMoodleLastSyncedAt(lastSyncedAt)
+      const nextCache = {
+        courses: nextCourses,
+        events: nextEvents,
+        assignments: nextAssignments,
+        lastSyncedAt,
+      }
+      setLiveMoodleCache(nextCache)
       try {
-        localStorage.setItem(
-          MOODLE_CACHE_KEY,
-          JSON.stringify({ courses: nextCourses, events: nextEvents, assignments: nextAssignments, lastSyncedAt }),
-        )
-      } catch {
-        // The live Moodle data remains available even when local caching is unavailable.
+        await setSetting(MOODLE_CACHE_SYNC_SETTING_KEY, nextCache)
+      } catch (error) {
+        toast(`AVA atualizado neste aparelho, mas não foi possível salvar a sincronização. ${error instanceof Error ? error.message : ''}`)
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : ''
@@ -239,16 +240,9 @@ export default function Faculdade() {
       moodleDataRequest.current = false
       setMoodleDataBusy(false)
     }
-  }, [])
+  }, [toast])
 
   useEffect(() => {
-    const cache = readMoodleCache()
-    if (cache) {
-      setMoodleCourses(cache.courses)
-      setMoodleEvents(cache.events)
-      setMoodleAssignments(cache.assignments)
-      setMoodleLastSyncedAt(cache.lastSyncedAt)
-    }
     try {
       const token = readMoodleToken()
       setMoodleConnected(Boolean(token))
@@ -261,15 +255,6 @@ export default function Faculdade() {
     const handleInvalidToken = () => {
       setMoodleConnected(false)
       setMoodleLoginOpen(true)
-      setMoodleCourses([])
-      setMoodleEvents([])
-      setMoodleAssignments([])
-      setMoodleLastSyncedAt(null)
-      try {
-        localStorage.removeItem(MOODLE_CACHE_KEY)
-      } catch {
-        // Token invalidation still opens the reconnect form if cache storage is unavailable.
-      }
       setMoodlePassword('')
       if (moodlePasswordInput.current) moodlePasswordInput.current.value = ''
       setMoodleError('reconecte o AVA')
@@ -294,13 +279,13 @@ export default function Faculdade() {
   }, [data.assessments])
   const displayDeadlines = useMemo(() => {
     const now = Math.floor(Date.now() / 1000)
-    const eventDeadlines: MoodleDeadline[] = moodleEvents.flatMap((event) => {
+    const eventDeadlines: MoodleDeadline[] = moodleCache.events.flatMap((event) => {
       const timestamp = event.timesort ?? event.timestart
       return typeof timestamp === 'number' && timestamp > now
         ? [{ id: `event-${event.id}`, name: event.name, courseId: event.courseid, timestamp }]
         : []
     })
-    const assignmentDeadlines: MoodleDeadline[] = moodleAssignments.flatMap((course) =>
+    const assignmentDeadlines: MoodleDeadline[] = moodleCache.assignments.flatMap((course) =>
       course.assignments.flatMap((assignment) =>
         assignment.duedate > now
           ? [{ id: `assignment-${assignment.id}`, name: assignment.name, courseId: course.id, timestamp: assignment.duedate }]
@@ -310,7 +295,7 @@ export default function Faculdade() {
     const avaDeadlines = [...eventDeadlines]
     for (const assignment of assignmentDeadlines) {
       const duplicate = avaDeadlines.some((event) => {
-        const calendarEvent = moodleEvents.find((item) => event.id === `event-${item.id}`)
+        const calendarEvent = moodleCache.events.find((item) => event.id === `event-${item.id}`)
         const sameAssignment = calendarEvent?.modulename === 'assign' && calendarEvent.instance === Number(assignment.id.slice('assignment-'.length))
         const sameDetails =
           event.courseId === assignment.courseId &&
@@ -326,7 +311,7 @@ export default function Faculdade() {
     for (const item of avaDeadlines) {
       const parts = getMoodleDateParts(item.timestamp)
       const moodleCourseName = item.courseId
-        ? moodleCourses.find((course) => course.id === item.courseId)?.fullname ?? 'Disciplina do AVA'
+        ? moodleCache.courses.find((course) => course.id === item.courseId)?.fullname ?? 'Disciplina do AVA'
         : 'Disciplina do AVA'
       const localCourse = item.courseId
         ? data.courses.find((course) => normalizeMoodleName(course.name) === normalizeMoodleName(moodleCourseName))
@@ -365,7 +350,7 @@ export default function Faculdade() {
     return [...manualDeadlines, ...displayAvaDeadlines].sort((a, b) =>
       `${a.date}T${a.time}`.localeCompare(`${b.date}T${b.time}`),
     )
-  }, [data.courses, data.deadlines, courseById, moodleAssignments, moodleCourses, moodleEvents])
+  }, [data.courses, data.deadlines, courseById, moodleCache])
 
   const persist = async (next: FacultyData): Promise<boolean> => {
     try {
@@ -730,8 +715,8 @@ export default function Faculdade() {
             <div className="row between">
               <div className="small muted">
                 Conectado. O token fica somente neste aparelho.
-                {moodleLastSyncedAt
-                  ? ` Última sincronização: ${new Date(moodleLastSyncedAt).toLocaleString('pt-BR')}.`
+                {moodleCache.lastSyncedAt
+                  ? ` Última sincronização: ${new Date(moodleCache.lastSyncedAt).toLocaleString('pt-BR')}.`
                   : ''}
               </div>
               <button type="button" className="small" disabled={moodleDataBusy} onClick={() => void refreshMoodleData()}>
@@ -740,10 +725,10 @@ export default function Faculdade() {
             </div>
             {moodleError && <div className="small red" role="alert">{moodleError}</div>}
             <b>Disciplinas no AVA</b>
-            {moodleCourses.length === 0 ? (
+            {moodleCache.courses.length === 0 ? (
               <div className="small muted">Nenhuma disciplina encontrada.</div>
             ) : (
-              moodleCourses.map((course) => (
+              moodleCache.courses.map((course) => (
                 <div key={course.id} className="faculty-item">
                   <div className="grow">
                     <b>{course.fullname}</b>
@@ -753,10 +738,10 @@ export default function Faculdade() {
               ))
             )}
             <b>Próximos prazos e entregas</b>
-            {moodleEvents.length === 0 ? (
+            {moodleCache.events.length === 0 ? (
               <div className="small muted">Nenhum prazo próximo encontrado.</div>
             ) : (
-              moodleEvents
+              moodleCache.events
                 .slice()
                 .sort((a, b) => (a.timesort ?? a.timestart ?? 0) - (b.timesort ?? b.timestart ?? 0))
                 .map((event) => (
@@ -766,7 +751,7 @@ export default function Faculdade() {
                       <div className="small muted">
                         {formatMoodleEventDate(event)}
                         {event.courseid
-                          ? ` · ${moodleCourses.find((course) => course.id === event.courseid)?.fullname ?? 'Disciplina do AVA'}`
+                          ? ` · ${moodleCache.courses.find((course) => course.id === event.courseid)?.fullname ?? 'Disciplina do AVA'}`
                           : ''}
                       </div>
                     </div>
