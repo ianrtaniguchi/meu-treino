@@ -134,7 +134,7 @@ describe('conexão Moodle', () => {
           baseUrl: 'https://ava.ifes.edu.br',
           wstoken: 'token-moodle',
           wsfunction: 'mod_assign_get_assignments',
-          params: { 'courseids[0]': '12', 'courseids[1]': '34' },
+          params: { courseids: [12, 34] },
         }),
       }),
     )

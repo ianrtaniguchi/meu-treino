@@ -461,6 +461,7 @@ describe('Cloudflare Worker Proxy (/chat)', () => {
         params: {
           courseids: [12, 34],
           options: { status: 'active' },
+          events: [{ name: 'prova', dates: [1, 2] }],
         },
       },
       MY_UID,
@@ -485,6 +486,9 @@ describe('Cloudflare Worker Proxy (/chat)', () => {
     expect(form.get('courseids[0]')).toBe('12')
     expect(form.get('courseids[1]')).toBe('34')
     expect(form.get('options[status]')).toBe('active')
+    expect(form.get('events[0][name]')).toBe('prova')
+    expect(form.get('events[0][dates][0]')).toBe('1')
+    expect(form.get('events[0][dates][1]')).toBe('2')
   })
 
   it('/moodle/rest consulta site info e cursos no host ava3 com payloads Moodle reais', async () => {

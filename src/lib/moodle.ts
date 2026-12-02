@@ -213,7 +213,7 @@ export function handleMoodleApiResponse(payload: unknown, storage?: StorageLike)
 async function requestMoodleApi<T>(
   baseUrl: string,
   wsfunction: string,
-  params: Record<string, string>,
+  params: Record<string, unknown>,
   options: MoodleApiOptions = {},
 ): Promise<T> {
   const token = readMoodleToken(options.storage)
@@ -346,8 +346,6 @@ export function mod_assign_get_assignments(
   baseUrl = MOODLE_BASE_URL,
   options: MoodleApiOptions = {},
 ): Promise<MoodleAssignmentsResponse> {
-  const params = Object.fromEntries(
-    courseIds.map((courseId, index) => [`courseids[${index}]`, String(courseId)]),
-  )
+  const params = { courseids: courseIds }
   return requestMoodleApi(baseUrl, 'mod_assign_get_assignments', params, options)
 }
