@@ -1,6 +1,7 @@
 node_modules
 dist
 *.local
+*.har
 
 # Local OSM extracts used by the bus-stop coverage audit.
 data/osm-coverage/

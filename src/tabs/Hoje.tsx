@@ -19,6 +19,10 @@ import {
   getNextFacultyDeadline,
   type FacultyData,
 } from '../lib/faculty'
+import {
+  getQAcademicoAttendanceAlerts,
+  readQAcademicoCache,
+} from '../lib/qacademico'
 import { getNextRecurringDueDate, formatCents, monthKey, summarizeMonth } from '../lib/expenses'
 
 export interface TodayModuleDef {
@@ -125,6 +129,14 @@ export default function Hoje({
   const { config, setEnabled } = useTodayModulesConfig()
   const [modulesConfigOpen, setModulesConfigOpen] = useState(false)
   const facultyData = useSetting<FacultyData>(FACULDADE_SETTING_KEY, EMPTY_FACULTY_DATA) ?? EMPTY_FACULTY_DATA
+  const qacademicoCache = useMemo(
+    () => readQAcademicoCache(syncStatus.user?.uid),
+    [syncStatus.user?.uid],
+  )
+  const qacademicoAlerts = useMemo(
+    () => getQAcademicoAttendanceAlerts(qacademicoCache.disciplines),
+    [qacademicoCache.disciplines],
+  )
 
   const resolvedGreetingName = (() => {
     const custom = (profileName ?? '').trim()
@@ -325,10 +337,15 @@ export default function Hoje({
                 {mod.id === 'faculdade' && (
                   <span className="stack small" style={{ display: 'block', marginTop: 6 }}>
                     <span className="muted" style={{ display: 'block' }}>
-                      Próxima aula:{' '}
-                      {nextFacultyClass
-                        ? `${nextFacultyClass.course.name} · ${nextFacultyClass.startsAt.toLocaleDateString('pt-BR', { weekday: 'short' })} ${nextFacultyClass.facultyClass.startTime} · ${nextFacultyClass.facultyClass.room}`
-                        : 'nenhuma cadastrada'}
+                      {qacademicoCache.todayClasses.length > 0
+                        ? `Aulas hoje (Q-Acadêmico): ${qacademicoCache.todayClasses
+                            .map((c) => `${c.disciplina} (${c.horarioInicio} · ${c.sala || 's/ sala'})`)
+                            .join(' | ')}`
+                        : `Próxima aula: ${
+                            nextFacultyClass
+                              ? `${nextFacultyClass.course.name} · ${nextFacultyClass.startsAt.toLocaleDateString('pt-BR', { weekday: 'short' })} ${nextFacultyClass.facultyClass.startTime} · ${nextFacultyClass.facultyClass.room}`
+                              : 'nenhuma cadastrada'
+                          }`}
                     </span>
                     <span className="muted" style={{ display: 'block' }}>
                       Próximo prazo:{' '}
@@ -342,6 +359,16 @@ export default function Hoje({
                         ? `${lowestFacultyMargin.course.name} · ${lowestFacultyMargin.margin >= 0 ? '+' : ''}${lowestFacultyMargin.margin.toFixed(1)}`
                         : 'sem notas registradas'}
                     </span>
+                    {qacademicoAlerts.length > 0 && (
+                      <span className="red" style={{ display: 'block' }}>
+                        Alerta de faltas: {qacademicoAlerts.map((d) => `${d.name} (${d.faltasRestante <= 0 ? 'limite' : `restam ${d.faltasRestante}`})`).join(' · ')}
+                      </span>
+                    )}
+                    {qacademicoCache.timeline[0] && (
+                      <span className="muted" style={{ display: 'block' }}>
+                        Aviso recente: {qacademicoCache.timeline[0].assunto}
+                      </span>
+                    )}
                   </span>
                 )}
 

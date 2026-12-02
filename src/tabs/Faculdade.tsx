@@ -3,7 +3,19 @@ import { PromptTitle } from '../components/TerminalChrome'
 import { Field, Sheet, useUi } from '../components/ui'
 import { setSetting, uid } from '../data/db'
 import { today } from '../data/stats'
-import { useSetting } from '../hooks'
+import { useSetting, useSyncStatus } from '../hooks'
+import {
+  clearQAcademicoSessionToken,
+  extractDeadlinesFromTimeline,
+  getQAcademicoAttendanceAlerts,
+  loginQAcademico,
+  QACADEMICO_SESSION_INVALID_EVENT,
+  readQAcademicoCache,
+  readQAcademicoSessionToken,
+  syncQAcademico,
+  type DetectedTimelineDeadline,
+  type QAcademicoCache,
+} from '../lib/qacademico'
 import {
   clearMoodleToken,
   core_calendar_get_action_events_by_timesort,
@@ -165,6 +177,8 @@ function getMoodleDateParts(timestamp: number): { date: string; time: string } {
 }
 
 export default function Faculdade() {
+  const syncStatus = useSyncStatus()
+  const userUid = syncStatus.user?.uid ?? null
   const data = useSetting<FacultyData>(FACULDADE_SETTING_KEY, EMPTY_FACULTY_DATA) ?? EMPTY_FACULTY_DATA
   const savedMoodleCache = useSetting<unknown>(MOODLE_CACHE_SYNC_SETTING_KEY, EMPTY_MOODLE_CACHE)
   const { toast } = useUi()
@@ -188,6 +202,17 @@ export default function Faculdade() {
   const [moodleDataBusy, setMoodleDataBusy] = useState(false)
   const [showPastMoodleCourses, setShowPastMoodleCourses] = useState(false)
   const moodleDataRequest = useRef(false)
+  const [qaConnected, setQaConnected] = useState(false)
+  const [qaLoginOpen, setQaLoginOpen] = useState(false)
+  const [qaAuthMode, setQaAuthMode] = useState<'credentials' | 'cookie'>('credentials')
+  const [qaUsername, setQaUsername] = useState('')
+  const [qaPassword, setQaPassword] = useState('')
+  const [qaCookie, setQaCookie] = useState('')
+  const [qaBusy, setQaBusy] = useState(false)
+  const [qaSyncBusy, setQaSyncBusy] = useState(false)
+  const [qaError, setQaError] = useState('')
+  const [qaCache, setQaCache] = useState<QAcademicoCache>(() => readQAcademicoCache(userUid))
+  const qaSyncRequest = useRef(false)
   const moodleCache = useMemo(
     () => liveMoodleCache ?? normalizeMoodleCache(savedMoodleCache),
     [liveMoodleCache, savedMoodleCache],
@@ -198,6 +223,128 @@ export default function Faculdade() {
       : filterMoodleCoursesForCurrentSemester(moodleCache.courses),
     [moodleCache.courses, showPastMoodleCourses],
   )
+
+  const qaAttendanceAlerts = useMemo(
+    () => getQAcademicoAttendanceAlerts(qaCache.disciplines),
+    [qaCache.disciplines],
+  )
+  const qaDetectedDeadlines = useMemo(
+    () => extractDeadlinesFromTimeline(qaCache.timeline),
+    [qaCache.timeline],
+  )
+
+  const refreshQAcademicoData = useCallback(async () => {
+    if (qaSyncRequest.current) return
+    qaSyncRequest.current = true
+    setQaSyncBusy(true)
+    setQaError('')
+    try {
+      const nextCache = await syncQAcademico({ uid: userUid })
+      setQaCache(nextCache)
+    } catch (error) {
+      setQaError(error instanceof Error ? error.message : 'Não foi possível sincronizar o Q-Acadêmico.')
+    } finally {
+      qaSyncRequest.current = false
+      setQaSyncBusy(false)
+    }
+  }, [userUid])
+
+  useEffect(() => {
+    const token = readQAcademicoSessionToken(userUid)
+    setQaConnected(Boolean(token))
+    setQaLoginOpen(!token)
+    setQaCache(readQAcademicoCache(userUid))
+
+    const handleInvalidSession = () => {
+      setQaConnected(false)
+      setQaLoginOpen(true)
+      setQaPassword('')
+      setQaCookie('')
+      setQaError('Sessão do Q-Acadêmico expirada. Reconecte.')
+    }
+    window.addEventListener(QACADEMICO_SESSION_INVALID_EVENT, handleInvalidSession)
+    return () => window.removeEventListener(QACADEMICO_SESSION_INVALID_EVENT, handleInvalidSession)
+  }, [userUid])
+
+  async function connectQAcademico(event: FormEvent) {
+    event.preventDefault()
+    if (qaBusy) return
+    setQaBusy(true)
+    setQaError('')
+    try {
+      await loginQAcademico(
+        qaAuthMode === 'cookie'
+          ? { cookie: qaCookie.trim() }
+          : { username: qaUsername.trim(), password: qaPassword },
+        { uid: userUid },
+      )
+      setQaPassword('')
+      setQaCookie('')
+      setQaConnected(true)
+      setQaLoginOpen(false)
+      await refreshQAcademicoData()
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Não foi possível conectar ao Q-Acadêmico.'
+      setQaError(message)
+      if (message.toLowerCase().includes('hcaptcha') || message.toLowerCase().includes('cookie')) {
+        setQaAuthMode('cookie')
+      }
+    } finally {
+      setQaBusy(false)
+    }
+  }
+
+  function disconnectQAcademico() {
+    clearQAcademicoSessionToken(userUid)
+    setQaConnected(false)
+    setQaLoginOpen(true)
+    setQaError('')
+  }
+
+  async function importTimelineDeadline(item: DetectedTimelineDeadline) {
+    const normalizedHint = item.courseHint.toLowerCase()
+    let targetCourse = data.courses.find(
+      (c) =>
+        normalizedHint.includes(c.name.toLowerCase()) ||
+        c.name.toLowerCase().includes(normalizedHint),
+    )
+    const nextCourses = [...data.courses]
+    if (!targetCourse) {
+      const matchedDiscipline = qaCache.disciplines.find(
+        (d) =>
+          normalizedHint.includes(d.name.toLowerCase()) ||
+          d.name.toLowerCase().includes(normalizedHint),
+      )
+      targetCourse = {
+        id: uid(),
+        name: matchedDiscipline?.name ?? item.title.slice(0, 48),
+        passingAverage: 6,
+      }
+      nextCourses.push(targetCourse)
+    }
+    const duplicate = data.deadlines.some(
+      (d) => d.courseId === targetCourse!.id && d.date === item.date && d.type === item.type,
+    )
+    if (duplicate) {
+      toast('Este prazo já está cadastrado em Faculdade.')
+      return
+    }
+    const deadline: FacultyDeadline = {
+      id: uid(),
+      courseId: targetCourse.id,
+      type: item.type,
+      date: item.date,
+      time: item.time,
+      status: 'pendente',
+    }
+    const nextData: FacultyData = {
+      ...data,
+      courses: nextCourses,
+      deadlines: [...data.deadlines, deadline],
+    }
+    await setSetting(FACULDADE_SETTING_KEY, nextData)
+    toast(`Prazo ${item.type} (${item.date}) importado para ${targetCourse.name}.`)
+  }
 
   const refreshMoodleData = useCallback(async () => {
     if (moodleDataRequest.current) return
@@ -721,6 +868,208 @@ export default function Faculdade() {
           </button>
         }
       />
+
+      <section className="card stack">
+        <div className="row between">
+          <b>Q-Acadêmico (IFES)</b>
+          {qaConnected && (
+            <button type="button" className="small" onClick={disconnectQAcademico}>
+              reconectar
+            </button>
+          )}
+        </div>
+        {qaConnected ? (
+          <>
+            <div className="row between">
+              <div className="small muted">
+                {qaCache.student ? `${qaCache.student.nome} (${qaCache.student.matricula})` : 'Conectado.'}
+                {' '}Sessão temporária apenas neste aparelho (senha nunca é salva).
+                {qaCache.syncedAt
+                  ? ` Última sincronização: ${new Date(qaCache.syncedAt).toLocaleString('pt-BR')}.`
+                  : ''}
+              </div>
+              <button type="button" className="small" disabled={qaSyncBusy} onClick={() => void refreshQAcademicoData()}>
+                {qaSyncBusy ? 'sincronizando...' : 'Sincronizar Q-Acadêmico'}
+              </button>
+            </div>
+            {qaError && <div className="small red" role="alert">{qaError}</div>}
+
+            {qaAttendanceAlerts.length > 0 && (
+              <div className="small red" role="alert">
+                Alerta de faltas: {qaAttendanceAlerts.map((d) => `${d.name} (${d.faltasRestante <= 0 ? 'limite atingido' : `restam ${d.faltasRestante}`})`).join(' · ')}
+              </div>
+            )}
+
+            <b>Aulas de hoje (Q-Acadêmico)</b>
+            {qaCache.todayClasses.length === 0 ? (
+              <div className="small muted">Nenhuma aula oficial registrada para hoje.</div>
+            ) : (
+              qaCache.todayClasses.map((aula) => (
+                <div key={aula.idAulaMinistrada || `${aula.disciplina}-${aula.horarioInicio}`} className="faculty-item">
+                  <div className="grow">
+                    <b>{aula.disciplina}</b>
+                    <div className="small muted">
+                      {aula.horarioInicio}–{aula.horarioFim} · {aula.sala || 'Sala não informada'}
+                      {aula.professor ? ` · ${aula.professor}` : ''}
+                      {aula.aberta ? ' · Em andamento' : aula.encerrada ? ' · Encerrada' : ''}
+                    </div>
+                  </div>
+                </div>
+              ))
+            )}
+
+            <b>Frequência por disciplina</b>
+            {qaCache.disciplines.length === 0 ? (
+              <div className="small muted">Sincronize para carregar suas disciplinas e frequência.</div>
+            ) : (
+              qaCache.disciplines.map((disc) => (
+                <div key={disc.id} className="faculty-item">
+                  <div className="grow stack" style={{ gap: 4 }}>
+                    <div className="row between">
+                      <b>{disc.name}</b>
+                      <span className={`small ${disc.overAbsenceLimit ? 'red' : disc.nearAbsenceLimit ? 'yellow' : 'muted'}`}>
+                        {disc.percentualPresencaAtual.toFixed(1)}% · {disc.faltas}/{disc.maxNFaltas} faltas
+                        {disc.overAbsenceLimit
+                          ? ' (limite excedido)'
+                          : disc.nearAbsenceLimit
+                            ? ` (restam ${disc.faltasRestante})`
+                            : ` (restam ${disc.faltasRestante})`}
+                      </span>
+                    </div>
+                    <div
+                      aria-label={`Frequência ${disc.percentualPresencaAtual}%`}
+                      style={{
+                        height: 6,
+                        borderRadius: 4,
+                        background: 'var(--bg-2, #222)',
+                        overflow: 'hidden',
+                      }}
+                    >
+                      <div
+                        style={{
+                          width: `${Math.min(100, Math.max(0, disc.percentualPresencaAtual))}%`,
+                          height: '100%',
+                          background: disc.overAbsenceLimit
+                            ? 'var(--red, #e5534b)'
+                            : disc.nearAbsenceLimit
+                              ? 'var(--yellow, #d29922)'
+                              : 'var(--green, #3fb950)',
+                        }}
+                      />
+                    </div>
+                  </div>
+                </div>
+              ))
+            )}
+
+            <b>Timeline dos professores</b>
+            {qaCache.timeline.length === 0 ? (
+              <div className="small muted">Nenhum aviso recente na Timeline.</div>
+            ) : (
+              qaCache.timeline.slice(0, 5).map((msg) => {
+                const msgDeadlines = qaDetectedDeadlines.filter((d) => d.messageId === msg.id)
+                return (
+                  <div key={msg.id} className="faculty-item">
+                    <div className="grow stack" style={{ gap: 4 }}>
+                      <b>{msg.assunto || 'Aviso'}</b>
+                      <div className="small muted">
+                        {msg.nomeRemetente} · {msg.dataEnvio ? new Date(msg.dataEnvio).toLocaleDateString('pt-BR') : ''}
+                      </div>
+                      <div className="small">{msg.conteudo.slice(0, 220)}{msg.conteudo.length > 220 ? '…' : ''}</div>
+                      {msgDeadlines.length > 0 && (
+                        <div className="row" style={{ flexWrap: 'wrap', gap: 6 }}>
+                          {msgDeadlines.map((dl) => (
+                            <button
+                              key={dl.key}
+                              type="button"
+                              className="small"
+                              onClick={() => void importTimelineDeadline(dl)}
+                            >
+                              + importar {dl.type} ({dl.date})
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )
+              })
+            )}
+          </>
+        ) : (
+          <>
+            <div className="small muted">
+              Conecte-se ao Q-Acadêmico para ver aulas do dia, frequência e avisos. Sua senha nunca é armazenada em texto puro.
+            </div>
+            {!qaLoginOpen && (
+              <button type="button" className="small" onClick={() => setQaLoginOpen(true)}>
+                conectar ao Q-Acadêmico
+              </button>
+            )}
+            {qaLoginOpen && (
+              <form className="stack" autoComplete="off" onSubmit={(event) => void connectQAcademico(event)}>
+                <div className="row" style={{ gap: 8 }}>
+                  <button
+                    type="button"
+                    className={`small ${qaAuthMode === 'credentials' ? 'primary' : ''}`}
+                    onClick={() => setQaAuthMode('credentials')}
+                  >
+                    Matrícula e senha
+                  </button>
+                  <button
+                    type="button"
+                    className={`small ${qaAuthMode === 'cookie' ? 'primary' : ''}`}
+                    onClick={() => setQaAuthMode('cookie')}
+                  >
+                    Cookie de sessão
+                  </button>
+                </div>
+                {qaAuthMode === 'credentials' ? (
+                  <>
+                    <label className="f">
+                      Matrícula Q-Acadêmico
+                      <input
+                        type="text"
+                        autoComplete="off"
+                        value={qaUsername}
+                        onChange={(event) => setQaUsername(event.target.value)}
+                        required
+                      />
+                    </label>
+                    <label className="f">
+                      Senha Q-Acadêmico (não é salva)
+                      <input
+                        type="password"
+                        name="qacademico-password"
+                        autoComplete="off"
+                        value={qaPassword}
+                        onChange={(event) => setQaPassword(event.target.value)}
+                        required
+                      />
+                    </label>
+                  </>
+                ) : (
+                  <label className="f">
+                    Cookie de sessão (ASPSESSIONID... / navegador)
+                    <input
+                      type="password"
+                      autoComplete="off"
+                      value={qaCookie}
+                      onChange={(event) => setQaCookie(event.target.value)}
+                      placeholder="ASPSESSIONID...=...; __uzma=..."
+                      required
+                    />
+                  </label>
+                )}
+                {qaError && <div className="small red" role="alert">{qaError}</div>}
+                <button type="submit" className="primary block" disabled={qaBusy} style={{ minHeight: 44 }}>
+                  {qaBusy ? 'conectando...' : 'conectar'}
+                </button>
+              </form>
+            )}
+          </>
+        )}
+      </section>
 
       <section className="card stack">
         <div className="row between">

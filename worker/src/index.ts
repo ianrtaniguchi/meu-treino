@@ -14,6 +14,10 @@ import {
   resetCeturbCachesForTest,
 } from './ceturb'
 import type { MoodleAttemptLimiterNamespaceLike } from './moodle'
+import {
+  handleQAcademicoLoginRequest,
+  handleQAcademicoSyncRequest,
+} from './qacademico'
 
 export { MoodleAttemptLimiter } from './moodle'
 
@@ -2006,6 +2010,8 @@ export async function handleRequest(
   const isPushTest = url.pathname === '/push-test'
   const isMoodleToken = url.pathname === '/moodle/token'
   const isMoodleRest = url.pathname === '/moodle/rest'
+  const isQAcademicoLogin = url.pathname === '/qacademico/login'
+  const isQAcademicoSync = url.pathname === '/qacademico/sync'
   if (
     url.pathname !== '/chat' &&
     !isAnalyzeMeal &&
@@ -2016,7 +2022,9 @@ export async function handleRequest(
     !isIfesStatus &&
     !isPushTest &&
     !isMoodleToken &&
-    !isMoodleRest
+    !isMoodleRest &&
+    !isQAcademicoLogin &&
+    !isQAcademicoSync
   ) {
     return jsonResponse(404, { error: 'error: rota não encontrada.' }, origin)
   }
@@ -2065,6 +2073,14 @@ export async function handleRequest(
 
   if (isMoodleRest) {
     return handleMoodleRestRequest(request, origin, fetcher)
+  }
+
+  if (isQAcademicoLogin) {
+    return handleQAcademicoLoginRequest(request, buildCorsHeaders(origin), fetcher, nowMs)
+  }
+
+  if (isQAcademicoSync) {
+    return handleQAcademicoSyncRequest(request, buildCorsHeaders(origin), fetcher, nowMs)
   }
 
   if (isIfesStatus) {
