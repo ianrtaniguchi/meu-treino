@@ -34,6 +34,8 @@ import type {
 import {
   busStopDistanceMeters,
   clusterProjectedBusStops,
+  findNearbyBusStops,
+  getBusStopsForAggregation,
   getVisibleBusStops,
 } from './busStopViewport'
 import {
@@ -41,11 +43,12 @@ import {
   extractGeocontrolStops,
   getClosestGeocontrolStopDistance,
   getGeocontrolEstimates,
-  getGeocontrolBusStopLines,
-  getGeocontrolProgrammedSchedules,
+  getGeocontrolBusStopLinesForStops,
+  getGeocontrolProgrammedSchedulesForStops,
   getGeocontrolServerTimestamp,
   getOsmBusStopLines,
   getUpcomingCeturbSchedules,
+  mergeGeocontrolEstimates,
   mergeBusStopLines,
   normalizeLineRef,
   selectBestGeocontrolStopMatch,
@@ -95,16 +98,20 @@ function BusStopsMap({
   busStops,
   loadError,
   selectedBusStop,
+  userLocation,
   activeRouteRef,
   onSelectBusStop,
+  onUserLocationFound,
   onClearRoute,
   favorites,
 }: {
   busStops: BusStop[]
   loadError: string
   selectedBusStop: BusStop | null
+  userLocation: [number, number] | null
   activeRouteRef: string | null
   onSelectBusStop: (stop: BusStop) => void
+  onUserLocationFound: (location: [number, number]) => void
   onClearRoute: () => void
   favorites: BusStopFavorite[]
 }) {
@@ -114,7 +121,6 @@ function BusStopsMap({
   const fittedInitialBoundsRef = useRef(false)
   const [locating, setLocating] = useState(false)
   const [mapError, setMapError] = useState('')
-  const [userLocation, setUserLocation] = useState<[number, number] | null>(null)
   const [mapVersion, setMapVersion] = useState(0)
   const [offline, setOffline] = useState(!navigator.onLine)
   const [tilesUnavailable, setTilesUnavailable] = useState(false)
@@ -140,21 +146,6 @@ function BusStopsMap({
     }
     return routeStops.filter((stop) => included.has(stop.id))
   }, [activeRouteRef, favoriteByStopId, routeStops, userLocation])
-  const nearbyStops = useMemo(() => {
-    if (!userLocation) return []
-    return busStops
-      .map((stop) => ({
-        stop,
-        distance: busStopDistanceMeters(
-          { lat: userLocation[0], lon: userLocation[1] },
-          { lat: stop.lat, lon: stop.lon },
-        ),
-      }))
-      .filter(({ distance }) => distance <= 8000)
-      .sort((first, second) => first.distance - second.distance)
-      .slice(0, 5)
-  }, [busStops, userLocation])
-
   useEffect(() => {
     const node = containerRef.current
     if (!node) return
@@ -314,7 +305,7 @@ function BusStopsMap({
     navigator.geolocation.getCurrentPosition(
       ({ coords }) => {
         const location: [number, number] = [coords.latitude, coords.longitude]
-        setUserLocation(location)
+        onUserLocationFound(location)
         mapRef.current?.flyTo(location, 17, { duration: 0.6 })
         setLocating(false)
       },
@@ -326,7 +317,7 @@ function BusStopsMap({
         )
         setLocating(false)
       },
-      { enableHighAccuracy: false, maximumAge: 60_000, timeout: 10_000 },
+      { enableHighAccuracy: true, maximumAge: 15_000, timeout: 15_000 },
     )
   }
 
@@ -361,34 +352,6 @@ function BusStopsMap({
         </div>
       </div>
       <div ref={containerRef} className="bus-stops-map" role="application" aria-label="Mapa interativo de paradas" />
-      {userLocation && (
-        <div className="stack bus-nearby-list">
-          <b>Pontos perto de mim</b>
-          {nearbyStops.length > 0 ? nearbyStops.map(({ stop, distance }) => {
-            const favorite = favoriteByStopId.get(stop.id)
-            const title =
-              favorite?.nickname.trim() ||
-              stop.name ||
-              (stop.ref ? `Ponto #${stop.ref}` : 'Ponto sem identificação')
-            const distanceLabel =
-              distance < 1000 ? `${Math.round(distance)} m` : `${(distance / 1000).toFixed(1)} km`
-            return (
-              <button
-                key={stop.id}
-                type="button"
-                className="small ghost bus-nearby-stop"
-                onClick={() => onSelectBusStop(stop)}
-                style={{ minHeight: 44 }}
-              >
-                <span>{title}</span>
-                <span className="muted small">{distanceLabel}</span>
-              </button>
-            )
-          }) : (
-            <div className="muted small">Nenhum ponto encontrado no raio de 8 km.</div>
-          )}
-        </div>
-      )}
       {loadError && <div className="small amber" role="status">{loadError}</div>}
       {mapError && <div className="small amber" role="status">{mapError}</div>}
       {busStops.length === 0 && !loadError && (
@@ -417,6 +380,7 @@ function localServiceDate(): string {
 function LiveStopsView({ lines }: { lines: CeturbLine[] }) {
   const [query, setQuery] = useState('')
   const [selectedBusStop, setSelectedBusStop] = useState<BusStop | null>(null)
+  const [userLocation, setUserLocation] = useState<[number, number] | null>(null)
   const [busStopLines, setBusStopLines] = useState<BusStopLine[]>([])
   const [busStopSchedules, setBusStopSchedules] = useState<BusStopSchedule[]>([])
   const [busStopAddress, setBusStopAddress] = useState('')
@@ -475,6 +439,18 @@ function LiveStopsView({ lines }: { lines: CeturbLine[] }) {
         .filter((entry): entry is { favorite: BusStopFavorite; stop: BusStop } => Boolean(entry.stop)),
     [favorites, stopsById],
   )
+  const nearbyGpsStops = useMemo(
+    () => userLocation
+      ? findNearbyBusStops(busStops, { lat: userLocation[0], lon: userLocation[1] }, 200)
+      : [],
+    [busStops, userLocation],
+  )
+  const nearbyStopsForSelected = useMemo(
+    () => selectedBusStop
+      ? getBusStopsForAggregation(busStops, selectedBusStop, 120, 3)
+      : [],
+    [busStops, selectedBusStop],
+  )
 
   useEffect(() => {
     let active = true
@@ -506,11 +482,16 @@ function LiveStopsView({ lines }: { lines: CeturbLine[] }) {
     let estimateInterval: number | undefined
     let estimateInFlight = false
     let hasEstimateResponse = false
-    let geocontrolStopId: number | undefined
+    let geocontrolStopIds: number[] = []
     const liveEnabled = geocontrolLiveSetting === true
     const liveWaiting = geocontrolLiveSetting === undefined
     const serviceDate = localServiceDate()
-    const osmLines = getOsmBusStopLines(busStop, lines)
+    const contributingStops = nearbyStopsForSelected.length > 0
+      ? nearbyStopsForSelected
+      : [busStop]
+    const osmLines = mergeBusStopLines(
+      ...contributingStops.map((stop) => getOsmBusStopLines(stop, lines)),
+    )
     setBusStopLines(osmLines)
     setBusStopSchedules([])
     setBusStopAddress('')
@@ -532,7 +513,7 @@ function LiveStopsView({ lines }: { lines: CeturbLine[] }) {
     setScheduleMessage(null)
     setLoadingBusStopLines(true)
 
-    const refreshEstimates = async (stopId: number) => {
+    const refreshEstimates = async (stopIds: number[]) => {
       if (!active || estimateInFlight || !liveEnabled) return
       if (!navigator.onLine) {
         setLiveEstimates([])
@@ -543,11 +524,20 @@ function LiveStopsView({ lines }: { lines: CeturbLine[] }) {
       estimateInFlight = true
       if (!hasEstimateResponse) setLiveStatus('loading')
       try {
-        const response = await obterEstimativasPorOrigem(stopId)
+        const responses = await Promise.all(
+          stopIds.map((stopId) => obterEstimativasPorOrigem(stopId)),
+        )
         if (active) {
           hasEstimateResponse = true
-          setLiveEstimates(getGeocontrolEstimates(response))
-          setLiveUpdatedAt(getGeocontrolServerTimestamp(response) ?? Date.now())
+          setLiveEstimates(mergeGeocontrolEstimates(
+            ...responses.map((response) => getGeocontrolEstimates(response)),
+          ))
+          setLiveUpdatedAt(
+            Math.max(
+              ...responses.map((response) => getGeocontrolServerTimestamp(response) ?? 0),
+              Date.now(),
+            ),
+          )
           setLiveStatus('ready')
         }
       } catch (error) {
@@ -565,12 +555,12 @@ function LiveStopsView({ lines }: { lines: CeturbLine[] }) {
       }
     }
 
-    const startEstimatePolling = (stopId: number) => {
+    const startEstimatePolling = (stopIds: number[]) => {
       if (!liveEnabled) return
-      geocontrolStopId = stopId
-      void refreshEstimates(stopId)
+      geocontrolStopIds = stopIds
+      void refreshEstimates(stopIds)
       estimateInterval = window.setInterval(() => {
-        void refreshEstimates(stopId)
+        void refreshEstimates(stopIds)
       }, 30_000)
     }
 
@@ -581,7 +571,7 @@ function LiveStopsView({ lines }: { lines: CeturbLine[] }) {
         setLiveStatus('offline')
         return
       }
-      if (geocontrolStopId) void refreshEstimates(geocontrolStopId)
+      if (geocontrolStopIds.length > 0) void refreshEstimates(geocontrolStopIds)
     }
     window.addEventListener('online', onConnectionChange)
     window.addEventListener('offline', onConnectionChange)
@@ -590,22 +580,30 @@ function LiveStopsView({ lines }: { lines: CeturbLine[] }) {
       let cachedLineData: BusStopLineCache | undefined
       let candidateId: number | undefined
       try {
-        const [lineData, cachedScheduleData] = await Promise.all([
-          getCachedBusStopLines(busStop.id),
+        const [lineDataByStop, cachedScheduleData] = await Promise.all([
+          Promise.all(contributingStops.map((stop) => getCachedBusStopLines(stop.id))),
           getCachedBusStopSchedules(busStop.id, serviceDate),
         ])
-        cachedLineData = lineData
-        geocontrolStopId = cachedLineData?.geocontrolStopId
-        const cachedLines = mergeBusStopLines(osmLines, cachedLineData?.lines || [])
+        const cacheByStopId = new Map(
+          contributingStops.map((stop, index) => [stop.id, lineDataByStop[index]]),
+        )
+        cachedLineData = cacheByStopId.get(busStop.id)
+        const usableCachedDetails = cachedLineData?.source === 'osm' ? cachedLineData : undefined
+        const cachedLines = mergeBusStopLines(
+          osmLines,
+          ...lineDataByStop
+            .filter((entry) => entry?.source === 'osm')
+            .map((entry) => entry?.lines ?? []),
+        )
         if (active) {
           setBusStopLines(cachedLines)
-          setBusStopAddress(cachedLineData?.address || '')
-          setBusStopReference(cachedLineData?.reference || '')
-          setBusStopDirection(cachedLineData?.direction || '')
+          setBusStopAddress(usableCachedDetails?.address || '')
+          setBusStopReference(usableCachedDetails?.reference || '')
+          setBusStopDirection(usableCachedDetails?.direction || '')
           if (cachedScheduleData) setBusStopSchedules(cachedScheduleData.schedules)
         }
 
-        if (!cachedLineData && osmLines.length > 0) {
+        if (cachedLineData?.source !== 'osm' && osmLines.length > 0) {
           await cacheBusStopLines(busStop.id, osmLines, 'osm')
         }
 
@@ -617,24 +615,55 @@ function LiveStopsView({ lines }: { lines: CeturbLine[] }) {
           return
         }
 
-        candidateId = cachedLineData?.geocontrolStopId
-        let searchResponse: GeocontrolJson | null = null
         let detailResponse: GeocontrolJson | null = null
         let detailStop: GeocontrolStopDetail | undefined
         const candidatesById = new Map<number, GeocontrolStopDetail>()
+        const allCandidatesById = new Map<number, GeocontrolStopDetail>()
         const searchResponseByCandidateId = new Map<number, GeocontrolJson>()
         const detailResponses: GeocontrolJson[] = []
         let authFailed = false
         let serviceFailed = false
         if (navigator.onLine) {
           try {
-            if (candidateId) {
-              if (!cachedLineData?.address || !cachedLineData?.direction || osmLines.length === 0) {
-                detailResponse = await listarPontosDeParada([candidateId])
-                detailResponses.push(detailResponse)
-                detailStop = extractGeocontrolStops(detailResponse).find((stop) => stop.id === candidateId)
+            const directIds = [...new Set([
+              ...lineDataByStop
+                .map((entry) => entry?.geocontrolStopId)
+                .filter((id): id is number => Number.isSafeInteger(id) && (id ?? 0) > 0),
+              ...contributingStops
+                .map((stop) => Number(stop.ref))
+                .filter((id) => Number.isSafeInteger(id) && id > 0),
+            ])]
+            if (directIds.length > 0) {
+              try {
+                const directResponse = await listarPontosDeParada(directIds, { forceRefresh: true })
+                const directStops = extractGeocontrolStops(directResponse)
+                for (const candidate of directStops) {
+                  allCandidatesById.set(candidate.id, candidate)
+                  if (
+                    candidate.latitude !== undefined &&
+                    candidate.longitude !== undefined &&
+                    busStopDistanceMeters(
+                      { lat: busStop.lat, lon: busStop.lon },
+                      { lat: candidate.latitude, lon: candidate.longitude },
+                    ) <= 120
+                  ) {
+                    candidatesById.set(candidate.id, candidate)
+                  }
+                }
+                const spatialStops = [...candidatesById.values()]
+                detailStop = selectBestGeocontrolStopMatch(busStop, spatialStops, 120)
+                candidateId = detailStop?.id
+                geocontrolStopIds = spatialStops.map((stop) => stop.id)
+              } catch (error) {
+                if (error instanceof GeocontrolHttpError && (error.status === 401 || error.status === 403)) {
+                  authFailed = true
+                } else {
+                  serviceFailed = true
+                }
               }
-            } else {
+            }
+
+            {
               const searchTerms = [
                 ...new Set(
                   [
@@ -651,7 +680,17 @@ function LiveStopsView({ lines }: { lines: CeturbLine[] }) {
                 const candidateSearch = await pesquisarPontosDeParada(searchText)
                 const directStops = extractGeocontrolStops(candidateSearch)
                 for (const candidate of directStops) {
-                  candidatesById.set(candidate.id, candidate)
+                  allCandidatesById.set(candidate.id, candidate)
+                  if (
+                    candidate.latitude !== undefined &&
+                    candidate.longitude !== undefined &&
+                    busStopDistanceMeters(
+                      { lat: busStop.lat, lon: busStop.lon },
+                      { lat: candidate.latitude, lon: candidate.longitude },
+                    ) <= 120
+                  ) {
+                    candidatesById.set(candidate.id, candidate)
+                  }
                   searchResponseByCandidateId.set(candidate.id, candidateSearch)
                 }
                 const missingIds = [
@@ -673,9 +712,20 @@ function LiveStopsView({ lines }: { lines: CeturbLine[] }) {
                 let listedStops: GeocontrolStopDetail[] = []
                 if (missingIds.length > 0) {
                   const listedResponse = await listarPontosDeParada(missingIds)
-                  detailResponses.push(listedResponse)
                   listedStops = extractGeocontrolStops(listedResponse)
-                  for (const candidate of listedStops) candidatesById.set(candidate.id, candidate)
+                  for (const candidate of listedStops) {
+                    allCandidatesById.set(candidate.id, candidate)
+                    if (
+                      candidate.latitude !== undefined &&
+                      candidate.longitude !== undefined &&
+                      busStopDistanceMeters(
+                        { lat: busStop.lat, lon: busStop.lon },
+                        { lat: candidate.latitude, lon: candidate.longitude },
+                      ) <= 120
+                    ) {
+                      candidatesById.set(candidate.id, candidate)
+                    }
+                  }
                 }
               }
             }
@@ -689,47 +739,48 @@ function LiveStopsView({ lines }: { lines: CeturbLine[] }) {
         }
 
         if (!candidateId) {
-          detailStop = selectBestGeocontrolStopMatch(busStop, [...candidatesById.values()], 100)
+          detailStop = selectBestGeocontrolStopMatch(busStop, [...candidatesById.values()], 120)
           candidateId = detailStop?.id
-          if (candidateId) {
-            searchResponse = searchResponseByCandidateId.get(candidateId) ?? null
-            detailResponse =
-              detailResponses.find((response) =>
-                extractGeocontrolStops(response).some((stop) => stop.id === candidateId),
-              ) ?? null
-            if (detailResponse) {
-              detailStop =
-                extractGeocontrolStops(detailResponse).find((stop) => stop.id === candidateId) ??
-                detailStop
-            } else if (navigator.onLine) {
-              try {
-                detailResponse = await listarPontosDeParada([candidateId])
-                detailStop =
-                  extractGeocontrolStops(detailResponse).find((stop) => stop.id === candidateId) ??
-                  detailStop
-              } catch (error) {
-                if (error instanceof GeocontrolHttpError && (error.status === 401 || error.status === 403)) {
-                  authFailed = true
-                } else {
-                  serviceFailed = true
-                }
-              }
+        }
+
+        geocontrolStopIds = [...new Set([...geocontrolStopIds, ...candidatesById.keys()])]
+        if (geocontrolStopIds.length > 0 && navigator.onLine) {
+          try {
+            detailResponse = await listarPontosDeParada(geocontrolStopIds, { forceRefresh: true })
+            detailResponses.push(detailResponse)
+            detailStop =
+              extractGeocontrolStops(detailResponse).find((stop) => stop.id === candidateId) ??
+              detailStop
+          } catch (error) {
+            if (error instanceof GeocontrolHttpError && (error.status === 401 || error.status === 403)) {
+              authFailed = true
+            } else {
+              serviceFailed = true
             }
           }
         }
+        const searchResponses = [...new Set(
+          geocontrolStopIds
+            .map((id) => searchResponseByCandidateId.get(id))
+            .filter((response): response is GeocontrolJson => response !== undefined),
+        )]
 
-        let mergedLines = mergeBusStopLines(osmLines, cachedLineData?.lines || [])
-        if (searchResponse || detailResponse) {
+        let mergedLines = mergeBusStopLines(osmLines, cachedLines)
+        if (searchResponses.length > 0 || detailResponses.length > 0) {
           const geocontrolLines = mergeBusStopLines(
-            searchResponse ? getGeocontrolBusStopLines(searchResponse) : [],
-            detailResponse ? getGeocontrolBusStopLines(detailResponse) : [],
+            ...searchResponses.map((response) =>
+              getGeocontrolBusStopLinesForStops(response, geocontrolStopIds),
+            ),
+            ...detailResponses.map((response) =>
+              getGeocontrolBusStopLinesForStops(response, geocontrolStopIds),
+            ),
           )
           mergedLines = mergeBusStopLines(mergedLines, geocontrolLines)
           const details = detailStop
             ? {
-                address: detailStop.address || cachedLineData?.address,
-                reference: detailStop.reference || cachedLineData?.reference,
-                direction: detailStop.direction || cachedLineData?.direction,
+                address: detailStop.address || usableCachedDetails?.address,
+                reference: detailStop.reference || usableCachedDetails?.reference,
+                direction: detailStop.direction || usableCachedDetails?.direction,
                 geocontrolStopId: candidateId,
               }
             : { geocontrolStopId: candidateId }
@@ -742,17 +793,21 @@ function LiveStopsView({ lines }: { lines: CeturbLine[] }) {
           )
 
           const schedules = [
-            ...(searchResponse ? getGeocontrolProgrammedSchedules(searchResponse) : []),
-            ...(detailResponse ? getGeocontrolProgrammedSchedules(detailResponse) : []),
+            ...searchResponses.flatMap((response) =>
+              getGeocontrolProgrammedSchedulesForStops(response, geocontrolStopIds),
+            ),
+            ...detailResponses.flatMap((response) =>
+              getGeocontrolProgrammedSchedulesForStops(response, geocontrolStopIds),
+            ),
           ]
           if (schedules.length > 0) {
             await cacheBusStopSchedules(busStop.id, serviceDate, schedules)
           }
           if (active) {
             setBusStopLines(mergedLines)
-            setBusStopAddress(detailStop?.address || cachedLineData?.address || '')
-            setBusStopReference(detailStop?.reference || cachedLineData?.reference || '')
-            setBusStopDirection(detailStop?.direction || cachedLineData?.direction || '')
+            setBusStopAddress(detailStop?.address || usableCachedDetails?.address || '')
+            setBusStopReference(detailStop?.reference || usableCachedDetails?.reference || '')
+            setBusStopDirection(detailStop?.direction || usableCachedDetails?.direction || '')
             const freshScheduleCache = await getCachedBusStopSchedules(busStop.id, serviceDate)
             if (active) {
               if (freshScheduleCache) setBusStopSchedules(freshScheduleCache.schedules)
@@ -762,18 +817,18 @@ function LiveStopsView({ lines }: { lines: CeturbLine[] }) {
         }
 
         if (candidateId) {
-          geocontrolStopId = candidateId
-          if (navigator.onLine) startEstimatePolling(candidateId)
+          if (!geocontrolStopIds.includes(candidateId)) geocontrolStopIds.unshift(candidateId)
+          if (navigator.onLine) startEstimatePolling(geocontrolStopIds)
         } else if (active) {
           setLiveEstimates([])
           setLiveUpdatedAt(null)
           const closestDistance = getClosestGeocontrolStopDistance(
             busStop,
-            [...candidatesById.values()],
+            [...allCandidatesById.values()],
           )
           if (closestDistance !== undefined) {
             setBusStopEnrichmentWarning(
-              `Ponto oficial mais próximo a ${Math.round(closestDistance)} m; nenhum ponto encontrado em até 100 m.`,
+              `Ponto oficial mais próximo a ${Math.round(closestDistance)} m; nenhum ponto encontrado em até 120 m.`,
             )
           }
           setLiveStatus(
@@ -803,7 +858,7 @@ function LiveStopsView({ lines }: { lines: CeturbLine[] }) {
       window.removeEventListener('online', onConnectionChange)
       window.removeEventListener('offline', onConnectionChange)
     }
-  }, [selectedBusStopId, lines, geocontrolLiveSetting])
+  }, [selectedBusStopId, nearbyStopsForSelected, lines, geocontrolLiveSetting])
   const search = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     const text = query.trim()
@@ -822,6 +877,16 @@ function LiveStopsView({ lines }: { lines: CeturbLine[] }) {
     setActiveRouteRef(null)
     setFavoriteError(null)
   }, [])
+
+  const handleUserLocationFound = useCallback((location: [number, number]) => {
+    setUserLocation(location)
+    const closestStop = findNearbyBusStops(
+      busStops,
+      { lat: location[0], lon: location[1] },
+      200,
+    )[0]
+    if (closestStop) selectBusStop(closestStop.stop)
+  }, [busStops, selectBusStop])
 
   const showRouteStops = useCallback((ref: string) => {
     setSelectedBusStop(null)
@@ -923,6 +988,55 @@ function LiveStopsView({ lines }: { lines: CeturbLine[] }) {
 
   return (
     <div className="stack">
+      {userLocation && (
+        <div className="card stack">
+          <div className="row between">
+            <b>Parada perto de você</b>
+            <span className="muted small">{nearbyGpsStops.length} em até 200 m</span>
+          </div>
+          {nearbyGpsStops.length > 0 ? (
+            <>
+              <select
+                aria-label="Selecionar parada próxima"
+                value={
+                  selectedBusStop && nearbyGpsStops.some(({ stop }) => stop.id === selectedBusStop.id)
+                    ? selectedBusStop.id
+                    : ''
+                }
+                onChange={(event) => {
+                  const nearby = nearbyGpsStops.find(({ stop }) => stop.id === event.target.value)
+                  if (nearby) selectBusStop(nearby.stop)
+                }}
+                style={{ minHeight: 44 }}
+              >
+                <option value="" disabled>Escolha uma parada</option>
+                {nearbyGpsStops.map(({ stop, distance }) => {
+                  const title =
+                    stop.name ||
+                    (stop.ref ? `Ponto ${stop.ref}` : 'Ponto sem identificação')
+                  const reference = stop.ref ? ` • ${stop.ref}` : ''
+                  return (
+                    <option key={stop.id} value={stop.id}>
+                      {title}{reference} • {Math.round(distance)} m
+                    </option>
+                  )
+                })}
+              </select>
+              {selectedBusStop && nearbyGpsStops.some(({ stop }) => stop.id === selectedBusStop.id) && (
+                <div className="muted small">
+                  {selectedBusStop.name || 'Parada selecionada'}
+                  {selectedBusStop.ref ? ` · Ponto ${selectedBusStop.ref}` : ''}
+                  {` • ${Math.round(
+                    nearbyGpsStops.find(({ stop }) => stop.id === selectedBusStop.id)?.distance ?? 0,
+                  )} m`}
+                </div>
+              )}
+            </>
+          ) : (
+            <div className="muted small">Nenhuma parada encontrada em até 200 m da localização atual.</div>
+          )}
+        </div>
+      )}
       <div className="card stack">
         <form className="row" onSubmit={search} style={{ gap: 8 }}>
           <input
@@ -991,8 +1105,10 @@ function LiveStopsView({ lines }: { lines: CeturbLine[] }) {
         busStops={busStops}
         loadError={loadError}
         selectedBusStop={selectedBusStop}
+        userLocation={userLocation}
         activeRouteRef={activeRouteRef}
         onSelectBusStop={selectBusStop}
+        onUserLocationFound={handleUserLocationFound}
         onClearRoute={onClearRoute}
         favorites={favorites}
       />

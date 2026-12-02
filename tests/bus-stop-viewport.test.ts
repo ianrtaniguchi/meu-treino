@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest'
 import {
   busStopDistanceMeters,
   clusterProjectedBusStops,
+  findNearbyBusStops,
+  getBusStopsForAggregation,
   getVisibleBusStops,
 } from '../src/components/onibus/busStopViewport'
 import type { BusStop } from '../src/data/types'
@@ -23,6 +25,28 @@ describe('bus stop viewport rendering helpers', () => {
   it('calculates the distance between stop coordinates in meters', () => {
     expect(busStopDistanceMeters({ lat: 0, lon: 0 }, { lat: 0, lon: 0 })).toBe(0)
     expect(busStopDistanceMeters({ lat: 0, lon: 0 }, { lat: 0, lon: 0.001 })).toBeCloseTo(111.2, 0)
+  })
+
+  it('finds nearby stops by Haversine distance and aggregates the three closest within 120 m', () => {
+    const selected = stop('selected', 0, 0)
+    const near = stop('near', 0, 0.0004)
+    const farther = stop('farther', 0, 0.0009)
+    const beyondAggregationRadius = stop('outside-aggregation', 0, 0.0012)
+    const outsideGpsRadius = stop('outside-gps', 0, 0.002)
+
+    expect(
+      findNearbyBusStops(
+        [outsideGpsRadius, beyondAggregationRadius, farther, selected, near],
+        { lat: 0, lon: 0 },
+        200,
+      ).map(({ stop: candidate }) => candidate.id),
+    ).toEqual(['selected', 'near', 'farther', 'outside-aggregation'])
+    expect(
+      getBusStopsForAggregation(
+        [outsideGpsRadius, beyondAggregationRadius, farther, selected, near],
+        selected,
+      ).map((candidate) => candidate.id),
+    ).toEqual(['selected', 'near', 'farther'])
   })
 
   it('filters data to the current map viewport', () => {

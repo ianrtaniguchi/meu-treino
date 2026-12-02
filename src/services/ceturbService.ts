@@ -28,7 +28,7 @@ const STORAGE_KEY_SCHED_PREFIX = 'meu_treino_ceturb_sched_v1_'
 const STORAGE_KEY_ITIN_PREFIX = 'meu_treino_ceturb_itin_v1_'
 const STORAGE_KEY_INTEGRATIONS = 'meu_treino_ceturb_integrations_v1'
 const STORAGE_KEY_FARES = 'meu_treino_ceturb_fares_v1'
-const STORAGE_KEY_STOP_DETAILS_PREFIX = 'meu_treino_geocontrol_stops_v1_'
+const STORAGE_KEY_STOP_DETAILS_PREFIX = 'meu_treino_geocontrol_stops_v2_'
 const STORAGE_KEY_FAVORITE_STOPS = 'meu_treino_geocontrol_favorites_v1'
 
 const LOCAL_LINES_TTL_MS = 24 * 60 * 60_000 // 24h

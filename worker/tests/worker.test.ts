@@ -487,6 +487,62 @@ describe('Cloudflare Worker Proxy (/chat)', () => {
     expect(form.get('options[status]')).toBe('active')
   })
 
+  it('/moodle/rest consulta site info e cursos no host ava3 com payloads Moodle reais', async () => {
+    const calls: Array<{ url: string; form: URLSearchParams }> = []
+    const fetcher = createMockFetcher({
+      onMoodleCall: (url, init) => {
+        const form = new URLSearchParams(String(init?.body))
+        calls.push({ url, form })
+        if (form.get('wsfunction') === 'core_webservice_get_site_info') {
+          return new Response(JSON.stringify({
+            userid: 42,
+            username: 'aluno-teste',
+            fullname: 'Aluno de teste',
+          }), { status: 200 })
+        }
+        return new Response(JSON.stringify([
+          { id: 101, fullname: 'Disciplina em andamento', shortname: 'DISC-101' },
+        ]), { status: 200 })
+      },
+    })
+    const env = makeBaseEnv()
+    const siteInfoResponse = await handleRequest(
+      await makeMoodleRequest({
+        baseUrl: 'https://ava3.cefor.ifes.edu.br',
+        wstoken: 'token-rest-teste',
+        wsfunction: 'core_webservice_get_site_info',
+        params: {},
+      }, MY_UID, nowMs, '/moodle/rest'),
+      env,
+      { fetcher, nowMs },
+    )
+    expect(siteInfoResponse.status).toBe(200)
+    expect(await siteInfoResponse.json()).toMatchObject({ userid: 42 })
+
+    const coursesResponse = await handleRequest(
+      await makeMoodleRequest({
+        baseUrl: 'https://ava3.cefor.ifes.edu.br',
+        wstoken: 'token-rest-teste',
+        wsfunction: 'core_enrol_get_users_courses',
+        params: { userid: '42' },
+      }, MY_UID, nowMs, '/moodle/rest'),
+      env,
+      { fetcher, nowMs },
+    )
+    expect(coursesResponse.status).toBe(200)
+    expect(await coursesResponse.json()).toEqual([
+      { id: 101, fullname: 'Disciplina em andamento', shortname: 'DISC-101' },
+    ])
+    expect(calls.map(({ form }) => form.get('wsfunction'))).toEqual([
+      'core_webservice_get_site_info',
+      'core_enrol_get_users_courses',
+    ])
+    expect(calls[1].form.get('userid')).toBe('42')
+    expect(calls.every(({ url }) =>
+      url === 'https://ava3.cefor.ifes.edu.br/webservice/rest/server.php?moodlewsrestformat=json',
+    )).toBe(true)
+  })
+
   it('/moodle/rest retorna detalhes de exception e respostas HTTP de erro', async () => {
     const env = makeBaseEnv()
     const request = () =>

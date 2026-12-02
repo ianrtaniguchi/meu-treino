@@ -142,10 +142,11 @@ export default function BusStopPanel({
                       ? 'Consultando…'
                       : estimates.length > 0
                         ? estimates.map((estimate, index) => (
-                            <span key={`${estimate.lineId || estimate.lineName || 'linha'}:${estimate.minutes}:${index}`}>
+                            <span key={`${estimate.lineId || estimate.lineName || 'linha'}:${estimate.direction || ''}:${index}`}>
                               {estimate.lineId || estimate.lineName
                                 ? `${estimate.lineId || estimate.lineName}: `
                                 : ''}
+                              {estimate.direction ? `${estimate.direction} · ` : ''}
                               {estimate.minutes} min
                             </span>
                           ))
@@ -225,7 +226,7 @@ export default function BusStopPanel({
               const lineScheduleMessage =
                 scheduleMessage?.lineKey === lineKey ? scheduleMessage.text : null
               return (
-                <div key={`${line.id}:${line.ref || ''}`} className="bus-stop-line-entry">
+                <div key={`${line.id}:${line.ref || ''}:${line.direction || ''}`} className="bus-stop-line-entry">
                   <div className="bus-stop-line-actions">
                     <button
                       type="button"
@@ -235,7 +236,7 @@ export default function BusStopPanel({
                       aria-label={line.ref ? `Mostrar paradas da linha ${line.ref} no mapa` : line.name}
                     >
                       {line.ref && <span className="bus-badge">{line.ref}</span>}
-                      <span>{line.name}</span>
+                      <span>{line.name}{line.direction ? ` · ${line.direction}` : ''}</span>
                     </button>
                     <button
                       type="button"

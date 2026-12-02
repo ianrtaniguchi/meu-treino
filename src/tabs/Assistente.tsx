@@ -145,7 +145,13 @@ export default function Assistente() {
         '--assistant-composer-bottom',
         keyboardOffset > 40
           ? `${keyboardOffset + 8}px`
-          : `calc(8px + var(--tabbar-h) + var(--sab))`,
+          : `calc(8px + var(--tabbar-h))`,
+      )
+      document.documentElement.style.setProperty(
+        '--assistant-composer-clearance',
+        keyboardOffset > 40
+          ? '0px'
+          : 'calc(env(safe-area-inset-bottom, 0px) + 24px)',
       )
       scrollToChatBottom('smooth')
     }
@@ -156,6 +162,7 @@ export default function Assistente() {
       vv.removeEventListener('resize', onViewportResize)
       vv.removeEventListener('scroll', onViewportResize)
       document.documentElement.style.removeProperty('--assistant-composer-bottom')
+      document.documentElement.style.removeProperty('--assistant-composer-clearance')
     }
   }, [])
 
@@ -734,9 +741,9 @@ export default function Assistente() {
             </div>
           )}
 
-          <input ref={photoInputRef} type="file" accept="image/*" capture="environment" hidden onChange={(event) => handlePhotoSelection(event.target.files?.[0])} />
-          <input ref={galleryInputRef} type="file" accept="image/*" hidden onChange={(event) => handlePhotoSelection(event.target.files?.[0])} />
-          <input ref={videoInputRef} type="file" accept="video/*" hidden onChange={(event) => void handleVideoSelection(event.target.files?.[0])} />
+          <input ref={photoInputRef} className="assistant-file-input" type="file" accept="image/*" capture="environment" hidden onChange={(event) => handlePhotoSelection(event.target.files?.[0])} />
+          <input ref={galleryInputRef} className="assistant-file-input" type="file" accept="image/*" hidden onChange={(event) => handlePhotoSelection(event.target.files?.[0])} />
+          <input ref={videoInputRef} className="assistant-file-input" type="file" accept="video/*" hidden onChange={(event) => void handleVideoSelection(event.target.files?.[0])} />
 
           <div className="assistant-composer">
             {(selectedPhoto || selectedVideo) && (
@@ -794,8 +801,8 @@ export default function Assistente() {
                   disabled={!canUse || busy || voiceState === 'transcribing'}
                   onChange={(event) => {
                     setInput(event.target.value)
-                    event.target.style.height = '24px'
-                    event.target.style.height = `${Math.min(event.target.scrollHeight, 120)}px`
+                    event.target.style.height = 'auto'
+                    event.target.style.height = `${Math.max(42, Math.min(event.target.scrollHeight, 120))}px`
                   }}
                   onFocus={() => scrollToChatBottom('smooth')}
                   aria-label="Mensagem para o assistente"

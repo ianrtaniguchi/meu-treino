@@ -13,9 +13,12 @@ import {
   getClosestGeocontrolStopDistance,
   getGeocontrolEstimates,
   getGeocontrolBusStopLines,
+  getGeocontrolBusStopLinesForStops,
   getGeocontrolProgrammedSchedules,
   getOsmBusStopLines,
   getUpcomingCeturbSchedules,
+  mergeBusStopLines,
+  mergeGeocontrolEstimates,
   matchesGeocontrolStop,
   selectBestGeocontrolStopMatch,
 } from '../src/components/onibus/busStopDetails'
@@ -95,6 +98,30 @@ describe('bus stop detail helpers', () => {
     ])
   })
 
+  it('limits Geocontrol line aggregation to spatially matched stop IDs', () => {
+    const response: GeocontrolJson = {
+      dados: [
+        {
+          idPontoDeParada: 10,
+          linhas: [{ codigoLinha: '500', nomeLinha: 'Linha 500', destino: 'Centro' }],
+        },
+        {
+          idPontoDeParada: 11,
+          linhas: [{ codigoLinha: '501', nomeLinha: 'Linha 501', destino: 'Bairro' }],
+        },
+      ],
+    }
+
+    expect(getGeocontrolBusStopLinesForStops(response, [10])).toEqual([
+      {
+        id: 'geocontrol:500',
+        name: 'Linha 500',
+        ref: '500',
+        direction: 'Centro',
+      },
+    ])
+  })
+
   it('extracts live estimates in minutes without treating programmed times as estimates', () => {
     const response = {
       dados: [
@@ -111,6 +138,30 @@ describe('bus stop detail helpers', () => {
     expect(getGeocontrolEstimates(response)).toEqual([
       { lineId: '500', minutes: 5 },
       { lineId: '501', minutes: 12 },
+    ])
+  })
+
+  it('merges nearby stop lines and predictions by route plus direction, keeping the shortest ETA', () => {
+    expect(mergeBusStopLines(
+      [{ id: 'a', ref: '500', name: 'Linha 500', direction: 'Centro' }],
+      [
+        { id: 'b', ref: '0500', name: 'Linha 500', direction: 'Centro' },
+        { id: 'c', ref: '500', name: 'Linha 500', direction: 'Bairro' },
+      ],
+    )).toHaveLength(2)
+
+    expect(mergeGeocontrolEstimates(
+      [
+        { lineId: '500', direction: 'Centro', minutes: 8 },
+        { lineId: '500', direction: 'Bairro', minutes: 4 },
+      ],
+      [
+        { lineId: '0500', direction: 'Centro', minutes: 3 },
+        { lineId: '500', direction: 'Bairro', minutes: 9 },
+      ],
+    )).toEqual([
+      { lineId: '0500', direction: 'Centro', minutes: 3 },
+      { lineId: '500', direction: 'Bairro', minutes: 4 },
     ])
   })
 

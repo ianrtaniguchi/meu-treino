@@ -159,6 +159,7 @@ export interface BusStopLine {
   name: string
   ref?: string
   operator?: string
+  direction?: string
 }
 
 export interface BusStopLineCache {

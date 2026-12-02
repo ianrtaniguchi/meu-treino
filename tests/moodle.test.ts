@@ -3,6 +3,7 @@ import {
   clearMoodleToken,
   handleMoodleApiResponse,
   MOODLE_TOKEN_STORAGE_KEY,
+  core_enrol_get_users_courses,
   core_webservice_get_site_info,
   filterMoodleCoursesForCurrentSemester,
   mod_assign_get_assignments,
@@ -147,6 +148,55 @@ describe('conexão Moodle', () => {
       }),
     ).rejects.toThrow('limite de tentativas por hora atingido')
     expect(readMoodleToken(storage)).toBe('token-moodle')
+  })
+
+  it('sincroniza site info e cursos pelo Worker com userid e a resposta real do Moodle', async () => {
+    const storage = makeStorage()
+    storage.setItem(MOODLE_TOKEN_STORAGE_KEY, 'token-moodle')
+    const fetcher = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const request = JSON.parse(String(init?.body)) as {
+        wsfunction: string
+        params: Record<string, string>
+      }
+      return new Response(
+        JSON.stringify(
+          request.wsfunction === 'core_webservice_get_site_info'
+            ? { userid: 42, username: 'aluno-teste' }
+            : [{ id: 101, fullname: 'Disciplina em andamento', shortname: 'DISC-101' }],
+        ),
+        { status: 200 },
+      )
+    })
+    const options = {
+      fetcher,
+      getIdToken: async () => 'firebase-id-token',
+      storage,
+      workerUrl: 'https://worker.example',
+    }
+
+    const { userid } = await core_webservice_get_site_info('https://ava3.cefor.ifes.edu.br', options)
+    const courses = await core_enrol_get_users_courses(
+      userid,
+      'https://ava3.cefor.ifes.edu.br',
+      options,
+    )
+
+    expect(userid).toBe(42)
+    expect(courses).toEqual([
+      { id: 101, fullname: 'Disciplina em andamento', shortname: 'DISC-101' },
+    ])
+    expect(fetcher).toHaveBeenNthCalledWith(
+      2,
+      'https://worker.example/moodle/rest',
+      expect.objectContaining({
+        body: JSON.stringify({
+          baseUrl: 'https://ava3.cefor.ifes.edu.br',
+          wstoken: 'token-moodle',
+          wsfunction: 'core_enrol_get_users_courses',
+          params: { userid: '42' },
+        }),
+      }),
+    )
   })
 
   it.each([403, 502, 504])('não chama o host do Moodle quando o Worker retorna %i', async (status) => {

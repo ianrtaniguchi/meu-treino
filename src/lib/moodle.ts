@@ -5,7 +5,7 @@ export const MOODLE_TOKEN_STORAGE_KEY = 'meu_treino_moodle_token'
 export const MOODLE_TOKEN_INVALID_EVENT = 'meu-treino:moodle-token-invalid'
 export const MOODLE_BASE_URL = 'https://ava3.cefor.ifes.edu.br'
 export const MOODLE_CACHE_SYNC_SETTING_KEY = 'faculdadeMoodleCache'
-const MOODLE_REQUEST_TIMEOUT_MS = 20_000
+const MOODLE_REQUEST_TIMEOUT_MS = 25_000
 
 interface StorageLike {
   getItem(key: string): string | null

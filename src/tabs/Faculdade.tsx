@@ -240,9 +240,7 @@ export default function Faculdade() {
     } catch (error) {
       const message = error instanceof Error ? error.message : ''
       setMoodleError(
-        message === 'reconecte o AVA' || message.startsWith('limite de tentativas por hora atingido')
-          ? message
-          : 'serviço não respondeu',
+        message || 'serviço não respondeu',
       )
     } finally {
       moodleDataRequest.current = false

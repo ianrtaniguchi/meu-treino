@@ -24,6 +24,11 @@ export interface Coordinates {
   lon: number
 }
 
+export interface NearbyBusStop {
+  stop: BusStop
+  distance: number
+}
+
 export function busStopDistanceMeters(first: Coordinates, second: Coordinates): number {
   const radians = (degrees: number) => (degrees * Math.PI) / 180
   const lat1 = radians(first.lat)
@@ -34,6 +39,34 @@ export function busStopDistanceMeters(first: Coordinates, second: Coordinates): 
     Math.sin(deltaLat / 2) ** 2 +
     Math.cos(lat1) * Math.cos(lat2) * Math.sin(deltaLon / 2) ** 2
   return 6_371_008.8 * 2 * Math.atan2(Math.sqrt(haversine), Math.sqrt(1 - haversine))
+}
+
+export function findNearbyBusStops(
+  stops: BusStop[],
+  location: Coordinates,
+  radiusMeters = 200,
+): NearbyBusStop[] {
+  return stops
+    .map((stop) => ({
+      stop,
+      distance: busStopDistanceMeters(location, { lat: stop.lat, lon: stop.lon }),
+    }))
+    .filter(({ distance }) => distance <= radiusMeters)
+    .sort((first, second) => first.distance - second.distance)
+}
+
+export function getBusStopsForAggregation(
+  stops: BusStop[],
+  selectedStop: BusStop,
+  radiusMeters = 120,
+  maxStops = 3,
+): BusStop[] {
+  const nearbyStops = findNearbyBusStops(
+    stops,
+    { lat: selectedStop.lat, lon: selectedStop.lon },
+    radiusMeters,
+  ).filter(({ stop }) => stop.id !== selectedStop.id)
+  return [selectedStop, ...nearbyStops.map(({ stop }) => stop)].slice(0, maxStops)
 }
 
 export function getVisibleBusStops(stops: BusStop[], bounds: GeographicBounds): BusStop[] {

@@ -25,6 +25,7 @@ export interface GeocontrolStopDetail extends GeocontrolStopCandidate {
 export interface GeocontrolEstimate {
   lineId?: string
   lineName?: string
+  direction?: string
   minutes: number
 }
 
@@ -77,10 +78,26 @@ export function getOsmBusStopLines(stop: BusStop, lines: CeturbLine[]): BusStopL
 export function mergeBusStopLines(...groups: BusStopLine[][]): BusStopLine[] {
   const merged = new Map<string, BusStopLine>()
   for (const line of groups.flat()) {
-    const key = normalizeLineRef(line.ref || line.id)
-    if (!key) continue
+    const lineRef = normalizeLineRef(line.ref || line.id)
+    if (!lineRef) continue
+    const direction = line.direction || (/^linha\s/i.test(line.name) ? '' : line.name)
+    const key = `${lineRef}:${normalizeKey(direction)}`
     const current = merged.get(key)
     merged.set(key, current ? { ...current, ...line } : line)
+  }
+  return [...merged.values()]
+}
+
+export function mergeGeocontrolEstimates(
+  ...groups: GeocontrolEstimate[][]
+): GeocontrolEstimate[] {
+  const merged = new Map<string, GeocontrolEstimate>()
+  for (const estimate of groups.flat()) {
+    const line = normalizeLineRef(estimate.lineId || estimate.lineName || '')
+    const direction = normalizeKey(estimate.direction || estimate.lineName || '')
+    const key = `${line}:${direction}`
+    const current = merged.get(key)
+    if (!current || estimate.minutes < current.minutes) merged.set(key, estimate)
   }
   return [...merged.values()]
 }
@@ -340,9 +357,17 @@ export function getGeocontrolEstimates(value: GeocontrolJson): GeocontrolEstimat
     if (minutes !== null) {
       const lineId = scalarField(item, ['codigoLinha', 'linha', 'lineId', 'linhaId', 'refLinha'])
       const lineName = scalarField(item, ['nomeLinha', 'descricaoLinha', 'lineName'])
+      const direction = scalarField(item, [
+        'sentido',
+        'direcao',
+        'destino',
+        'destination',
+        'terminalName',
+      ])
       estimates.push({
         ...(lineId ? { lineId } : {}),
         ...(lineName ? { lineName } : {}),
+        ...(direction ? { direction } : {}),
         minutes,
       })
     }
@@ -350,10 +375,7 @@ export function getGeocontrolEstimates(value: GeocontrolJson): GeocontrolEstimat
   }
   visit(value, rootServerTime)
 
-  return [...new Map(estimates.map((estimate) => [
-    `${normalizeLineRef(estimate.lineId || estimate.lineName || '')}:${estimate.minutes}`,
-    estimate,
-  ])).values()]
+  return mergeGeocontrolEstimates(estimates)
 }
 
 const COLLECTION_KEYS = new Set(['dados', 'data', 'resultado', 'resultados', 'items', 'rows', 'pontos', 'pontosdeparada'])
@@ -395,6 +417,21 @@ function collectionRecords(collections: GeocontrolJson[]): GeocontrolJson[] {
   )
 }
 
+function stopRecordsForIds(value: GeocontrolJson, stopIds: number[]): Record<string, GeocontrolJson>[] {
+  const wantedIds = new Set(stopIds)
+  return stopRecordsFrom(value).filter((record) => {
+    const id = Number(scalarField(record, [
+      'idPontoDeParada',
+      'pontoDeParadaId',
+      'pontoId',
+      'id',
+      'codigo',
+      'codigoPonto',
+    ]))
+    return wantedIds.has(id)
+  })
+}
+
 export function getGeocontrolBusStopLines(value: GeocontrolJson): BusStopLine[] {
   const records = collectionRecords(collectNamedCollections(value, LINE_COLLECTION_KEYS))
   const lines = records.flatMap((entry): BusStopLine[] => {
@@ -408,13 +445,24 @@ export function getGeocontrolBusStopLines(value: GeocontrolJson): BusStopLine[] 
     const name = scalarField(entry, ['nome', 'nomeLinha', 'descricaoLinha', 'descricao'])
     if (!ref && !name) return []
     const identifier = ref || name
+    const direction = scalarField(entry, ['sentido', 'direcao', 'destino', 'destination'])
     return [{
       id: `geocontrol:${normalizeLineRef(identifier)}`,
       name: name || `Linha ${identifier}`,
       ...(ref ? { ref } : {}),
+      ...(direction ? { direction } : {}),
     }]
   })
   return mergeBusStopLines(lines)
+}
+
+export function getGeocontrolBusStopLinesForStops(
+  value: GeocontrolJson,
+  stopIds: number[],
+): BusStopLine[] {
+  return mergeBusStopLines(
+    ...stopRecordsForIds(value, stopIds).map((record) => getGeocontrolBusStopLines(record)),
+  )
 }
 
 export function getGeocontrolProgrammedSchedules(value: GeocontrolJson): BusStopSchedule[] {
@@ -439,6 +487,15 @@ export function getGeocontrolProgrammedSchedules(value: GeocontrolJson): BusStop
     `${schedule.time}:${schedule.lineId || ''}:${schedule.direction || ''}`,
     schedule,
   ])).values()]
+}
+
+export function getGeocontrolProgrammedSchedulesForStops(
+  value: GeocontrolJson,
+  stopIds: number[],
+): BusStopSchedule[] {
+  return stopRecordsForIds(value, stopIds).flatMap((record) =>
+    getGeocontrolProgrammedSchedules(record),
+  )
 }
 
 export function getUpcomingCeturbSchedules(

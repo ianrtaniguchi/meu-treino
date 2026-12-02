@@ -1598,7 +1598,7 @@ html[data-theme="dark"] .bus-stops-map .leaflet-tile-pane {
   overflow-y: auto;
   overscroll-behavior-y: contain;
   scrollbar-width: none;
-  padding: 12px 18px calc(128px + var(--sab));
+  padding: 12px 18px calc(152px + var(--sab));
   -webkit-overflow-scrolling: touch;
 }
 .assistant-messages::-webkit-scrollbar,
@@ -1703,14 +1703,21 @@ html[data-theme="dark"] .bus-stops-map .leaflet-tile-pane {
   left: 50%;
   bottom: var(
     --assistant-composer-bottom,
-    calc(8px + var(--tabbar-h) + var(--sab))
+    calc(8px + var(--tabbar-h))
   );
   z-index: 55;
   width: min(calc(100% - 24px), 616px);
+  padding-bottom: var(
+    --assistant-composer-clearance,
+    calc(env(safe-area-inset-bottom, 0px) + 24px)
+  );
   transform: translateX(-50%);
   pointer-events: none;
 }
 .assistant-composer-wrap > * { pointer-events: auto; }
+html[data-theme] .assistant-composer-wrap > input.assistant-file-input[hidden] {
+  display: none !important;
+}
 .assistant-suggestions {
   display: flex;
   gap: 8px;
@@ -1764,17 +1771,19 @@ html[data-theme="dark"] .bus-stops-map .leaflet-tile-pane {
 .assistant-composer textarea {
   flex: 1 1 auto;
   width: 100%;
-  min-height: 38px;
+  min-height: 42px;
   max-height: 120px;
-  height: 38px;
+  height: 42px;
+  box-sizing: border-box;
   resize: none;
   border: 0;
   outline: 0;
   background: transparent;
   color: var(--text);
   font-size: var(--font-control);
-  line-height: 22px;
+  line-height: 1.4;
   padding: 8px 2px;
+  overflow-x: hidden;
   overflow-y: auto;
 }
 .assistant-composer textarea:focus-visible {
