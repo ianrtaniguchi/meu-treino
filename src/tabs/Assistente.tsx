@@ -136,24 +136,29 @@ export default function Assistente() {
     scrollToChatBottom('auto')
     const vv = typeof window !== 'undefined' ? window.visualViewport : null
     if (!vv) return
+    let prevKeyboardOpen = false
     const onViewportResize = () => {
       const keyboardOffset = Math.max(
         0,
         window.innerHeight - vv.height - vv.offsetTop,
       )
+      const keyboardOpen = keyboardOffset > 40
       document.documentElement.style.setProperty(
         '--assistant-composer-bottom',
-        keyboardOffset > 40
+        keyboardOpen
           ? `${keyboardOffset + 8}px`
           : `calc(8px + var(--tabbar-h))`,
       )
       document.documentElement.style.setProperty(
         '--assistant-composer-clearance',
-        keyboardOffset > 40
+        keyboardOpen
           ? '0px'
           : 'calc(env(safe-area-inset-bottom, 0px) + 24px)',
       )
-      scrollToChatBottom('smooth')
+      if (keyboardOpen && !prevKeyboardOpen) {
+        scrollToChatBottom('smooth')
+      }
+      prevKeyboardOpen = keyboardOpen
     }
     onViewportResize()
     vv.addEventListener('resize', onViewportResize)
