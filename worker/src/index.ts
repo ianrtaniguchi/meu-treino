@@ -2235,10 +2235,10 @@ export async function handleRequest(
           text,
           model_id: modelId,
           voice_settings: {
-            stability: 0.88,
-            similarity_boost: 0.78,
+            stability: 0.98,
+            similarity_boost: 0.55,
             style: 0.0,
-            use_speaker_boost: true,
+            use_speaker_boost: false,
           },
         }),
       })

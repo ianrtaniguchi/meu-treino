@@ -1707,7 +1707,7 @@ describe('Cloudflare Worker Proxy (/chat)', () => {
     expect(capturedUrl).toBe(`${ELEVENLABS_TTS_BASE_URL}/${DEFAULT_ELEVENLABS_VOICE_ID}`)
     expect(capturedXiKey).toBe('xi_test_key_123456')
     expect(capturedBody.model_id).toBe('eleven_multilingual_v2')
-    expect(capturedBody.voice_settings?.stability).toBe(0.88)
+    expect(capturedBody.voice_settings?.stability).toBe(0.98)
     expect(capturedBody.voice_settings?.style).toBe(0)
     const audioOut = new Uint8Array(await resOk.arrayBuffer())
     expect(Array.from(audioOut)).toEqual([0x49, 0x44, 0x33, 0x03])

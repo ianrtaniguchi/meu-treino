@@ -94,70 +94,188 @@ export function stopAssistantSpeech(): void {
   }
 }
 
-/**
- * Aplica um filtro sutil estilo JARVIS (corte de graves + realce de presença + leve ressonância metálica)
- * usando Web Audio API, com fallback automático para reprodução direta.
- */
-function attachJarvisAudioGraph(audio: HTMLAudioElement): (() => void) | null {
-  const AudioCtx =
-    typeof window !== 'undefined'
-      ? (window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext)
-      : undefined
-  if (!AudioCtx) return null
+function getAudioContextClass(): typeof AudioContext | undefined {
+  if (typeof window === 'undefined') return undefined
+  return (
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+  )
+}
 
+/**
+ * Reproduz o áudio decodificado via AudioBufferSourceNode com um pequeno lead-in (80 ms)
+ * para nunca cortar o início da frase, aplicando processamento robótico estilo JARVIS:
+ * - Filtro passa-banda (220 Hz - 4800 Hz) + realce de presença em 2.2 kHz
+ * - Modulação em anel sutil (60 Hz) para textura eletrônica/robótica
+ * - Ressonância metálica dupla (7 ms e 13 ms com feedback)
+ * - Compressor dinâmico para manter a voz firme e uniforme
+ */
+async function playWithJarvisDsp(
+  blob: Blob,
+  isCancelled: () => boolean,
+  onStart: () => void,
+  onEnd: () => void,
+  onError: (msg: string) => void,
+): Promise<boolean> {
+  const AudioCtx = getAudioContextClass()
+  if (!AudioCtx) return false
+
+  let ctx: AudioContext | null = null
   try {
-    const ctx = new AudioCtx()
+    ctx = new AudioCtx()
     if (ctx.state === 'suspended') {
-      void ctx.resume().catch(() => {})
+      await ctx.resume()
+    }
+    if (isCancelled()) {
+      void ctx.close().catch(() => {})
+      return true
     }
 
-    const source = ctx.createMediaElementSource(audio)
+    const arrayBuf = await blob.arrayBuffer()
+    if (isCancelled()) {
+      void ctx.close().catch(() => {})
+      return true
+    }
 
-    // Corte de graves para soar mais limpo e sintético
+    const audioBuffer = await ctx.decodeAudioData(arrayBuf)
+    if (isCancelled()) {
+      void ctx.close().catch(() => {})
+      return true
+    }
+
+    const source = ctx.createBufferSource()
+    source.buffer = audioBuffer
+
+    // 1. Modelagem espectral de IA/comunicador (remove calor humano grave e excesso de ar)
     const highpass = ctx.createBiquadFilter()
     highpass.type = 'highpass'
-    highpass.frequency.value = 150
+    highpass.frequency.value = 220
 
-    // Realce de presença/inteligibilidade estilo intercomunicador IA
+    const lowpass = ctx.createBiquadFilter()
+    lowpass.type = 'lowpass'
+    lowpass.frequency.value = 4800
+
     const presence = ctx.createBiquadFilter()
     presence.type = 'peaking'
-    presence.frequency.value = 2800
-    presence.Q.value = 1.4
-    presence.gain.value = 3.5
+    presence.frequency.value = 2200
+    presence.Q.value = 1.6
+    presence.gain.value = 4.5
 
-    // Leve ressonância metálica curta (11 ms) típica do JARVIS
-    const delay = ctx.createDelay(0.1)
-    delay.delayTime.value = 0.011
-    const wetGain = ctx.createGain()
-    wetGain.gain.value = 0.14
+    // 2. Textura robótica via modulação sutil em 60 Hz (AM/ring-mod leve)
+    const modGain = ctx.createGain()
+    modGain.gain.value = 0.86
+    const lfo = ctx.createOscillator()
+    lfo.type = 'sine'
+    lfo.frequency.value = 60
+    const lfoDepth = ctx.createGain()
+    lfoDepth.gain.value = 0.14
+    lfo.connect(lfoDepth)
+    lfoDepth.connect(modGain.gain)
+
+    // 3. Ressonância metálica dupla (efeito sintético estilo JARVIS)
+    const delayA = ctx.createDelay(0.1)
+    delayA.delayTime.value = 0.007
+    const fbA = ctx.createGain()
+    fbA.gain.value = 0.24
+    delayA.connect(fbA)
+    fbA.connect(delayA)
+
+    const delayB = ctx.createDelay(0.1)
+    delayB.delayTime.value = 0.013
+    const fbB = ctx.createGain()
+    fbB.gain.value = 0.2
+    delayB.connect(fbB)
+    fbB.connect(delayB)
+
     const dryGain = ctx.createGain()
-    dryGain.gain.value = 0.94
+    dryGain.gain.value = 0.85
+    const wetGain = ctx.createGain()
+    wetGain.gain.value = 0.3
+
+    // 4. Compressor final para entrega robótica consistente
+    const compressor = ctx.createDynamicsCompressor()
+    compressor.threshold.value = -18
+    compressor.knee.value = 12
+    compressor.ratio.value = 5
+    compressor.attack.value = 0.003
+    compressor.release.value = 0.12
 
     source.connect(highpass)
-    highpass.connect(presence)
+    highpass.connect(lowpass)
+    lowpass.connect(presence)
+    presence.connect(modGain)
 
-    presence.connect(dryGain)
-    dryGain.connect(ctx.destination)
+    modGain.connect(dryGain)
+    dryGain.connect(compressor)
 
-    presence.connect(delay)
-    delay.connect(wetGain)
-    wetGain.connect(ctx.destination)
+    modGain.connect(delayA)
+    modGain.connect(delayB)
+    delayA.connect(wetGain)
+    delayB.connect(wetGain)
+    wetGain.connect(compressor)
 
-    return () => {
+    compressor.connect(ctx.destination)
+
+    const cleanup = () => {
+      source.onended = null
       try {
-        source.disconnect()
-        highpass.disconnect()
-        presence.disconnect()
-        delay.disconnect()
-        wetGain.disconnect()
-        dryGain.disconnect()
+        source.stop()
       } catch {
         // ignora
       }
+      try {
+        lfo.stop()
+      } catch {
+        // ignora
+      }
+      try {
+        source.disconnect()
+        lfo.disconnect()
+        lfoDepth.disconnect()
+        highpass.disconnect()
+        lowpass.disconnect()
+        presence.disconnect()
+        modGain.disconnect()
+        delayA.disconnect()
+        fbA.disconnect()
+        delayB.disconnect()
+        fbB.disconnect()
+        dryGain.disconnect()
+        wetGain.disconnect()
+        compressor.disconnect()
+      } catch {
+        // ignora
+      }
+      if (ctx) {
+        void ctx.close().catch(() => {})
+        ctx = null
+      }
+      if (activeCleanup === cleanup) {
+        activeCleanup = null
+      }
+    }
+
+    activeCleanup = cleanup
+    source.onended = () => {
+      cleanup()
+      onEnd()
+    }
+
+    // Pequeno lead-in de 80 ms para evitar que o hardware de áudio corte a primeira sílaba
+    const startAt = ctx.currentTime + 0.08
+    lfo.start(startAt)
+    source.start(startAt)
+    onStart()
+    return true
+  } catch (err) {
+    if (ctx) {
       void ctx.close().catch(() => {})
     }
-  } catch {
-    return null
+    if (!isCancelled() && err instanceof Error && err.name === 'NotAllowedError') {
+      onError('error: toque em "Ouvir" para liberar a reprodução de áudio no navegador.')
+      return true
+    }
+    return false
   }
 }
 
@@ -197,9 +315,19 @@ export async function speakAssistantMessage(
 
     if (cancelled) return
 
+    const playedWithDsp = await playWithJarvisDsp(
+      blob,
+      () => cancelled,
+      () => callbacks?.onStart?.(),
+      () => callbacks?.onEnd?.(),
+      (msg) => callbacks?.onError?.(msg),
+    )
+    if (playedWithDsp || cancelled) return
+
+    // Fallback para HTMLAudioElement se Web Audio / decodeAudioData não estiver disponível
     const objectUrl = URL.createObjectURL(blob)
     const audio = new Audio(objectUrl)
-    const disposeGraph = attachJarvisAudioGraph(audio)
+    audio.preload = 'auto'
 
     const cleanup = () => {
       audio.onended = null
@@ -210,7 +338,6 @@ export async function speakAssistantMessage(
       } catch {
         // ignora
       }
-      disposeGraph?.()
       URL.revokeObjectURL(objectUrl)
       if (activeCleanup === cleanup) {
         activeCleanup = null
@@ -226,6 +353,24 @@ export async function speakAssistantMessage(
     audio.onerror = () => {
       cleanup()
       callbacks?.onError?.('error: falha ao reproduzir áudio da resposta.')
+    }
+
+    await new Promise<void>((resolve) => {
+      if (audio.readyState >= 3) {
+        resolve()
+        return
+      }
+      const onReady = () => {
+        audio.removeEventListener('canplaythrough', onReady)
+        resolve()
+      }
+      audio.addEventListener('canplaythrough', onReady, { once: true })
+      setTimeout(resolve, 250)
+    })
+
+    if (cancelled) {
+      cleanup()
+      return
     }
 
     await audio.play()
