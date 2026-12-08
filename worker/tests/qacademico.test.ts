@@ -68,7 +68,22 @@ describe('Q-Acadêmico Worker', () => {
     expect(disciplines).toHaveLength(2)
     expect(disciplines[0].overAbsenceLimit).toBe(true)
     expect(disciplines[0].presencas).toBe(52)
+    expect(disciplines[0].percentualPresencaAtual).toBe(71.2)
     expect(disciplines[1].nearAbsenceLimit).toBe(true)
+
+    const withAbono = normalizeQAcademicoDisciplines([
+      {
+        id: 601999,
+        disciplina: 'Disciplina com Abono',
+        aulasRealizadas: 40,
+        faltas: 4,
+        faltasAbonadas: 2,
+        maxNFaltas: 10,
+        faltasRestante: 6,
+      },
+    ])
+    expect(withAbono[0].presencas).toBe(34)
+    expect(withAbono[0].percentualPresencaAtual).toBe(90)
 
     const today = normalizeQAcademicoTodayClasses({
       aulas: [

@@ -457,13 +457,12 @@ export function normalizeQAcademicoDisciplines(raw: unknown): QAcademicoDiscipli
     const faltasAbonadas = asNumber(r.faltasAbonadas)
     const faltasRestante = asNumber(r.faltasRestante)
     const maxNFaltas = asNumber(r.maxNFaltas)
-    const effectiveFaltas = Math.max(0, faltas - faltasAbonadas)
-    const presencas = Math.max(0, aulasRealizadas - faltas)
+    const presencas = Math.max(0, aulasRealizadas - faltas - faltasAbonadas)
     const percentualPresencaAtual =
       aulasRealizadas > 0
-        ? Math.max(0, Math.min(100, Number((((aulasRealizadas - effectiveFaltas) / aulasRealizadas) * 100).toFixed(1))))
+        ? Math.max(0, Math.min(100, Number((((aulasRealizadas - faltas) / aulasRealizadas) * 100).toFixed(1))))
         : 100
-    const overAbsenceLimit = faltasRestante < 0 || (maxNFaltas > 0 && effectiveFaltas > maxNFaltas)
+    const overAbsenceLimit = faltasRestante < 0 || (maxNFaltas > 0 && faltas > maxNFaltas)
     const nearAbsenceLimit = !overAbsenceLimit && maxNFaltas > 0 && faltasRestante <= 2
     return [
       {
