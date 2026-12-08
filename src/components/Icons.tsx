@@ -45,12 +45,7 @@ const P: Record<string, ReactNode> = {
       <path d="m16 10 5-3v10l-5-3z" />
     </>
   ),
-  theme: (
-    <>
-      <circle cx="12" cy="12" r="4" />
-      <path d="M12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10 2 2m0-14-2 2M7 17l-2 2" />
-    </>
-  ),
+  theme: <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />,
 }
 
 export type IconName =

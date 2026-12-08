@@ -806,7 +806,7 @@ export default function Assistente() {
                   }}
                   onFocus={() => scrollToChatBottom('smooth')}
                   aria-label="Mensagem para o assistente"
-                  placeholder="Pergunte sobre treinos, dieta ou crie um lembrete…"
+                  placeholder="Pergunte sobre treinos, dieta…"
                 />
                 {input.trim() || selectedPhoto || selectedVideo ? (
                   <button

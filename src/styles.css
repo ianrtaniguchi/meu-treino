@@ -474,6 +474,13 @@ button, input, select, textarea { font-family: var(--sans); font-variant-numeric
   color: var(--text);
   overflow: visible;
 }
+.tabbar button.ai-center:focus-visible {
+  outline: none;
+}
+.tabbar button.ai-center:focus-visible .tabbar-icon-wrap.ai-halo {
+  outline: 1.5px solid var(--accent);
+  outline-offset: 3px;
+}
 .tabbar button.ai-center svg {
   position: relative;
   z-index: 2;
@@ -1738,9 +1745,12 @@ html[data-theme] .assistant-composer-wrap > input.assistant-file-input[hidden] {
   overflow-x: auto;
   overflow-y: hidden;
   scrollbar-width: none;
-  padding: 0 2px 8px;
+  padding: 0 16px 8px 2px;
   -webkit-overflow-scrolling: touch;
+  mask-image: linear-gradient(to right, black calc(100% - 24px), transparent 100%);
+  -webkit-mask-image: linear-gradient(to right, black calc(100% - 24px), transparent 100%);
 }
+.assistant-suggestions::-webkit-scrollbar { display: none; }
 .assistant-chip,
 .assistant-chip-skeleton {
   flex: 0 0 auto;
@@ -1787,7 +1797,7 @@ html[data-theme] .assistant-composer-wrap > input.assistant-file-input[hidden] {
   width: 100%;
   min-height: 42px;
   max-height: 120px;
-  height: 42px;
+  height: auto;
   box-sizing: border-box;
   resize: none;
   border: 0;
@@ -1796,10 +1806,12 @@ html[data-theme] .assistant-composer-wrap > input.assistant-file-input[hidden] {
   color: var(--text);
   font-size: var(--font-control);
   line-height: 1.4;
-  padding: 8px 2px;
+  padding: 9px 2px;
   overflow-x: hidden;
   overflow-y: auto;
+  scrollbar-width: none;
 }
+.assistant-composer textarea::-webkit-scrollbar { display: none; }
 .assistant-composer textarea:focus-visible {
   outline: 1.5px solid var(--accent);
   outline-offset: -2px;
