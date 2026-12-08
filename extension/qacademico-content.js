@@ -54,8 +54,16 @@
     }
 
     await chrome.storage.local.set({ [STORAGE_KEY]: bundle })
+    let cloudUploaded = false
+    try {
+      const uploadRes = await chrome.runtime.sendMessage({ type: 'QACADEMICO_UPLOAD_CLOUD', payload: bundle })
+      cloudUploaded = Boolean(uploadRes && uploadRes.uploaded)
+    } catch {
+      cloudUploaded = false
+    }
     return {
       ok: true,
+      cloudUploaded,
       syncedAt: nowIso,
       disciplinesCount: Array.isArray(diarios) ? diarios.length : 0,
       studentName: student.nomePessoa || student.matricula || '',

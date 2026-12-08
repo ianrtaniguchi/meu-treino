@@ -34,7 +34,9 @@ syncBtn.addEventListener('click', async () => {
       throw new Error(resp?.error || 'Não foi possível ler os dados do portal.')
     }
     feedback.className = 'ok'
-    feedback.textContent = `Sincronizado (${resp.disciplinesCount} disciplinas). Abra o Meu Treino para enviar à nuvem.`
+    feedback.textContent = resp.cloudUploaded
+      ? `Enviado direto para a nuvem (${resp.disciplinesCount} disciplinas)!`
+      : `Sincronizado (${resp.disciplinesCount} disciplinas). Abra o Meu Treino 1x para vincular sua conta na nuvem.`
     await renderStatus()
   } catch (err) {
     feedback.className = 'err'

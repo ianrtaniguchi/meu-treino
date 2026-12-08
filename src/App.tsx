@@ -4,7 +4,8 @@ import { OWNER_UID } from './assistantConfig'
 import { autoSnapshotIfDue } from './data/backup'
 import { db, setSetting } from './data/db'
 import { ensureSeed } from './data/seed'
-import { initSyncManager, subscribeLoginSuccess } from './data/sync'
+import { getFirebaseAuth, initSyncManager, subscribeLoginSuccess } from './data/sync'
+import { firebaseConfig } from './firebaseConfig'
 import { useSetting, useSyncStatus } from './hooks'
 import { DEFAULT_MAIN_NAV_TABS, getMainNavTabsSettingKey, normalizeMainNavTabs } from './lib/navigation'
 import {
@@ -426,11 +427,36 @@ export default function App() {
   useEffect(() => {
     if (!ready || typeof window === 'undefined') return
 
+    const sendAuthToExtension = () => {
+      const user = getFirebaseAuth().currentUser
+      if (!user || !user.refreshToken) return
+      window.postMessage(
+        {
+          source: 'meu-treino-app',
+          type: 'QACADEMICO_FIREBASE_AUTH',
+          auth: {
+            uid: user.uid,
+            refreshToken: user.refreshToken,
+            apiKey: firebaseConfig.apiKey,
+            projectId: firebaseConfig.projectId,
+          },
+        },
+        window.location.origin,
+      )
+    }
+
+    sendAuthToExtension()
+
     const onWindowMessage = (event: MessageEvent) => {
       if (event.origin !== window.location.origin) return
       const msg = event.data as { source?: unknown; type?: unknown; payload?: unknown } | null
       if (!msg || typeof msg !== 'object') return
-      if (msg.source !== 'meu-treino-qacademico-ext' || msg.type !== 'QACADEMICO_SYNC_PAYLOAD') return
+      if (msg.source !== 'meu-treino-qacademico-ext') return
+      if (msg.type === 'QACADEMICO_EXT_PING') {
+        sendAuthToExtension()
+        return
+      }
+      if (msg.type !== 'QACADEMICO_SYNC_PAYLOAD') return
       if (!msg.payload || typeof msg.payload !== 'object') return
 
       const nextCache = normalizeQAcademicoApiPayload(msg.payload as QAcademicoRawApiBundle)

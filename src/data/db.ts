@@ -16,6 +16,7 @@ export const SYNCABLE_SETTINGS = new Set([
   'todayModulesConfig',
   'faculdadeData',
   'faculdadeMoodleCache',
+  'qacademicoCache',
   'expenseCategories',
   'mainNavTabs',
   'geocontrolLiveEnabled',
