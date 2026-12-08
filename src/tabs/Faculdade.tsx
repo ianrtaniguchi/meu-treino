@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { PromptTitle } from '../components/TerminalChrome'
-import { Field, Sheet, useUi } from '../components/ui'
+import { Field, Seg, Sheet, useUi } from '../components/ui'
 import { setSetting, uid } from '../data/db'
 import { today } from '../data/stats'
 import { useSetting, useSyncStatus } from '../hooks'
@@ -53,6 +53,18 @@ const EVENT_TYPES: FacultyEventType[] = ['prova', 'lista', 'trabalho']
 const TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)$/
 const QACADEMICO_DASHBOARD_URL = 'https://academico.ifes.edu.br/webapp/dashboard'
 const QA_AUTO_SYNC_STALE_MS = 15 * 60 * 1000
+const QACADEMICO_SHORTCUTS: ReadonlyArray<{ label: string; url: string }> = [
+  { label: 'Dashboard', url: 'https://academico.ifes.edu.br/webapp/dashboard' },
+  { label: 'Meus diários', url: 'https://academico.ifes.edu.br/webapp/diarios' },
+  { label: 'Boletim', url: 'https://academico.ifes.edu.br/webapp/consulta_dados_alunos' },
+  { label: 'Horário Individual', url: 'https://academico.ifes.edu.br/webapp/horario_individual' },
+  { label: 'Calendário acadêmico', url: 'https://academico.ifes.edu.br/webapp/calendario_academico' },
+  { label: 'Histórico escolar', url: 'https://academico.ifes.edu.br/webapp/consulta_dados_alunos.historico' },
+  { label: 'Identidade Estudantil', url: 'https://academico.ifes.edu.br/webapp/carteirinha_estudantil' },
+  { label: 'Matrizes curriculares', url: 'https://academico.ifes.edu.br/webapp/matriz_curricular' },
+  { label: 'Caixa de mensagens', url: 'https://academico.ifes.edu.br/webapp/caixa_de_mensagens' },
+  { label: 'Solicitar documentos', url: 'https://academico.ifes.edu.br/webapp/documentos' },
+]
 
 interface MoodleCache {
   courses: MoodleCourse[]
@@ -214,6 +226,7 @@ export default function Faculdade() {
   const [qaSyncBusy, setQaSyncBusy] = useState(false)
   const [qaError, setQaError] = useState('')
   const [qaCache, setQaCache] = useState<QAcademicoCache>(() => readQAcademicoCache(userUid))
+  const [qaTab, setQaTab] = useState<'faltas' | 'boletim' | 'horario' | 'atalhos'>('faltas')
   const qaSyncRequest = useRef(false)
   const moodleCache = useMemo(
     () => liveMoodleCache ?? normalizeMoodleCache(savedMoodleCache),
@@ -234,6 +247,28 @@ export default function Faculdade() {
     () => extractDeadlinesFromTimeline(qaCache.timeline),
     [qaCache.timeline],
   )
+  const qaScheduleByDay = useMemo(() => {
+    const order = [2, 3, 4, 5, 6, 7, 1]
+    const grouped = new Map<number, { label: string; slots: typeof qaCache.schedule }>()
+    for (const slot of qaCache.schedule) {
+      const existing = grouped.get(slot.diaSem)
+      if (existing) {
+        existing.slots.push(slot)
+      } else {
+        grouped.set(slot.diaSem, { label: slot.descDiaSem || `Dia ${slot.diaSem}`, slots: [slot] })
+      }
+    }
+    return order
+      .filter((day) => grouped.has(day))
+      .map((day) => {
+        const entry = grouped.get(day)!
+        return {
+          diaSem: day,
+          label: entry.label,
+          slots: [...entry.slots].sort((a, b) => a.horaInicio.localeCompare(b.horaInicio)),
+        }
+      })
+  }, [qaCache.schedule])
 
   const refreshQAcademicoData = useCallback(async (showToast = false) => {
     if (qaSyncRequest.current) return
@@ -923,7 +958,20 @@ export default function Faculdade() {
               </div>
             )}
 
-            <b>Aulas de hoje (Q-Acadêmico)</b>
+            <Seg
+              value={qaTab}
+              onChange={setQaTab}
+              options={[
+                ['faltas', 'Faltas & Hoje'],
+                ['boletim', 'Boletim'],
+                ['horario', 'Horário'],
+                ['atalhos', 'Atalhos'],
+              ]}
+            />
+
+            {qaTab === 'faltas' && (
+              <>
+                <b>Aulas de hoje (Q-Acadêmico)</b>
             {qaCache.todayClasses.length === 0 ? (
               <div className="small muted">Nenhuma aula oficial registrada para hoje.</div>
             ) : (
@@ -1046,6 +1094,119 @@ export default function Faculdade() {
                   </div>
                 )
               })
+            )}
+              </>
+            )}
+
+            {qaTab === 'boletim' && (
+              <>
+                <div className="row between" style={{ gap: 8, flexWrap: 'wrap' }}>
+                  <b>Boletim {qaCache.period ? `(${qaCache.period.anoLetivo}/${qaCache.period.periodoLetivo})` : ''}</b>
+                  <a
+                    href="https://academico.ifes.edu.br/webapp/consulta_dados_alunos"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="btn small"
+                  >
+                    ver no portal ↗
+                  </a>
+                </div>
+                {qaCache.boletim.length === 0 ? (
+                  <div className="small muted">Nenhuma disciplina carregada no boletim. Clique em "Atualizar faltas" para sincronizar.</div>
+                ) : (
+                  qaCache.boletim.map((item) => {
+                    const sitUpper = item.situacaoDisciplina.toUpperCase()
+                    const sitClass = sitUpper.includes('REPROV')
+                      ? 'red'
+                      : sitUpper.includes('APROV')
+                        ? 'green'
+                        : 'muted'
+                    return (
+                      <div key={item.idDiario} className="faculty-item">
+                        <div className="grow stack" style={{ gap: 4 }}>
+                          <div className="row between" style={{ gap: 8, flexWrap: 'wrap' }}>
+                            <b>{item.descricao}</b>
+                            <span className={`small ${sitClass}`}>
+                              {item.situacaoDisciplina || 'CURSANDO'}
+                              {item.percentualFrequencia ? ` · ${item.percentualFrequencia}` : ''}
+                            </span>
+                          </div>
+                          <div className="small muted">
+                            {item.sigla ? `${item.sigla} · ` : ''}{item.professor || 'Docente não informado'}
+                          </div>
+                          {item.etapas.length > 0 && (
+                            <div className="row small" style={{ gap: 8, flexWrap: 'wrap' }}>
+                              {item.etapas.map((et) => (
+                                <span key={`${item.idDiario}-${et.sigla || et.descricao}`} className="chip">
+                                  {et.sigla || et.descricao}: <b>{et.nota !== null ? et.nota.toFixed(1) : '—'}</b>
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    )
+                  })
+                )}
+              </>
+            )}
+
+            {qaTab === 'horario' && (
+              <>
+                <div className="row between" style={{ gap: 8, flexWrap: 'wrap' }}>
+                  <b>Horário Individual {qaCache.period ? `(${qaCache.period.anoLetivo}/${qaCache.period.periodoLetivo})` : ''}</b>
+                  <a
+                    href="https://academico.ifes.edu.br/webapp/horario_individual"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="btn small"
+                  >
+                    ver no portal ↗
+                  </a>
+                </div>
+                {qaScheduleByDay.length === 0 ? (
+                  <div className="small muted">Nenhum horário oficial carregado. Clique em "Atualizar faltas" para sincronizar.</div>
+                ) : (
+                  qaScheduleByDay.map((dayGroup) => (
+                    <div key={dayGroup.diaSem} className="stack" style={{ gap: 6 }}>
+                      <div className="small muted" style={{ fontWeight: 600 }}>{dayGroup.label}</div>
+                      {dayGroup.slots.map((slot, idx) => (
+                        <div key={`${dayGroup.diaSem}-${slot.horaInicio}-${slot.siglaDisciplina}-${idx}`} className="faculty-item">
+                          <div className="grow">
+                            <b>{slot.descDisciplina}</b>
+                            <div className="small muted">
+                              {slot.horaInicio}–{slot.horaFinal} · {slot.descSala || slot.siglaSala || 'Sala não informada'}
+                              {slot.siglaTurma ? ` · ${slot.siglaTurma}` : ''}
+                              {slot.nomeProfessor ? ` · ${slot.nomeProfessor}` : ''}
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  ))
+                )}
+              </>
+            )}
+
+            {qaTab === 'atalhos' && (
+              <>
+                <b>Atalhos do Q-Acadêmico</b>
+                <div className="grid2">
+                  {QACADEMICO_SHORTCUTS.map((sc) => (
+                    <a
+                      key={sc.url}
+                      href={sc.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="btn small"
+                      style={{ justifyContent: 'space-between' }}
+                    >
+                      <span>{sc.label}</span>
+                      <span className="muted">↗</span>
+                    </a>
+                  ))}
+                </div>
+              </>
             )}
           </>
         ) : (
