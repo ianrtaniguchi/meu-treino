@@ -1010,12 +1010,76 @@ export interface ExecuteToolRuntimeOptions {
   userUid?: string | null
 }
 
+export const DEFAULT_ASSISTANT_TIMEOUT_MS = 45_000
+
 const REMINDER_TOOL_NAMES = new Set([
   'create_push_reminder',
   'list_push_reminders',
   'cancel_push_reminder',
 ])
 const FACULTY_TOOL_NAMES = new Set(['create_faculty_deadline', 'list_faculty_deadlines'])
+
+export function getToolStatusLabel(toolName: string): string {
+  if (AGENT_TOOL_NAMES.has(toolName)) return 'Executando ação no PC...'
+  if (CALENDAR_TOOL_NAMES.has(toolName)) {
+    return toolName === 'listar_eventos' ? 'Consultando agenda...' : 'Atualizando agenda...'
+  }
+  if (REMINDER_TOOL_NAMES.has(toolName)) return 'Configurando lembrete...'
+  if (FACULTY_TOOL_NAMES.has(toolName)) return 'Consultando prazos...'
+  if (toolName.startsWith('propose_')) return 'Preparando rascunho...'
+  return 'Consultando seus dados...'
+}
+
+async function fetchWorkerWithTimeout(
+  fetcher: typeof fetch,
+  url: string,
+  init: RequestInit,
+  timeoutMs: number,
+  networkErrorMessage: string,
+): Promise<Response> {
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null
+  let timedOut = false
+  let externalAbortHandler: (() => void) | null = null
+
+  if (controller && init.signal) {
+    if (init.signal.aborted) {
+      controller.abort()
+    } else {
+      externalAbortHandler = () => controller.abort()
+      init.signal.addEventListener('abort', externalAbortHandler, { once: true })
+    }
+  }
+
+  const effectiveTimeout =
+    Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : DEFAULT_ASSISTANT_TIMEOUT_MS
+
+  let timer: ReturnType<typeof setTimeout> | null = null
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      timedOut = true
+      controller?.abort()
+      reject(new Error('error: tempo limite esgotado ao aguardar o assistente (timeout). Tente novamente.'))
+    }, effectiveTimeout)
+  })
+
+  try {
+    const fetchPromise = fetcher(url, {
+      ...init,
+      ...(controller ? { signal: controller.signal } : {}),
+    }).catch((err) => {
+      if (timedOut || (err instanceof Error && err.name === 'AbortError')) {
+        throw new Error('error: tempo limite esgotado ao aguardar o assistente (timeout). Tente novamente.')
+      }
+      throw new Error(networkErrorMessage)
+    })
+    return await Promise.race([fetchPromise, timeoutPromise])
+  } finally {
+    if (timer !== null) clearTimeout(timer)
+    if (controller && init.signal && externalAbortHandler) {
+      init.signal.removeEventListener('abort', externalAbortHandler)
+    }
+  }
+}
 
 function normalizeStr(s: string): string {
   return s
@@ -1093,20 +1157,26 @@ export async function executeAssistantTool(
     if (!token) {
       throw new Error('Sessão não autenticada para acessar o agente autônomo.')
     }
-    const res = await fetcher(`${baseUrl}/chat`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        agent_action: {
-          tool: name,
-          args: rawArgs,
+    const res = await fetchWorkerWithTimeout(
+      fetcher,
+      `${baseUrl}/chat`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
         },
-      }),
-    })
-    const data = (await res.json()) as Record<string, any>
+        body: JSON.stringify({
+          agent_action: {
+            tool: name,
+            args: rawArgs,
+          },
+        }),
+      },
+      DEFAULT_ASSISTANT_TIMEOUT_MS,
+      'Falha de rede ao comunicar com o agente autônomo.',
+    )
+    const data = (await res.json().catch(() => ({}))) as Record<string, any>
     if (!res.ok) {
       return {
         dataLabel: `agente (${name})`,
@@ -1154,20 +1224,26 @@ export async function executeAssistantTool(
     if (!token) {
       throw new Error('Sessão não autenticada para acessar a agenda.')
     }
-    const res = await fetcher(`${baseUrl}/chat`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        calendar_action: {
-          tool: name,
-          args: rawArgs,
+    const res = await fetchWorkerWithTimeout(
+      fetcher,
+      `${baseUrl}/chat`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
         },
-      }),
-    })
-    const data = (await res.json()) as Record<string, any>
+        body: JSON.stringify({
+          calendar_action: {
+            tool: name,
+            args: rawArgs,
+          },
+        }),
+      },
+      DEFAULT_ASSISTANT_TIMEOUT_MS,
+      'Falha de rede ao consultar a agenda.',
+    )
+    const data = (await res.json().catch(() => ({}))) as Record<string, any>
     if (!res.ok || data.error) {
       return {
         dataLabel: `agenda (${name})`,
@@ -1217,20 +1293,26 @@ export async function executeAssistantTool(
     if (!token) {
       throw new Error('Sessão não autenticada para gerenciar lembretes push.')
     }
-    const res = await fetcher(`${baseUrl}/chat`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        reminder_action: {
-          tool: name,
-          args: rawArgs,
+    const res = await fetchWorkerWithTimeout(
+      fetcher,
+      `${baseUrl}/chat`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
         },
-      }),
-    })
-    const data = (await res.json()) as Record<string, any>
+        body: JSON.stringify({
+          reminder_action: {
+            tool: name,
+            args: rawArgs,
+          },
+        }),
+      },
+      DEFAULT_ASSISTANT_TIMEOUT_MS,
+      'Falha de rede ao acessar lembretes push.',
+    )
+    const data = (await res.json().catch(() => ({}))) as Record<string, any>
     if (!res.ok || data.error) {
       return {
         dataLabel: `lembretes push (${name})`,
@@ -1950,6 +2032,9 @@ export interface SendAssistantOptions {
   workerUrl?: string
   now?: Date
   userUid?: string | null
+  timeoutMs?: number
+  signal?: AbortSignal
+  onStatus?: (status: string) => void
 }
 
 /**
@@ -2036,16 +2121,24 @@ export async function sendAssistantTurn(
   ]
   const activeTools = getAssistantToolsForUser(options.userUid)
 
+  const timeoutMs = options.timeoutMs ?? DEFAULT_ASSISTANT_TIMEOUT_MS
   const dataSentLabels: string[] = ['mensagem da conversa']
   const collectedDrafts: AssistantDraft[] = []
   const collectedCalendarCards: CalendarCardItem[] = []
   const collectedReminderCards: PushReminderCardItem[] = []
+  let usedTools = false
+
+  options.onStatus?.('Pensando...')
 
   const MAX_TOOL_ROUNDS = 6
   for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
-    let res: Response
-    try {
-      res = await fetcher(`${baseUrl}/chat`, {
+    if (round > 0) {
+      options.onStatus?.('Elaborando resposta...')
+    }
+    const res = await fetchWorkerWithTimeout(
+      fetcher,
+      `${baseUrl}/chat`,
+      {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${token}`,
@@ -2058,23 +2151,25 @@ export async function sendAssistantTurn(
           temperature: 0.3,
           max_tokens: 800,
         }),
-      })
-    } catch {
-      throw new Error('error: falha de rede ao conectar ao Worker do assistente. Verifique sua internet ou a URL do Worker.')
-    }
+        signal: options.signal,
+      },
+      timeoutMs,
+      'error: falha de rede ao conectar ao Worker do assistente. Verifique sua internet ou a URL do Worker.',
+    )
 
     let payload: WorkerChatResponse = {}
     try {
       payload = (await res.json()) as WorkerChatResponse
     } catch {
-      // ignora erro de parse se corpo vier vazio
+      payload = {}
     }
 
     if (!res.ok) {
       throw new Error(mapHttpError(res.status, payload.error))
     }
 
-    if (Array.isArray(payload.agent_steps)) {
+    if (Array.isArray(payload.agent_steps) && payload.agent_steps.length > 0) {
+      usedTools = true
       for (const s of payload.agent_steps) {
         if (s && typeof s.tool === 'string') {
           dataSentLabels.push(`agente (${s.tool})`)
@@ -2084,12 +2179,28 @@ export async function sendAssistantTurn(
 
     const msg = payload.choices?.[0]?.message
     if (!msg) {
-      throw new Error('error: resposta vazia do assistente.')
+      throw new Error('error: resposta vazia do assistente. Tente novamente.')
     }
 
     const toolCalls = msg.tool_calls
     if (!toolCalls || toolCalls.length === 0) {
-      const finalText = extractFinalAssistantContent(msg) || 'Sem resposta adicional.'
+      const extracted = extractFinalAssistantContent(msg)
+      const hasInteractiveItems =
+        collectedDrafts.length > 0 ||
+        collectedCalendarCards.length > 0 ||
+        collectedReminderCards.length > 0
+      if (!extracted && !hasInteractiveItems) {
+        throw new Error(
+          usedTools
+            ? 'error: o assistente executou as consultas, mas retornou uma resposta vazia. Tente novamente.'
+            : 'error: resposta vazia do assistente. Tente novamente.',
+        )
+      }
+      const finalText =
+        extracted ||
+        (collectedDrafts.length > 0
+          ? 'Preparei o rascunho abaixo com base nos seus dados. Confira os detalhes e toque em confirmar para salvar.'
+          : 'Confira os itens abaixo.')
       return {
         id: uid(),
         role: 'assistant',
@@ -2102,6 +2213,7 @@ export async function sendAssistantTurn(
       }
     }
 
+    usedTools = true
     // Adiciona a mensagem do assistente com tool_calls (sem repassar reasoning) e executa cada ferramenta localmente sobre o Dexie
     apiMessages.push({
       role: 'assistant',
@@ -2110,6 +2222,7 @@ export async function sendAssistantTurn(
     })
 
     for (const tc of toolCalls) {
+      options.onStatus?.(getToolStatusLabel(tc.function.name))
       let parsedArgs: Record<string, unknown> = {}
       try {
         parsedArgs = tc.function.arguments ? (JSON.parse(tc.function.arguments) as Record<string, unknown>) : {}
@@ -2149,13 +2262,69 @@ export async function sendAssistantTurn(
     }
   }
 
+  options.onStatus?.('Finalizando resposta...')
+  const finalRes = await fetchWorkerWithTimeout(
+    fetcher,
+    `${baseUrl}/chat`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        messages: apiMessages,
+        tools: activeTools,
+        tool_choice: 'none',
+        temperature: 0.3,
+        max_tokens: 800,
+      }),
+      signal: options.signal,
+    },
+    timeoutMs,
+    'error: falha de rede ao concluir a resposta do assistente. Tente novamente.',
+  )
+  const finalPayload = (await finalRes.json().catch(() => ({}))) as WorkerChatResponse
+  const hasInteractiveItems =
+    collectedDrafts.length > 0 ||
+    collectedCalendarCards.length > 0 ||
+    collectedReminderCards.length > 0
+
+  if (!finalRes.ok) {
+    if (!hasInteractiveItems) {
+      throw new Error(mapHttpError(finalRes.status, finalPayload.error))
+    }
+    return {
+      id: uid(),
+      role: 'assistant',
+      content:
+        collectedDrafts.length > 0
+          ? 'Preparei o rascunho abaixo com base nos seus dados. Confira os detalhes e toque em confirmar para salvar.'
+          : 'Confira os itens abaixo.',
+      createdAt: Date.now(),
+      dataSent: [...new Set(dataSentLabels)],
+      drafts: collectedDrafts.length > 0 ? collectedDrafts : undefined,
+      calendarCards: collectedCalendarCards.length > 0 ? collectedCalendarCards : undefined,
+      reminderCards: collectedReminderCards.length > 0 ? collectedReminderCards : undefined,
+    }
+  }
+
+  const finalMsg = finalPayload.choices?.[0]?.message
+  const extractedFinal = finalMsg ? extractFinalAssistantContent(finalMsg) : ''
+  if (!extractedFinal && !hasInteractiveItems) {
+    throw new Error(
+      'error: o assistente consultou as ferramentas, mas retornou uma resposta vazia. Tente novamente.',
+    )
+  }
+
   return {
     id: uid(),
     role: 'assistant',
     content:
-      collectedDrafts.length > 0
+      extractedFinal ||
+      (collectedDrafts.length > 0
         ? 'Preparei o rascunho abaixo com base nos seus dados. Confira os detalhes e toque em confirmar para salvar.'
-        : 'Consulta concluída.',
+        : 'Confira os itens abaixo.'),
     createdAt: Date.now(),
     dataSent: [...new Set(dataSentLabels)],
     drafts: collectedDrafts.length > 0 ? collectedDrafts : undefined,
@@ -2179,20 +2348,26 @@ export async function cancelPushReminderCard(
     throw new Error('error: entre na sua conta em Configurações para cancelar o lembrete.')
   }
 
-  const res = await fetcher(`${baseUrl}/chat`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${token}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      reminder_action: {
-        tool: 'cancel_push_reminder',
-        args: { id: card.reminder.id },
+  const res = await fetchWorkerWithTimeout(
+    fetcher,
+    `${baseUrl}/chat`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
       },
-    }),
-  })
-  const data = (await res.json()) as Record<string, any>
+      body: JSON.stringify({
+        reminder_action: {
+          tool: 'cancel_push_reminder',
+          args: { id: card.reminder.id },
+        },
+      }),
+    },
+    options.timeoutMs ?? DEFAULT_ASSISTANT_TIMEOUT_MS,
+    'error: falha de rede ao cancelar lembrete. Tente novamente.',
+  )
+  const data = (await res.json().catch(() => ({}))) as Record<string, any>
   if (!res.ok || data.error) {
     throw new Error(data.error || `Falha ao cancelar lembrete (HTTP ${res.status}).`)
   }
@@ -2218,25 +2393,31 @@ export async function confirmCalendarCard(
     throw new Error('error: entre na sua conta em Configurações para confirmar na agenda.')
   }
 
-  const res = await fetcher(`${baseUrl}/chat`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${token}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      calendar_action: {
-        tool: card.pendingAction.tool,
-        args: {
-          id: card.pendingAction.id,
-          ...(card.pendingAction.campos ? { campos: card.pendingAction.campos } : {}),
-          confirmado: 'confirmado',
-        },
+  const res = await fetchWorkerWithTimeout(
+    fetcher,
+    `${baseUrl}/chat`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
       },
-    }),
-  })
+      body: JSON.stringify({
+        calendar_action: {
+          tool: card.pendingAction.tool,
+          args: {
+            id: card.pendingAction.id,
+            ...(card.pendingAction.campos ? { campos: card.pendingAction.campos } : {}),
+            confirmado: 'confirmado',
+          },
+        },
+      }),
+    },
+    options.timeoutMs ?? DEFAULT_ASSISTANT_TIMEOUT_MS,
+    'error: falha de rede ao confirmar evento na agenda. Tente novamente.',
+  )
 
-  const data = (await res.json()) as Record<string, any>
+  const data = (await res.json().catch(() => ({}))) as Record<string, any>
   if (!res.ok || data.error) {
     throw new Error(data.error || `Falha ao confirmar evento (HTTP ${res.status}).`)
   }

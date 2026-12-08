@@ -1,5 +1,5 @@
 import { useLiveQuery } from 'dexie-react-hooks'
-import { useContext, useEffect, useRef, useState } from 'react'
+import { Fragment, useContext, useEffect, useRef, useState } from 'react'
 import { OWNER_UID } from '../assistantConfig'
 import { uid } from '../data/db'
 import { ChromeNavContext, PromptTitle } from '../components/TerminalChrome'
@@ -50,39 +50,275 @@ const MEAL_LABELS: Record<string, string> = {
   lanche: 'lanche',
 }
 
-const QUICK_PROMPTS = [
-  'Como foi minha semana de treinos e dieta?',
-  'Qual minha evolução na barra fixa e flexões?',
-  'Como está a evolução do meu peso nos últimos 30 dias?',
-]
+export type AssistantRetryPayload =
+  | { kind: 'text'; text: string; userMsg: ChatTurnMessage; priorHistory: ChatTurnMessage[] }
+  | { kind: 'photo'; file: File; text: string; userMsg: ChatTurnMessage; priorHistory: ChatTurnMessage[] }
+  | {
+      kind: 'video'
+      file: File
+      frames: Blob[]
+      text: string
+      userMsg: ChatTurnMessage
+      priorHistory: ChatTurnMessage[]
+    }
+
+export interface AssistantFailedTurn {
+  id: string
+  message: string
+  retryPayload: AssistantRetryPayload
+}
+
+export function formatAssistantErrorMessage(raw: unknown): string {
+  const text = (raw instanceof Error ? raw.message : String(raw ?? '')).trim()
+  const cleaned = text.replace(/^error:\s*/i, '').trim()
+  if (!cleaned) {
+    return 'Não foi possível obter resposta do assistente. Tente novamente.'
+  }
+  return cleaned.charAt(0).toUpperCase() + cleaned.slice(1)
+}
+
+export function mergeVisibleMessages(
+  history: ChatTurnMessage[],
+  pendingUserMsg: ChatTurnMessage | null,
+): ChatTurnMessage[] {
+  if (!pendingUserMsg) return history
+  if (history.some((m) => m.id === pendingUserMsg.id)) return history
+  return [...history, pendingUserMsg]
+}
+
+export function computeIsNearBottom(
+  metrics: { scrollHeight: number; scrollTop: number; clientHeight: number },
+  threshold = 72,
+): boolean {
+  return metrics.scrollHeight - metrics.scrollTop - metrics.clientHeight <= threshold
+}
 
 function fallbackSuggestions(now = new Date(), workoutLogged = false, _mealsLogged = 0): string[] {
   const hour = now.getHours()
-  if (hour < 10) return ['Qual treino faço hoje?', 'Registrar meu café', 'Criar lembrete de água', 'Como está meu peso?']
-  if (hour < 15) return ['Registrar meu almoço', 'Quanto falta de proteína hoje?', workoutLogged ? 'Como foi meu treino hoje?' : 'Qual treino faço hoje?', 'Criar lembrete de água']
-  if (hour < 18) return ['Registrar meu lanche', 'Quanto falta de proteína hoje?', workoutLogged ? 'Revisar meu treino' : 'Qual treino faço hoje?', 'Criar lembrete de treino']
-  return ['Registrar meu jantar', workoutLogged ? 'Como foi meu treino hoje?' : 'Qual treino faço hoje?', 'Quanto falta de proteína hoje?', 'Criar lembrete de amanhã']
+  if (hour < 10) return ['Vou treinar agora', 'Registrar meu café', 'Criar lembrete de água', 'Como está meu peso?']
+  if (hour < 15) return ['Vou registrar meu almoço', 'Quanto falta de proteína hoje?', workoutLogged ? 'Como foi meu treino hoje?' : 'Vou treinar agora', 'Criar lembrete de água']
+  if (hour < 18) return ['Registrar meu lanche', 'Quanto falta de proteína hoje?', workoutLogged ? 'Revisar meu treino' : 'Vou treinar agora', 'Criar lembrete de treino']
+  return ['Vou registrar meu jantar', workoutLogged ? 'Como foi meu treino hoje?' : 'Vou treinar agora', 'Quanto falta de proteína hoje?', 'Criar lembrete de amanhã']
 }
 
-function AssistantMarkdown({ content }: { content: string }) {
-  const lines = content.split(/\r?\n/)
-  return (
-    <div className="assistant-markdown">
-      {lines.map((line, index) => {
-        const isList = /^\s*[-*]\s+/.test(line)
-        const clean = isList ? line.replace(/^\s*[-*]\s+/, '') : line
-        const parts = clean.split(/(\*\*[^*]+\*\*)/g)
-        const rendered = parts.map((part, partIndex) =>
-          part.startsWith('**') && part.endsWith('**')
-            ? <strong key={partIndex}>{part.slice(2, -2)}</strong>
-            : part,
+function renderInlineMarkdown(text: string): Array<string | JSX.Element> {
+  const tokens = text.split(/(\*\*[^*]+\*\*|`[^`]+`|\*[^*\n]+\*)/g)
+  return tokens.map((part, idx) => {
+    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+      return <strong key={idx}>{part.slice(2, -2)}</strong>
+    }
+    if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
+      return <code className="assistant-md-inline-code" key={idx}>{part.slice(1, -1)}</code>
+    }
+    if (part.startsWith('*') && part.endsWith('*') && part.length > 2) {
+      return <em key={idx}>{part.slice(1, -1)}</em>
+    }
+    return part
+  })
+}
+
+export function AssistantMarkdown({ content }: { content: string }) {
+  const blocks = content.split(/(```[\s\S]*?```)/g)
+  const nodes: JSX.Element[] = []
+
+  blocks.forEach((block, blockIndex) => {
+    if (!block) return
+    if (block.startsWith('```') && block.endsWith('```') && block.length >= 6) {
+      const inner = block.slice(3, -3).replace(/^[a-zA-Z0-9_-]+\r?\n/, '').trimEnd()
+      nodes.push(
+        <pre className="assistant-md-code" key={`code-${blockIndex}`}>
+          <code>{inner}</code>
+        </pre>,
+      )
+      return
+    }
+
+    const lines = block.split(/\r?\n/)
+    let paragraphLines: string[] = []
+    let listItems: Array<{ marker: string; ordered: boolean; text: string }> = []
+
+    const flushParagraph = (keySuffix: string) => {
+      if (paragraphLines.length === 0) return
+      nodes.push(
+        <p className="assistant-md-p" key={`p-${blockIndex}-${keySuffix}`}>
+          {paragraphLines.map((line, i) => (
+            <Fragment key={i}>
+              {i > 0 && <br />}
+              {renderInlineMarkdown(line)}
+            </Fragment>
+          ))}
+        </p>,
+      )
+      paragraphLines = []
+    }
+
+    const flushList = (keySuffix: string) => {
+      if (listItems.length === 0) return
+      nodes.push(
+        <div className="assistant-md-list" key={`list-${blockIndex}-${keySuffix}`}>
+          {listItems.map((item, i) => (
+            <div className={`assistant-markdown-list${item.ordered ? ' is-ordered' : ''}`} key={i}>
+              <span className="assistant-md-marker">{item.marker}</span>
+              <span>{renderInlineMarkdown(item.text)}</span>
+            </div>
+          ))}
+        </div>,
+      )
+      listItems = []
+    }
+
+    lines.forEach((line, lineIndex) => {
+      const trimmed = line.trim()
+      if (!trimmed) {
+        flushParagraph(`gap-${lineIndex}`)
+        flushList(`gap-${lineIndex}`)
+        return
+      }
+
+      const headingMatch = trimmed.match(/^(#{1,3})\s+(.+)$/)
+      if (headingMatch) {
+        flushParagraph(`h-${lineIndex}`)
+        flushList(`h-${lineIndex}`)
+        nodes.push(
+          <div className="assistant-md-heading" key={`h-${blockIndex}-${lineIndex}`}>
+            {renderInlineMarkdown(headingMatch[2])}
+          </div>,
         )
-        if (isList) return <div className="assistant-markdown-list" key={index}><span>•</span><span>{rendered}</span></div>
-        if (!clean) return <div className="assistant-markdown-break" key={index} />
-        return <div key={index}>{rendered}</div>
-      })}
+        return
+      }
+
+      const bulletMatch = line.match(/^\s*[-*•]\s+(.+)$/)
+      if (bulletMatch) {
+        flushParagraph(`ul-${lineIndex}`)
+        if (listItems.length > 0 && listItems[0].ordered) flushList(`ul-switch-${lineIndex}`)
+        listItems.push({ marker: '•', ordered: false, text: bulletMatch[1] })
+        return
+      }
+
+      const orderedMatch = line.match(/^\s*(\d+\.)\s+(.+)$/)
+      if (orderedMatch) {
+        flushParagraph(`ol-${lineIndex}`)
+        if (listItems.length > 0 && !listItems[0].ordered) flushList(`ol-switch-${lineIndex}`)
+        listItems.push({ marker: orderedMatch[1], ordered: true, text: orderedMatch[2] })
+        return
+      }
+
+      flushList(`p-${lineIndex}`)
+      paragraphLines.push(line)
+    })
+
+    flushParagraph('end')
+    flushList('end')
+  })
+
+  return <div className="assistant-markdown">{nodes}</div>
+}
+
+export function AssistantTypingBubble({ label = 'Pensando...' }: { label?: string }) {
+  return (
+    <div className="assistant-message-row assistant" data-testid="assistant-loading-row">
+      <div
+        className="assistant-bubble assistant assistant-typing-bubble"
+        role="status"
+        aria-live="polite"
+        aria-label={label}
+      >
+        <div className="assistant-typing-dots" aria-hidden="true">
+          <span />
+          <span />
+          <span />
+        </div>
+        <span className="assistant-typing-label">{label}</span>
+      </div>
     </div>
   )
+}
+
+export function AssistantErrorBubble({
+  message,
+  onRetry,
+  disabled = false,
+}: {
+  message: string
+  onRetry?: () => void
+  disabled?: boolean
+}) {
+  return (
+    <div className="assistant-message-row assistant" data-testid="assistant-error-row">
+      <div className="assistant-bubble assistant assistant-bubble-error" role="alert">
+        <div className="assistant-error-text">{message}</div>
+        {onRetry && (
+          <div className="assistant-error-actions">
+            <button
+              type="button"
+              className="assistant-retry-button"
+              disabled={disabled}
+              onClick={onRetry}
+            >
+              <Icon name="refresh" />
+              <span>Tentar novamente</span>
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
+export interface RunTextTurnParams {
+  text: string
+  userMsg: ChatTurnMessage
+  priorHistory: ChatTurnMessage[]
+  activeUid: string | null
+  isRetry?: boolean
+  inFlightRef: { current: boolean }
+  onStart: (userMsg: ChatTurnMessage) => void
+  onStatus: (status: string) => void
+  onSuccess: (reply: ChatTurnMessage) => void
+  onError: (failed: AssistantFailedTurn) => void
+  onFinally: () => void
+  saveHistory?: typeof saveAssistantHistory
+  sendTurn?: typeof sendAssistantTurn
+}
+
+export async function runTextTurnWithGuard(params: RunTextTurnParams): Promise<boolean> {
+  if (params.inFlightRef.current) return false
+  params.inFlightRef.current = true
+  params.onStart(params.userMsg)
+
+  const saveFn = params.saveHistory ?? saveAssistantHistory
+  const sendFn = params.sendTurn ?? sendAssistantTurn
+  const nextHistory = params.priorHistory.some((m) => m.id === params.userMsg.id)
+    ? params.priorHistory
+    : [...params.priorHistory, params.userMsg]
+
+  try {
+    if (!params.isRetry) {
+      await saveFn(nextHistory, params.activeUid)
+    }
+    const reply = await sendFn(params.text, params.priorHistory, {
+      userUid: params.activeUid,
+      onStatus: params.onStatus,
+    })
+    await saveFn([...nextHistory, reply], params.activeUid)
+    params.onSuccess(reply)
+    return true
+  } catch (error) {
+    params.onError({
+      id: uid(),
+      message: formatAssistantErrorMessage(error),
+      retryPayload: {
+        kind: 'text',
+        text: params.text,
+        userMsg: params.userMsg,
+        priorHistory: params.priorHistory,
+      },
+    })
+    return false
+  } finally {
+    params.inFlightRef.current = false
+    params.onFinally()
+  }
 }
 
 export default function Assistente() {
@@ -99,8 +335,11 @@ export default function Assistente() {
 
   const [input, setInput] = useState('')
   const [busy, setBusy] = useState(false)
+  const [loadingStatus, setLoadingStatus] = useState('Pensando...')
+  const [pendingUserMsg, setPendingUserMsg] = useState<ChatTurnMessage | null>(null)
+  const [failedTurn, setFailedTurn] = useState<AssistantFailedTurn | null>(null)
   const [err, setErr] = useState('')
-  const [suggestions, setSuggestions] = useState<string[]>(QUICK_PROMPTS)
+  const [suggestions, setSuggestions] = useState<string[]>(() => fallbackSuggestions())
   const [selectedPhoto, setSelectedPhoto] = useState<File | null>(null)
   const [photoPreview, setPhotoPreview] = useState<string | null>(null)
   const [selectedVideo, setSelectedVideo] = useState<File | null>(null)
@@ -115,23 +354,44 @@ export default function Assistente() {
   const [autoTts, setAutoTts] = useState<boolean>(() => isAutoTtsEnabled())
   const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null)
   const [speakingStatus, setSpeakingStatus] = useState<'idle' | 'loading' | 'playing'>('idle')
+  const [showScrollDown, setShowScrollDown] = useState(false)
+
+  const inFlightRef = useRef<boolean>(false)
   const recorderRef = useRef<ActiveAudioRecorder | null>(null)
   const photoInputRef = useRef<HTMLInputElement | null>(null)
   const galleryInputRef = useRef<HTMLInputElement | null>(null)
   const videoInputRef = useRef<HTMLInputElement | null>(null)
-  const chatBottomRef = useRef<HTMLDivElement | null>(null)
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null)
+  const messagesContainerRef = useRef<HTMLDivElement | null>(null)
+  const isNearBottomRef = useRef<boolean>(true)
+  const forceScrollOnNextUpdateRef = useRef<boolean>(false)
   const didInitialScrollRef = useRef<boolean>(false)
 
-  const scrollToChatBottom = (behavior: ScrollBehavior = 'smooth') => {
+  const displayMessages = mergeVisibleMessages(history, pendingUserMsg)
+
+  const scrollToBottom = (behavior: ScrollBehavior = 'smooth') => {
     if (typeof window === 'undefined') return
     window.requestAnimationFrame(() => {
-      if (chatBottomRef.current && typeof chatBottomRef.current.scrollIntoView === 'function') {
-        chatBottomRef.current.scrollIntoView({ behavior, block: 'end' })
+      const el = messagesContainerRef.current
+      if (!el) return
+      if (typeof el.scrollTo === 'function') {
+        el.scrollTo({ top: el.scrollHeight, behavior })
       } else {
-        const docEl = document.scrollingElement || document.documentElement
-        window.scrollTo({ top: docEl.scrollHeight, behavior })
+        el.scrollTop = el.scrollHeight
       }
     })
+  }
+
+  const handleMessagesScroll = () => {
+    const el = messagesContainerRef.current
+    if (!el) return
+    const near = computeIsNearBottom({
+      scrollHeight: el.scrollHeight,
+      scrollTop: el.scrollTop,
+      clientHeight: el.clientHeight,
+    })
+    isNearBottomRef.current = near
+    setShowScrollDown(!near && (displayMessages.length > 0 || busy || Boolean(failedTurn)))
   }
 
   useEffect(() => {
@@ -139,6 +399,13 @@ export default function Assistente() {
       stopAssistantSpeech()
     }
   }, [])
+
+  // Limpa pendingUserMsg automaticamente assim que o histórico persistido já incluir a mensagem
+  useEffect(() => {
+    if (pendingUserMsg && history.some((m) => m.id === pendingUserMsg.id)) {
+      setPendingUserMsg(null)
+    }
+  }, [history, pendingUserMsg])
 
   const handleSpeakMessage = (msgId: string, content: string) => {
     if (speakingMsgId === msgId && speakingStatus !== 'idle') {
@@ -163,7 +430,7 @@ export default function Assistente() {
       onError: (msg) => {
         setSpeakingMsgId(null)
         setSpeakingStatus('idle')
-        setErr(msg)
+        setErr(formatAssistantErrorMessage(msg))
       },
     })
   }
@@ -180,50 +447,87 @@ export default function Assistente() {
     toast(next ? 'Voz JARVIS automática ativada' : 'Voz JARVIS automática desativada')
   }
 
-  // Auto-scroll ao montar a aba, ao enviar mensagem, ao receber resposta da IA e ao abrir teclado mobile
+  // Auto-scroll suave somente quando abre no fim, envia nova mensagem ou já está perto do fundo
   useEffect(() => {
-    if (history.length === 0 && !busy) return
-    const behavior: ScrollBehavior = didInitialScrollRef.current ? 'smooth' : 'auto'
-    didInitialScrollRef.current = true
-    scrollToChatBottom(behavior)
-  }, [history.length, busy, voiceState])
+    if (displayMessages.length === 0 && !busy && !failedTurn) {
+      setShowScrollDown(false)
+      return
+    }
+    if (!didInitialScrollRef.current) {
+      didInitialScrollRef.current = true
+      isNearBottomRef.current = true
+      scrollToBottom('auto')
+      return
+    }
+    if (forceScrollOnNextUpdateRef.current || isNearBottomRef.current) {
+      forceScrollOnNextUpdateRef.current = false
+      isNearBottomRef.current = true
+      setShowScrollDown(false)
+      scrollToBottom('smooth')
+    }
+  }, [displayMessages.length, busy, failedTurn?.id])
 
+  // Ajuste seguro para teclado virtual no mobile/PWA sem puxar a página para cima
   useEffect(() => {
-    scrollToChatBottom('auto')
-    const vv = typeof window !== 'undefined' ? window.visualViewport : null
-    if (!vv) return
+    if (typeof window === 'undefined') return
+    const vv = window.visualViewport
+    let maxSeenHeight = vv ? vv.height : window.innerHeight
     let prevKeyboardOpen = false
-    const onViewportResize = () => {
-      const keyboardOffset = Math.max(
-        0,
-        window.innerHeight - vv.height - vv.offsetTop,
+
+    const updateViewportLayout = () => {
+      const currentVvHeight = vv ? vv.height : window.innerHeight
+      const currentVvOffsetTop = vv ? vv.offsetTop : 0
+      if (currentVvHeight > maxSeenHeight) {
+        maxSeenHeight = currentVvHeight
+      }
+      const keyboardOffset = Math.max(0, window.innerHeight - currentVvHeight - currentVvOffsetTop)
+      const activeEl = document.activeElement
+      const isComposerFocused = Boolean(
+        activeEl && typeof (activeEl as Element).closest === 'function' && (activeEl as Element).closest('.assistant-composer'),
       )
-      const keyboardOpen = keyboardOffset > 40
-      document.documentElement.style.setProperty(
-        '--assistant-composer-bottom',
-        keyboardOpen
-          ? `${keyboardOffset + 8}px`
-          : `calc(8px + var(--tabbar-h))`,
-      )
-      document.documentElement.style.setProperty(
-        '--assistant-composer-clearance',
-        keyboardOpen
-          ? '0px'
-          : 'calc(env(safe-area-inset-bottom, 0px) + 24px)',
-      )
-      if (keyboardOpen && !prevKeyboardOpen) {
-        scrollToChatBottom('smooth')
+      const isCoarsePointer =
+        typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches
+      const shrunkContentMode =
+        isCoarsePointer && isComposerFocused && maxSeenHeight - currentVvHeight > 120
+      const keyboardOpen = keyboardOffset > 40 || shrunkContentMode
+
+      if (keyboardOffset > 40) {
+        document.documentElement.style.setProperty('--assistant-vv-height', `${Math.round(currentVvHeight)}px`)
+      } else {
+        document.documentElement.style.removeProperty('--assistant-vv-height')
+      }
+
+      if (keyboardOpen) {
+        document.documentElement.setAttribute('data-assistant-keyboard', 'open')
+        document.documentElement.style.setProperty('--assistant-footer-bottom', '8px')
+        if (window.scrollY > 0) {
+          window.scrollTo(0, 0)
+        }
+        if (!prevKeyboardOpen && isNearBottomRef.current) {
+          scrollToBottom('auto')
+        }
+      } else {
+        document.documentElement.removeAttribute('data-assistant-keyboard')
+        document.documentElement.style.removeProperty('--assistant-footer-bottom')
       }
       prevKeyboardOpen = keyboardOpen
     }
-    onViewportResize()
-    vv.addEventListener('resize', onViewportResize)
-    vv.addEventListener('scroll', onViewportResize)
+
+    updateViewportLayout()
+    vv?.addEventListener('resize', updateViewportLayout)
+    vv?.addEventListener('scroll', updateViewportLayout)
+    window.addEventListener('resize', updateViewportLayout)
+    document.addEventListener('focusin', updateViewportLayout)
+    document.addEventListener('focusout', updateViewportLayout)
     return () => {
-      vv.removeEventListener('resize', onViewportResize)
-      vv.removeEventListener('scroll', onViewportResize)
-      document.documentElement.style.removeProperty('--assistant-composer-bottom')
-      document.documentElement.style.removeProperty('--assistant-composer-clearance')
+      vv?.removeEventListener('resize', updateViewportLayout)
+      vv?.removeEventListener('scroll', updateViewportLayout)
+      window.removeEventListener('resize', updateViewportLayout)
+      document.removeEventListener('focusin', updateViewportLayout)
+      document.removeEventListener('focusout', updateViewportLayout)
+      document.documentElement.removeAttribute('data-assistant-keyboard')
+      document.documentElement.style.removeProperty('--assistant-vv-height')
+      document.documentElement.style.removeProperty('--assistant-footer-bottom')
     }
   }, [])
 
@@ -273,7 +577,6 @@ export default function Assistente() {
       return
     }
     let active = true
-    setSuggestions([])
     void fetchAssistantSuggestions(activeUid, {
       lastMessages: history.slice(-4).map((message) => ({
         role: message.role,
@@ -281,25 +584,33 @@ export default function Assistente() {
       })),
     })
       .then((items) => {
-        if (active) setSuggestions(items)
+        if (active && items.length > 0) setSuggestions(items)
       })
       .catch(() => {
         if (!active) return
-        setSuggestions(fallbackSuggestions())
+        setSuggestions((prev) => (prev.length > 0 ? prev : fallbackSuggestions()))
       })
     return () => {
       active = false
     }
-  }, [activeUid, canUse, history.length, busy])
+  }, [activeUid, canUse, history.length])
+
+  const resetTextareaHeight = () => {
+    if (textareaRef.current) {
+      textareaRef.current.style.height = 'auto'
+    }
+  }
 
   const handlePhotoSelection = (file?: File) => {
     if (!file) return
     setSelectedVideo(null)
     setVideoPreview(null)
+    setVideoFrames([])
     setSelectedPhoto(file)
     setPhotoPreview(URL.createObjectURL(file))
     setErr('')
     if (photoInputRef.current) photoInputRef.current.value = ''
+    if (galleryInputRef.current) galleryInputRef.current.value = ''
   }
 
   const handleVideoSelection = async (file?: File) => {
@@ -317,22 +628,29 @@ export default function Assistente() {
     } catch (error) {
       setSelectedVideo(null)
       setVideoPreview(null)
-      const message = error instanceof Error ? error.message : 'Não consegui processar o vídeo.'
-      setErr(message.startsWith('error:') ? message : `error: ${message}`)
+      setVideoFrames([])
+      setErr(formatAssistantErrorMessage(error))
     }
   }
 
-  const handleSendPhoto = async () => {
-    if (!selectedPhoto || !canUse || busy || !activeUid) return
-    const text = input.trim()
-    if (containsFinancialIdentifier(text)) {
-      setErr('error: não envie números de cartão, banco ou conta ao assistente.')
-      return
-    }
+  const executePhotoRequest = async (
+    file: File,
+    text: string,
+    userMessage: ChatTurnMessage,
+    priorHistory: ChatTurnMessage[],
+  ) => {
+    if (inFlightRef.current || busy || !canUse || !activeUid) return
+    inFlightRef.current = true
     setErr('')
+    setFailedTurn(null)
+    setPendingUserMsg(userMessage)
+    setLoadingStatus('Analisando imagem...')
+    isNearBottomRef.current = true
+    forceScrollOnNextUpdateRef.current = true
     setBusy(true)
+
     try {
-      const analysis = await analyzeAssistantPhoto(selectedPhoto, text)
+      const analysis = await analyzeAssistantPhoto(file, text)
       let draft: MealDraft | ExpenseDraft | EventDraft | null = null
       let replyText = analysis.message || 'Não consegui identificar dados suficientes para uma proposta.'
 
@@ -373,12 +691,6 @@ export default function Assistente() {
         replyText = 'Identifiquei um compromisso. Revise os detalhes e confirme para criar o evento na agenda.'
       }
 
-      const userMessage: ChatTurnMessage = {
-        id: `u-${Date.now()}`,
-        role: 'user',
-        content: text || 'Foto enviada para análise.',
-        createdAt: Date.now(),
-      }
       const assistantMessage: ChatTurnMessage = {
         id: uid(),
         role: 'assistant',
@@ -387,36 +699,84 @@ export default function Assistente() {
         dataSent: ['foto processada temporariamente no Worker'],
         drafts: draft ? [draft] : undefined,
       }
-      await saveAssistantHistory([...history, userMessage, assistantMessage], activeUid)
+      await saveAssistantHistory([...priorHistory, userMessage, assistantMessage], activeUid)
+      setPendingUserMsg(null)
       if (autoTts && assistantMessage.content.trim()) {
         handleSpeakMessage(assistantMessage.id, assistantMessage.content)
       }
       setInput('')
+      resetTextareaHeight()
       setSelectedPhoto(null)
       setPhotoPreview(null)
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Falha ao analisar a foto.'
-      setErr(message.startsWith('error:') ? message : `error: ${message}`)
+      setFailedTurn({
+        id: uid(),
+        message: formatAssistantErrorMessage(error),
+        retryPayload: {
+          kind: 'photo',
+          file,
+          text,
+          userMsg: userMessage,
+          priorHistory,
+        },
+      })
     } finally {
+      inFlightRef.current = false
       setBusy(false)
+      setLoadingStatus('Pensando...')
     }
   }
 
-  const handleSendVideo = async () => {
-    if (!selectedVideo || videoFrames.length === 0 || !canUse || busy || !activeUid) return
+  const handleSendPhoto = async () => {
+    if (!selectedPhoto || !canUse || busy || inFlightRef.current || !activeUid) return
     const text = input.trim()
+    if (containsFinancialIdentifier(text)) {
+      setErr('Não envie números de cartão, banco ou conta ao assistente.')
+      return
+    }
+    const userMessage: ChatTurnMessage = {
+      id: `u-${uid()}`,
+      role: 'user',
+      content: text || 'Foto enviada para análise.',
+      createdAt: Date.now(),
+    }
+    const priorHistory = [...history]
+    setInput('')
+    resetTextareaHeight()
+    setSelectedPhoto(null)
+    setPhotoPreview(null)
+    await executePhotoRequest(selectedPhoto, text, userMessage, priorHistory)
+  }
+
+  const executeVideoRequest = async (
+    file: File,
+    frames: Blob[],
+    text: string,
+    userMessage: ChatTurnMessage,
+    priorHistory: ChatTurnMessage[],
+  ) => {
+    if (inFlightRef.current || busy || !canUse || !activeUid) return
+    inFlightRef.current = true
     setErr('')
+    setFailedTurn(null)
+    setPendingUserMsg(userMessage)
+    setLoadingStatus('Analisando vídeo...')
+    isNearBottomRef.current = true
+    forceScrollOnNextUpdateRef.current = true
     setBusy(true)
+
     try {
-      const images = await Promise.all(videoFrames.map((frame) => {
-        const url = URL.createObjectURL(frame)
-        return new Promise<HTMLImageElement>((resolve, reject) => {
-          const img = new Image()
-          img.onload = () => resolve(img)
-          img.onerror = () => reject(new Error('Não consegui preparar os frames do vídeo.'))
-          img.src = url
-        }).finally(() => URL.revokeObjectURL(url))
-      }))
+      const images = await Promise.all(
+        frames.map((frame) => {
+          const url = URL.createObjectURL(frame)
+          return new Promise<HTMLImageElement>((resolve, reject) => {
+            const img = new Image()
+            img.onload = () => resolve(img)
+            img.onerror = () => reject(new Error('Não consegui preparar os frames do vídeo.'))
+            img.src = url
+          }).finally(() => URL.revokeObjectURL(url))
+        }),
+      )
       const columns = images.length <= 2 ? images.length : 2
       const rows = Math.ceil(images.length / columns)
       const cellWidth = 480
@@ -445,12 +805,6 @@ export default function Assistente() {
         collage,
         text || 'Analise estes frames extraídos de um vídeo.',
       )
-      const userMessage: ChatTurnMessage = {
-        id: `u-${Date.now()}`,
-        role: 'user',
-        content: text || 'Vídeo enviado para análise.',
-        createdAt: Date.now(),
-      }
       const assistantMessage: ChatTurnMessage = {
         id: uid(),
         role: 'assistant',
@@ -458,75 +812,156 @@ export default function Assistente() {
         createdAt: Date.now(),
         dataSent: ['3–5 frames do vídeo processados temporariamente'],
       }
-      await saveAssistantHistory([...history, userMessage, assistantMessage], activeUid)
+      await saveAssistantHistory([...priorHistory, userMessage, assistantMessage], activeUid)
+      setPendingUserMsg(null)
       if (autoTts && assistantMessage.content.trim()) {
         handleSpeakMessage(assistantMessage.id, assistantMessage.content)
       }
-      setInput('')
-      setSelectedVideo(null)
-      setVideoPreview(null)
-      setVideoFrames([])
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Falha ao analisar o vídeo.'
-      setErr(message.startsWith('error:') ? message : `error: ${message}`)
+      setFailedTurn({
+        id: uid(),
+        message: formatAssistantErrorMessage(error),
+        retryPayload: {
+          kind: 'video',
+          file,
+          frames,
+          text,
+          userMsg: userMessage,
+          priorHistory,
+        },
+      })
     } finally {
+      inFlightRef.current = false
       setBusy(false)
+      setLoadingStatus('Pensando...')
     }
   }
 
+  const handleSendVideo = async () => {
+    if (!selectedVideo || videoFrames.length === 0 || !canUse || busy || inFlightRef.current || !activeUid) return
+    const text = input.trim()
+    const userMessage: ChatTurnMessage = {
+      id: `u-${uid()}`,
+      role: 'user',
+      content: text || 'Vídeo enviado para análise.',
+      createdAt: Date.now(),
+    }
+    const priorHistory = [...history]
+    const framesSnapshot = [...videoFrames]
+    const fileSnapshot = selectedVideo
+    setInput('')
+    resetTextareaHeight()
+    setSelectedVideo(null)
+    setVideoPreview(null)
+    setVideoFrames([])
+    await executeVideoRequest(fileSnapshot, framesSnapshot, text, userMessage, priorHistory)
+  }
+
+  const executeTextRequest = async (
+    text: string,
+    userMsg: ChatTurnMessage,
+    priorHistory: ChatTurnMessage[],
+    isRetry = false,
+  ) => {
+    if (inFlightRef.current || busy) return
+    await runTextTurnWithGuard({
+      text,
+      userMsg,
+      priorHistory,
+      activeUid,
+      isRetry,
+      inFlightRef,
+      onStart: (msg) => {
+        setErr('')
+        setFailedTurn(null)
+        setPendingUserMsg(msg)
+        setLoadingStatus('Pensando...')
+        isNearBottomRef.current = true
+        forceScrollOnNextUpdateRef.current = true
+        setBusy(true)
+      },
+      onStatus: (status) => setLoadingStatus(status),
+      onSuccess: (reply) => {
+        setPendingUserMsg(null)
+        if (autoTts && reply.content.trim()) {
+          handleSpeakMessage(reply.id, reply.content)
+        }
+      },
+      onError: (failed) => setFailedTurn(failed),
+      onFinally: () => {
+        setBusy(false)
+        setLoadingStatus('Pensando...')
+      },
+    })
+  }
+
   const handleSend = async (promptText?: string) => {
+    if (inFlightRef.current || busy) return
     const text = (promptText ?? input).trim()
-    if (!text || busy) return
+    if (!text) return
     setErr('')
 
     if (containsFinancialIdentifier(text)) {
-      setErr('error: não envie números de cartão, banco ou conta ao assistente.')
+      setErr('Não envie números de cartão, banco ou conta ao assistente.')
       return
     }
 
     if (!online) {
-      setErr('error: sem conexão com a internet. O assistente funciona apenas online.')
+      setErr('Sem conexão com a internet. O assistente funciona apenas online.')
       return
     }
     if (!syncStatus.user) {
-      setErr('error: entre na sua conta na aba Configurações para autenticar no assistente.')
+      setErr('Entre na sua conta na aba Configurações para autenticar no assistente.')
       return
     }
 
+    const priorHistory = [...history]
     const userMsg: ChatTurnMessage = {
-      id: `u-${Date.now()}`,
+      id: `u-${uid()}`,
       role: 'user',
       content: text,
       createdAt: Date.now(),
     }
 
-    const nextHistory = [...history, userMsg]
     setInput('')
-    setBusy(true)
-    await saveAssistantHistory(nextHistory)
+    resetTextareaHeight()
+    setMediaMenuOpen(false)
+    await executeTextRequest(text, userMsg, priorHistory, false)
+  }
 
-    try {
-      const reply = await sendAssistantTurn(text, history, { userUid: activeUid })
-      await saveAssistantHistory([...nextHistory, reply])
-      if (autoTts && reply.content.trim()) {
-        handleSpeakMessage(reply.id, reply.content)
-      }
-    } catch (e) {
-      const msg = (e as Error)?.message || 'error: falha ao consultar o assistente.'
-      setErr(msg.startsWith('error:') ? msg : `error: ${msg}`)
-    } finally {
-      setBusy(false)
+  const handleRetry = async () => {
+    if (!failedTurn || inFlightRef.current || busy) return
+    const payload = failedTurn.retryPayload
+    if (payload.kind === 'text') {
+      await executeTextRequest(payload.text, payload.userMsg, payload.priorHistory, true)
+      return
+    }
+    if (payload.kind === 'photo') {
+      await executePhotoRequest(payload.file, payload.text, payload.userMsg, payload.priorHistory)
+      return
+    }
+    if (payload.kind === 'video') {
+      await executeVideoRequest(
+        payload.file,
+        payload.frames,
+        payload.text,
+        payload.userMsg,
+        payload.priorHistory,
+      )
     }
   }
 
   const handleClear = async () => {
-    if (history.length === 0) return
+    if (busy || inFlightRef.current) return
+    if (displayMessages.length === 0 && !failedTurn) return
     if (!(await confirm('Limpar todo o histórico local de conversa com o assistente?', 'limpar', false))) return
     stopAssistantSpeech()
     clearAssistantTtsCache()
     setSpeakingMsgId(null)
     setSpeakingStatus('idle')
-    await clearAssistantHistory()
+    setPendingUserMsg(null)
+    setFailedTurn(null)
+    await clearAssistantHistory(activeUid)
     setErr('')
     toast('Histórico do assistente limpo')
   }
@@ -541,7 +976,7 @@ export default function Assistente() {
           drafts: m.drafts.map((d) => (d.id === draft.id ? { ...d, status: 'confirmed' as const } : d)),
         }
       })
-      await saveAssistantHistory(updated)
+      await saveAssistantHistory(updated, activeUid)
       const targetTab =
         draft.kind === 'event'
           ? 'assistente'
@@ -574,7 +1009,7 @@ export default function Assistente() {
         drafts: m.drafts.map((d) => (d.id === draftId ? { ...d, status: 'discarded' as const } : d)),
       }
     })
-    await saveAssistantHistory(updated)
+    await saveAssistantHistory(updated, activeUid)
     toast('Rascunho descartado')
   }
 
@@ -597,7 +1032,7 @@ export default function Assistente() {
           ),
         }
       })
-      await saveAssistantHistory(updated)
+      await saveAssistantHistory(updated, activeUid)
       toast(card.action === 'apagar_evento' ? 'Evento apagado da agenda' : 'Evento atualizado na agenda')
     } catch (e) {
       toast((e as Error).message || 'Falha ao confirmar na agenda')
@@ -621,7 +1056,7 @@ export default function Assistente() {
           ),
         }
       })
-      await saveAssistantHistory(updated)
+      await saveAssistantHistory(updated, activeUid)
       toast('Lembrete push cancelado')
     } catch (e) {
       toast((e as Error).message || 'Falha ao cancelar lembrete')
@@ -635,15 +1070,14 @@ export default function Assistente() {
   }
 
   const handleStartVoice = async () => {
-    if (!canUse || busy || voiceState !== 'idle') return
+    if (!canUse || busy || inFlightRef.current || voiceState !== 'idle') return
     setErr('')
     try {
       const rec = await startAudioRecording()
       recorderRef.current = rec
       setVoiceState('recording')
     } catch (e) {
-      const msg = (e as Error)?.message || 'error: falha ao acessar o microfone.'
-      setErr(msg.startsWith('error:') ? msg : `error: ${msg}`)
+      setErr(formatAssistantErrorMessage(e))
       setVoiceState('idle')
     }
   }
@@ -676,10 +1110,15 @@ export default function Assistente() {
       }
     } catch (e) {
       setVoiceState('idle')
-      const msg = (e as Error)?.message || 'error: falha ao transcrever áudio.'
-      setErr(msg.startsWith('error:') ? msg : `error: ${msg}`)
+      setErr(formatAssistantErrorMessage(e))
     }
   }
+
+  const statusNotice = !syncStatus.user
+    ? 'Entre em Configurações para usar o assistente.'
+    : !online
+      ? 'Offline · conecte-se para enviar mensagens.'
+      : err
 
   return (
     <>
@@ -687,7 +1126,7 @@ export default function Assistente() {
         path="~/assistente"
         rightSlot={
           <div className="assistant-header-actions">
-            {history.length > 0 && (
+            {(displayMessages.length > 0 || failedTurn) && (
               <button
                 type="button"
                 className="assistant-icon-button"
@@ -730,88 +1169,132 @@ export default function Assistente() {
           </div>
         }
       />
+
       <div className="assistant-page">
-        <div className="assistant-messages" role="log" aria-live="polite">
-          {history.length === 0 && (
-            <div className="assistant-empty">Como posso ajudar hoje?</div>
-          )}
-          {history.map((m) => (
-            <div key={m.id} className={`assistant-message-row ${m.role}`}>
-              <div className={`assistant-bubble ${m.role}`}>
-                {m.role === 'assistant' ? (
-                  <>
-                    <AssistantMarkdown content={m.content} />
-                    {m.content.trim() && (
-                      <div className="assistant-tts-row">
-                        <button
-                          type="button"
-                          className={`assistant-tts-button${speakingMsgId === m.id && speakingStatus !== 'idle' ? ' is-active' : ''}`}
-                          onClick={() => handleSpeakMessage(m.id, m.content)}
-                          aria-label={
-                            speakingMsgId === m.id && speakingStatus === 'playing'
-                              ? 'Parar voz JARVIS'
-                              : 'Ouvir resposta com voz JARVIS'
-                          }
-                        >
-                          <Icon name={speakingMsgId === m.id && speakingStatus !== 'idle' ? 'stop' : 'volume'} />
-                          <span>
-                            {speakingMsgId === m.id && speakingStatus === 'loading'
-                              ? 'Gerando...'
-                              : speakingMsgId === m.id && speakingStatus === 'playing'
-                                ? 'Parar'
-                                : 'Ouvir'}
-                          </span>
-                        </button>
-                      </div>
-                    )}
-                  </>
-                ) : (
-                  <div>{m.content}</div>
-                )}
-                {m.drafts && m.drafts.map((d) => (
-                  <DraftCard
-                    key={d.id}
-                    draft={d}
-                    onConfirm={() => void handleConfirmDraft(m.id, d)}
-                    onDiscard={() => void handleDiscardDraft(m.id, d.id)}
-                    onOpenSection={
-                      onNavigateTab
-                        ? () => onNavigateTab(
-                            d.kind === 'event' ? 'assistente' : d.kind === 'expense' ? 'gastos' : d.kind === 'meal' ? 'dieta' : d.kind === 'body' ? 'corpo' : 'treino',
-                          )
-                        : undefined
-                    }
-                  />
-                ))}
-                {m.calendarCards?.map((c) => (
-                  <CalendarEventCard key={c.id} card={c} onConfirm={() => void handleConfirmCalendarCard(m.id, c)} />
-                ))}
-                {m.reminderCards?.map((rc) => (
-                  <PushReminderCard key={rc.id} card={rc} onCancel={() => void handleCancelReminderCard(m.id, rc)} />
-                ))}
+        <div className="assistant-messages-wrap">
+          <div
+            ref={messagesContainerRef}
+            className="assistant-messages"
+            role="log"
+            aria-live="polite"
+            onScroll={handleMessagesScroll}
+          >
+            {displayMessages.length === 0 && !busy && !failedTurn && (
+              <div className="assistant-empty">
+                <div className="assistant-empty-inner">
+                  <div className="assistant-empty-title">Como posso ajudar hoje?</div>
+                  <div className="assistant-empty-sub">
+                    Treino, dieta, peso, agenda, lembretes ou ações no PC.
+                  </div>
+                </div>
               </div>
-            </div>
-          ))}
-          {busy && (
-            <div className="assistant-message-row assistant">
-              <div className="assistant-typing" aria-label="O assistente está digitando">
-                <span /><span /><span />
+            )}
+            {displayMessages.map((m) => (
+              <div key={m.id} className={`assistant-message-row ${m.role}`}>
+                <div className={`assistant-bubble ${m.role}`}>
+                  {m.role === 'assistant' ? (
+                    <>
+                      <AssistantMarkdown content={m.content} />
+                      {m.content.trim() && (
+                        <div className="assistant-tts-row">
+                          <button
+                            type="button"
+                            className={`assistant-tts-button${
+                              speakingMsgId === m.id && speakingStatus === 'loading'
+                                ? ' is-loading'
+                                : speakingMsgId === m.id && speakingStatus === 'playing'
+                                  ? ' is-playing'
+                                  : ''
+                            }`}
+                            onClick={() => handleSpeakMessage(m.id, m.content)}
+                            aria-label={
+                              speakingMsgId === m.id && speakingStatus === 'playing'
+                                ? 'Parar voz JARVIS'
+                                : speakingMsgId === m.id && speakingStatus === 'loading'
+                                  ? 'Carregando áudio JARVIS'
+                                  : 'Ouvir resposta com voz JARVIS'
+                            }
+                          >
+                            {speakingMsgId === m.id && speakingStatus === 'playing' ? (
+                              <span className="assistant-tts-eq" aria-hidden="true">
+                                <i /><i /><i />
+                              </span>
+                            ) : (
+                              <Icon name="volume" />
+                            )}
+                            <span>
+                              {speakingMsgId === m.id && speakingStatus === 'loading'
+                                ? 'Carregando áudio…'
+                                : speakingMsgId === m.id && speakingStatus === 'playing'
+                                  ? 'Tocando · Parar'
+                                  : 'Ouvir'}
+                            </span>
+                          </button>
+                        </div>
+                      )}
+                    </>
+                  ) : (
+                    <div className="assistant-user-text">{m.content}</div>
+                  )}
+                  {m.drafts && m.drafts.map((d) => (
+                    <DraftCard
+                      key={d.id}
+                      draft={d}
+                      onConfirm={() => void handleConfirmDraft(m.id, d)}
+                      onDiscard={() => void handleDiscardDraft(m.id, d.id)}
+                      onOpenSection={
+                        onNavigateTab
+                          ? () => onNavigateTab(
+                              d.kind === 'event' ? 'assistente' : d.kind === 'expense' ? 'gastos' : d.kind === 'meal' ? 'dieta' : d.kind === 'body' ? 'corpo' : 'treino',
+                            )
+                          : undefined
+                      }
+                    />
+                  ))}
+                  {m.calendarCards?.map((c) => (
+                    <CalendarEventCard key={c.id} card={c} onConfirm={() => void handleConfirmCalendarCard(m.id, c)} />
+                  ))}
+                  {m.reminderCards?.map((rc) => (
+                    <PushReminderCard key={rc.id} card={rc} onCancel={() => void handleCancelReminderCard(m.id, rc)} />
+                  ))}
+                </div>
               </div>
-            </div>
+            ))}
+            {busy && <AssistantTypingBubble label={loadingStatus || 'Pensando...'} />}
+            {!busy && failedTurn && (
+              <AssistantErrorBubble
+                message={failedTurn.message}
+                onRetry={() => void handleRetry()}
+                disabled={!canUse || busy}
+              />
+            )}
+          </div>
+
+          {showScrollDown && (
+            <button
+              type="button"
+              className="assistant-scroll-down"
+              onClick={() => {
+                isNearBottomRef.current = true
+                setShowScrollDown(false)
+                scrollToBottom('smooth')
+              }}
+              aria-label="Rolar para a última mensagem"
+              title="Ir para o fim"
+            >
+              <Icon name="arrowDown" />
+            </button>
           )}
-          <div ref={chatBottomRef} aria-hidden="true" />
         </div>
 
-        {(!syncStatus.user || (syncStatus.user && !online) || err) && (
-          <div className="assistant-status">
-            {!syncStatus.user && 'Entre em Configurações para usar o assistente.'}
-            {syncStatus.user && !online && 'Offline · conecte-se para enviar mensagens.'}
-            {err && <span className="assistant-error">{err}</span>}
-          </div>
-        )}
-
         <div className="assistant-composer-wrap">
-          <div className="assistant-suggestions" aria-label="Sugestões">
+          {statusNotice && (
+            <div className="assistant-status" role="status">
+              <span className={err ? 'assistant-error' : undefined}>{statusNotice}</span>
+            </div>
+          )}
+
+          <div className="assistant-suggestions" aria-label="Sugestões rápidas">
             {suggestions.length === 0
               ? [0, 1, 2].map((index) => <span className="assistant-chip-skeleton" key={index} />)
               : suggestions.map((q) => (
@@ -829,22 +1312,34 @@ export default function Assistente() {
 
           {mediaMenuOpen && (
             <div className="assistant-media-menu" role="menu">
-              <button type="button" role="menuitem" onClick={() => {
-                setMediaMenuOpen(false)
-                photoInputRef.current?.click()
-              }}>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setMediaMenuOpen(false)
+                  photoInputRef.current?.click()
+                }}
+              >
                 <Icon name="camera" /> Tirar foto
               </button>
-              <button type="button" role="menuitem" onClick={() => {
-                setMediaMenuOpen(false)
-                galleryInputRef.current?.click()
-              }}>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setMediaMenuOpen(false)
+                  galleryInputRef.current?.click()
+                }}
+              >
                 <Icon name="image" /> Escolher da galeria
               </button>
-              <button type="button" role="menuitem" onClick={() => {
-                setMediaMenuOpen(false)
-                videoInputRef.current?.click()
-              }}>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setMediaMenuOpen(false)
+                  videoInputRef.current?.click()
+                }}
+              >
                 <Icon name="video" /> Vídeo
               </button>
             </div>
@@ -854,28 +1349,28 @@ export default function Assistente() {
           <input ref={galleryInputRef} className="assistant-file-input" type="file" accept="image/*" hidden onChange={(event) => handlePhotoSelection(event.target.files?.[0])} />
           <input ref={videoInputRef} className="assistant-file-input" type="file" accept="video/*" hidden onChange={(event) => void handleVideoSelection(event.target.files?.[0])} />
 
-          <div className="assistant-composer">
-            {(selectedPhoto || selectedVideo) && (
-              <div className="assistant-attachments">
-                <div className="assistant-attachment">
-                  <img src={selectedPhoto ? photoPreview ?? undefined : videoPreview ?? undefined} alt={selectedPhoto ? 'Foto anexada' : 'Vídeo anexado'} />
-                  <button
-                    type="button"
-                    aria-label="Remover anexo"
-                    onClick={() => {
-                      setSelectedPhoto(null)
-                      setPhotoPreview(null)
-                      setSelectedVideo(null)
-                      setVideoPreview(null)
-                      setVideoFrames([])
-                    }}
-                  >
-                    <Icon name="close" />
-                  </button>
-                </div>
+          {(selectedPhoto || selectedVideo) && (
+            <div className="assistant-attachments">
+              <div className="assistant-attachment">
+                <img src={selectedPhoto ? photoPreview ?? undefined : videoPreview ?? undefined} alt={selectedPhoto ? 'Foto anexada' : 'Vídeo anexado'} />
+                <button
+                  type="button"
+                  aria-label="Remover anexo"
+                  onClick={() => {
+                    setSelectedPhoto(null)
+                    setPhotoPreview(null)
+                    setSelectedVideo(null)
+                    setVideoPreview(null)
+                    setVideoFrames([])
+                  }}
+                >
+                  <Icon name="close" />
+                </button>
               </div>
-            )}
+            </div>
+          )}
 
+          <div className="assistant-composer">
             {voiceState === 'recording' ? (
               <div className="assistant-recording">
                 <button type="button" aria-label="Cancelar gravação" onClick={handleCancelVoice}>
@@ -905,17 +1400,31 @@ export default function Assistente() {
                   <Icon name="plus" />
                 </button>
                 <textarea
+                  ref={textareaRef}
                   rows={1}
                   value={input}
                   disabled={!canUse || busy || voiceState === 'transcribing'}
                   onChange={(event) => {
                     setInput(event.target.value)
                     event.target.style.height = 'auto'
-                    event.target.style.height = `${Math.max(42, Math.min(event.target.scrollHeight, 120))}px`
+                    event.target.style.height = `${Math.max(40, Math.min(event.target.scrollHeight, 120))}px`
                   }}
-                  onFocus={() => scrollToChatBottom('smooth')}
+                  onKeyDown={(event) => {
+                    if (
+                      event.key === 'Enter' &&
+                      !event.shiftKey &&
+                      !event.nativeEvent.isComposing &&
+                      typeof window !== 'undefined' &&
+                      window.matchMedia?.('(pointer: fine)')?.matches
+                    ) {
+                      event.preventDefault()
+                      if (selectedPhoto) void handleSendPhoto()
+                      else if (selectedVideo) void handleSendVideo()
+                      else void handleSend()
+                    }
+                  }}
                   aria-label="Mensagem para o assistente"
-                  placeholder="Pergunte sobre treinos, dieta…"
+                  placeholder={busy ? 'Aguardando resposta…' : 'Pergunte sobre treinos, dieta…'}
                 />
                 {input.trim() || selectedPhoto || selectedVideo ? (
                   <button
@@ -980,7 +1489,7 @@ function DraftCard({
 
   return (
     <div
-      className="card stack"
+      className="card stack assistant-inline-card"
       style={{
         background: 'var(--bg)',
         borderColor:
@@ -1126,7 +1635,7 @@ function CalendarEventCard({
 
   return (
     <div
-      className="card stack small"
+      className="card stack small assistant-inline-card"
       style={{
         background: 'var(--bg)',
         borderColor: isPending ? 'var(--amber)' : 'var(--green)',
@@ -1224,7 +1733,7 @@ function PushReminderCard({
 
   return (
     <div
-      className="card stack small"
+      className="card stack small assistant-inline-card"
       style={{
         background: 'var(--bg)',
         borderColor: isCancelled ? 'var(--border)' : 'var(--green)',

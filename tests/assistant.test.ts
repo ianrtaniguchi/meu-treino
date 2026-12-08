@@ -1,5 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { buildBackup, importBackup } from '../src/data/backup'
 import { db, runApplyingRemote, SYNCABLE_SETTINGS } from '../src/data/db'
@@ -16,6 +18,7 @@ import {
   executeAssistantTool,
   extractFinalAssistantContent,
   getAssistantToolsForUser,
+  getToolStatusLabel,
   isCurrentUserOwner,
   loadAssistantHistory,
   saveAssistantHistory,
@@ -32,6 +35,16 @@ import {
   filenameForAudioMime,
   transcribeAudioClip,
 } from '../src/lib/audioRecorder'
+import {
+  AssistantErrorBubble,
+  AssistantMarkdown,
+  AssistantTypingBubble,
+  computeIsNearBottom,
+  formatAssistantErrorMessage,
+  mergeVisibleMessages,
+  runTextTurnWithGuard,
+  type AssistantFailedTurn,
+} from '../src/tabs/Assistente'
 
 async function resetDb() {
   await db.delete()
@@ -978,5 +991,302 @@ describe('Assistente de IA no App (ferramentas, rascunhos, privacidade e isolame
       },
     ])
     expect(out.result).toEqual({ taskId: 'task_123', status: 'waiting_pc_power' })
+  })
+
+  it('emite status contextual de loading, renderiza bolha de digitação (...) e trata timeout, falha de rede e resposta vazia de tool calling', async () => {
+    // 1. Status contextual durante tool calling (incluindo PC)
+    const statuses: string[] = []
+    let step = 0
+    const reply = await sendAssistantTurn('Verifica meu PC', [], {
+      userUid: OWNER_UID,
+      getToken: async () => 'owner-token',
+      onStatus: (status) => statuses.push(status),
+      fetcher: async () => {
+        step += 1
+        if (step === 1) {
+          return new Response(
+            JSON.stringify({
+              choices: [
+                {
+                  message: {
+                    role: 'assistant',
+                    content: null,
+                    tool_calls: [
+                      {
+                        id: 'tc_pc',
+                        type: 'function',
+                        function: { name: 'check_pc_status', arguments: '{}' },
+                      },
+                    ],
+                  },
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          )
+        }
+        if (step === 2) {
+          return new Response(JSON.stringify({ online: true, lastSeenSec: 5 }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        }
+        return new Response(
+          JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'PC online.' } }] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )
+      },
+    })
+    expect(reply.content).toBe('PC online.')
+    expect(statuses).toEqual(['Pensando...', 'Executando ação no PC...', 'Elaborando resposta...'])
+    expect(getToolStatusLabel('dispatch_pc_task')).toBe('Executando ação no PC...')
+    expect(getToolStatusLabel('get_weekly_summary')).toBe('Consultando seus dados...')
+
+    // 2. Renderização da bolha temporária de loading (...) com texto contextual
+    const typingHtml = renderToStaticMarkup(createElement(AssistantTypingBubble, { label: 'Executando ação no PC...' }))
+    expect(typingHtml).toContain('assistant-typing-dots')
+    expect(typingHtml).toContain('<span></span><span></span><span></span>')
+    expect(typingHtml).toContain('Executando ação no PC...')
+
+    // 3. Timeout do Worker aborta e retorna erro claro
+    await expect(
+      sendAssistantTurn('Oi', [], {
+        userUid: OWNER_UID,
+        getToken: async () => 'owner-token',
+        timeoutMs: 25,
+        fetcher: (_input, init) =>
+          new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => {
+              const err = new Error('Aborted')
+              err.name = 'AbortError'
+              reject(err)
+            })
+          }),
+      }),
+    ).rejects.toThrow(/tempo limite esgotado/i)
+
+    // 4. Erro de rede
+    await expect(
+      sendAssistantTurn('Oi', [], {
+        userUid: OWNER_UID,
+        getToken: async () => 'owner-token',
+        fetcher: async () => {
+          throw new TypeError('Failed to fetch')
+        },
+      }),
+    ).rejects.toThrow(/falha de rede/i)
+
+    // 5. Resposta vazia após tool calling (sem texto e sem rascunhos/cards) deve rejeitar em vez de silenciar
+    let emptyToolStep = 0
+    await expect(
+      sendAssistantTurn('Como foi minha semana?', [], {
+        userUid: OWNER_UID,
+        getToken: async () => 'owner-token',
+        fetcher: async () => {
+          emptyToolStep += 1
+          if (emptyToolStep === 1) {
+            return new Response(
+              JSON.stringify({
+                choices: [
+                  {
+                    message: {
+                      role: 'assistant',
+                      content: null,
+                      tool_calls: [
+                        {
+                          id: 'tc_empty',
+                          type: 'function',
+                          function: { name: 'get_weekly_summary', arguments: '{}' },
+                        },
+                      ],
+                    },
+                  },
+                ],
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } },
+            )
+          }
+          return new Response(
+            JSON.stringify({ choices: [{ message: { role: 'assistant', content: '   ' } }] }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          )
+        },
+      }),
+    ).rejects.toThrow(/resposta vazia/i)
+  })
+
+  it('bloqueia envio duplicado, garante limpeza do loading no finally e permite retry sem perder nem duplicar mensagem do usuário', async () => {
+    const userMsg: ChatTurnMessage = {
+      id: 'u-retry-1',
+      role: 'user',
+      content: 'Qual meu treino de hoje?',
+      createdAt: 1000,
+    }
+    const inFlightRef = { current: false }
+    const visibleAtStart = mergeVisibleMessages([], userMsg)
+    expect(visibleAtStart).toHaveLength(1)
+    expect(visibleAtStart[0].content).toBe('Qual meu treino de hoje?')
+
+    let started = 0
+    let finallyCount = 0
+    let failed: AssistantFailedTurn | null = null
+    let resolveSlowCall: ((msg: ChatTurnMessage) => void) | null = null
+    let markSendStarted: (() => void) | null = null
+    const sendStarted = new Promise<void>((resolve) => {
+      markSendStarted = resolve
+    })
+
+    // 1. Primeira requisição em andamento bloqueia envio duplicado
+    const firstTurnPromise = runTextTurnWithGuard({
+      text: userMsg.content,
+      userMsg,
+      priorHistory: [],
+      activeUid: OWNER_UID,
+      inFlightRef,
+      onStart: () => {
+        started += 1
+      },
+      onStatus: () => {},
+      onSuccess: () => {},
+      onError: (err) => {
+        failed = err
+      },
+      onFinally: () => {
+        finallyCount += 1
+      },
+      sendTurn: () =>
+        new Promise<ChatTurnMessage>((resolve) => {
+          resolveSlowCall = resolve
+          markSendStarted?.()
+        }),
+    })
+
+    const duplicateAccepted = await runTextTurnWithGuard({
+      text: 'Duplicado',
+      userMsg: { id: 'u-dup', role: 'user', content: 'Duplicado', createdAt: 1001 },
+      priorHistory: [],
+      activeUid: OWNER_UID,
+      inFlightRef,
+      onStart: () => {
+        started += 1
+      },
+      onStatus: () => {},
+      onSuccess: () => {},
+      onError: () => {},
+      onFinally: () => {
+        finallyCount += 1
+      },
+    })
+    expect(duplicateAccepted).toBe(false)
+    expect(started).toBe(1)
+
+    await sendStarted
+    resolveSlowCall!({
+      id: 'a-1',
+      role: 'assistant',
+      content: 'Treino A pronto.',
+      createdAt: 1002,
+    })
+    expect(await firstTurnPromise).toBe(true)
+    expect(inFlightRef.current).toBe(false)
+    expect(finallyCount).toBe(1)
+
+    // 2. Quando falha, mantém mensagem do usuário salva, destrava loading e exibe botão "Tentar novamente"
+    await clearAssistantHistory(OWNER_UID)
+    const retryUserMsg: ChatTurnMessage = {
+      id: 'u-retry-2',
+      role: 'user',
+      content: 'Registrar meu jantar',
+      createdAt: 2000,
+    }
+    const failOk = await runTextTurnWithGuard({
+      text: retryUserMsg.content,
+      userMsg: retryUserMsg,
+      priorHistory: [],
+      activeUid: OWNER_UID,
+      inFlightRef,
+      onStart: () => {},
+      onStatus: () => {},
+      onSuccess: () => {},
+      onError: (err) => {
+        failed = err
+      },
+      onFinally: () => {
+        finallyCount += 1
+      },
+      sendTurn: async () => {
+        throw new Error('error: tempo limite esgotado ao aguardar o assistente (timeout).')
+      },
+    })
+    expect(failOk).toBe(false)
+    expect(inFlightRef.current).toBe(false)
+    expect(finallyCount).toBe(2)
+    expect(failed).not.toBeNull()
+    expect(failed!.message).toBe(
+      formatAssistantErrorMessage('error: tempo limite esgotado ao aguardar o assistente (timeout).'),
+    )
+
+    const savedAfterFail = await loadAssistantHistory(OWNER_UID)
+    expect(savedAfterFail).toHaveLength(1)
+    expect(savedAfterFail[0].id).toBe(retryUserMsg.id)
+    // Não duplica caso pendingUserMsg ainda esteja presente no ciclo de render
+    expect(mergeVisibleMessages(savedAfterFail, retryUserMsg)).toHaveLength(1)
+
+    const errorHtml = renderToStaticMarkup(
+      createElement(AssistantErrorBubble, {
+        message: failed!.message,
+        onRetry: () => {},
+      }),
+    )
+    expect(errorHtml).toContain('assistant-bubble-error')
+    expect(errorHtml).toContain('Tentar novamente')
+    expect(errorHtml).toContain('Tempo limite esgotado')
+
+    // 3. Retry conclui sem duplicar a mensagem do usuário e grava a resposta do assistente
+    const retryOk = await runTextTurnWithGuard({
+      text: retryUserMsg.content,
+      userMsg: retryUserMsg,
+      priorHistory: [],
+      activeUid: OWNER_UID,
+      isRetry: true,
+      inFlightRef,
+      onStart: () => {},
+      onStatus: () => {},
+      onSuccess: () => {
+        failed = null
+      },
+      onError: (err) => {
+        failed = err
+      },
+      onFinally: () => {
+        finallyCount += 1
+      },
+      sendTurn: async () => ({
+        id: 'a-retry-2',
+        role: 'assistant',
+        content: 'Jantar preparado.',
+        createdAt: 2005,
+      }),
+    })
+    expect(retryOk).toBe(true)
+    expect(inFlightRef.current).toBe(false)
+    expect(failed).toBeNull()
+
+    const savedAfterRetry = await loadAssistantHistory(OWNER_UID)
+    expect(savedAfterRetry.map((m) => m.id)).toEqual(['u-retry-2', 'a-retry-2'])
+
+    // 4. Helpers de scroll e markdown
+    expect(computeIsNearBottom({ scrollHeight: 1000, scrollTop: 580, clientHeight: 400 })).toBe(true)
+    expect(computeIsNearBottom({ scrollHeight: 1000, scrollTop: 300, clientHeight: 400 })).toBe(false)
+
+    const mdHtml = renderToStaticMarkup(
+      createElement(AssistantMarkdown, {
+        content: '### Plano\n- **Barra fixa**: `4x8`\n\nMantenha o foco.',
+      }),
+    )
+    expect(mdHtml).toContain('assistant-md-heading')
+    expect(mdHtml).toContain('<strong>Barra fixa</strong>')
+    expect(mdHtml).toContain('assistant-md-inline-code')
+    expect(mdHtml).toContain('assistant-md-p')
   })
 })

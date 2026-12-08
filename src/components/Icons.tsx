@@ -59,6 +59,15 @@ const P: Record<string, ReactNode> = {
     </>
   ),
   stop: <rect x="6" y="6" width="12" height="12" rx="2" />,
+  arrowDown: <path d="M12 5v14m-6-6 6 6 6-6" />,
+  refresh: (
+    <>
+      <path d="M3 12a9 9 0 0 1 15.5-6.3L21 8" />
+      <path d="M21 3v5h-5" />
+      <path d="M21 12a9 9 0 0 1-15.5 6.3L3 16" />
+      <path d="M3 21v-5h5" />
+    </>
+  ),
 }
 
 export type IconName =
@@ -85,6 +94,8 @@ export type IconName =
   | 'volume'
   | 'volumeOff'
   | 'stop'
+  | 'arrowDown'
+  | 'refresh'
 
 export default function Icon({ name }: { name: IconName }) {
   return (

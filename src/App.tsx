@@ -594,7 +594,7 @@ export default function App() {
           <LockScreen config={lockConfig} onUnlocked={handleUnlocked} />
         )}
         <main
-          className="scroll"
+          className={`scroll${tab === 'assistente' ? ' scroll-assistant' : ''}`}
           style={isCurrentlyLocked ? { visibility: 'hidden', pointerEvents: 'none' } : undefined}
           aria-hidden={isCurrentlyLocked}
         >
@@ -603,7 +603,10 @@ export default function App() {
               {lastBackup ? `Backup há ${days}d` : 'Sem backup exportado'} · exportar agora
             </div>
           )}
-          <div key={tab === 'treino' ? `treino-${fitnessSection}` : tab} className="tab-view-enter">
+          <div
+            key={tab === 'treino' ? `treino-${fitnessSection}` : tab}
+            className={`tab-view-enter${tab === 'assistente' ? ' tab-view-assistant' : ''}`}
+          >
             {tab === 'hoje' && (
               <Hoje
                 onNavigateTab={selectTab}
