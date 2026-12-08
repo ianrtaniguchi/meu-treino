@@ -78,6 +78,11 @@ describe('Assistente de IA no App (ferramentas, rascunhos, privacidade e isolame
       'cancel_push_reminder',
       'create_faculty_deadline',
       'list_faculty_deadlines',
+      'check_pc_status',
+      'dispatch_pc_task',
+      'resume_pc_task',
+      'get_pc_task_status',
+      'delegate_github_task',
     ])
 
     const ex = (await db.exercises.toArray())[0]
@@ -906,13 +911,18 @@ describe('Assistente de IA no App (ferramentas, rascunhos, privacidade e isolame
     expect(sentFile?.name).toBe('gravacao.m4a')
   })
 
-  it('oculta ferramentas e instruções do Google Calendar para contas secundárias (uid !== OWNER_UID)', () => {
+  it('oculta ferramentas e instruções do Google Calendar e Agente Autônomo para contas secundárias (uid !== OWNER_UID)', () => {
     expect(isCurrentUserOwner(OWNER_UID)).toBe(true)
     expect(isCurrentUserOwner('uid-namorada-002')).toBe(false)
 
     const ownerTools = getAssistantToolsForUser(OWNER_UID).map((t) => t.function.name)
     expect(ownerTools).toContain('criar_evento')
     expect(ownerTools).toContain('listar_eventos')
+    expect(ownerTools).toContain('check_pc_status')
+    expect(ownerTools).toContain('dispatch_pc_task')
+    expect(ownerTools).toContain('resume_pc_task')
+    expect(ownerTools).toContain('get_pc_task_status')
+    expect(ownerTools).toContain('delegate_github_task')
 
     const secondaryTools = getAssistantToolsForUser('uid-namorada-002').map((t) => t.function.name)
     expect(secondaryTools).not.toContain('criar_evento')
@@ -921,10 +931,52 @@ describe('Assistente de IA no App (ferramentas, rascunhos, privacidade e isolame
     expect(secondaryTools).not.toContain('apagar_evento')
     expect(secondaryTools).not.toContain('propose_expense')
     expect(secondaryTools).not.toContain('get_expense_summary')
+    expect(secondaryTools).not.toContain('check_pc_status')
+    expect(secondaryTools).not.toContain('dispatch_pc_task')
+    expect(secondaryTools).not.toContain('resume_pc_task')
+    expect(secondaryTools).not.toContain('get_pc_task_status')
+    expect(secondaryTools).not.toContain('delegate_github_task')
     expect(secondaryTools).toContain('propose_meal')
     expect(secondaryTools).toContain('create_push_reminder')
 
     const secondaryPrompt = buildSystemPrompt(new Date(2026, 10, 16, 9, 0, 0), 'uid-namorada-002')
     expect(secondaryPrompt).not.toContain('Google Calendar')
+    expect(secondaryPrompt).not.toContain('dispatch_pc_task')
+  })
+
+  it('encaminha ferramentas do agente autônomo via agent_action somente para OWNER_UID', async () => {
+    await expect(
+      executeAssistantTool('check_pc_status', {}, new Date('2026-12-08T18:00:00-03:00'), {
+        userUid: 'uid-namorada-002',
+      }),
+    ).rejects.toThrow(/proprietário/i)
+
+    const sent: any[] = []
+    const out = await executeAssistantTool(
+      'dispatch_pc_task',
+      { prompt: 'Rodar build', mode: 'shell', source: 'mobile' },
+      new Date('2026-12-08T18:00:00-03:00'),
+      {
+        userUid: OWNER_UID,
+        getToken: async () => 'owner-token',
+        workerUrl: 'https://meu-worker.workers.dev',
+        fetcher: async (_input, init) => {
+          sent.push(JSON.parse(String(init?.body ?? '{}')))
+          return new Response(
+            JSON.stringify({ taskId: 'task_123', status: 'waiting_pc_power' }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          )
+        },
+      },
+    )
+    expect(sent).toEqual([
+      {
+        agent_action: {
+          tool: 'dispatch_pc_task',
+          args: { prompt: 'Rodar build', mode: 'shell', source: 'mobile' },
+        },
+      },
+    ])
+    expect(out.result).toEqual({ taskId: 'task_123', status: 'waiting_pc_power' })
   })
 })

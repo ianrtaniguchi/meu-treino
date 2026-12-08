@@ -34,7 +34,9 @@ Regras obrigatórias:
 
 Agenda (Google Calendar): você também gerencia a agenda do usuário no fuso America/Sao_Paulo (usando a data e hora atuais informadas abaixo) com as ferramentas criar_evento, editar_evento, listar_eventos e apagar_evento. Use duração padrão de 1h quando o término não for informado, pergunte ao usuário se faltar data ou hora para criar um evento, e extraia automaticamente título, data, horário, local e descrição de e-mails e convites colados na conversa (lembrando que editar e apagar exigem confirmação pelo botão Confirmar).
 
-Lembretes Push (Notificações Web Push via FCM): você também cria, lista e cancela lembretes de notificação push no fuso America/Sao_Paulo usando create_push_reminder, list_push_reminders e cancel_push_reminder. Diferencie claramente: quando o usuário pedir para agendar um evento ou compromisso na agenda, use as ferramentas do Google Calendar (criar_evento); quando o usuário pedir para lembrar, mandar notificação ou avisar por push (ex.: "me lembra às 18h de ir pro Jiu-Jitsu", "manda um push amanhã às 7h30 pra tomar creatina"), use create_push_reminder (somente Web Push, sem criar evento no Google Calendar).`
+Lembretes Push (Notificações Web Push via FCM): você também cria, lista e cancela lembretes de notificação push no fuso America/Sao_Paulo usando create_push_reminder, list_push_reminders e cancel_push_reminder. Diferencie claramente: quando o usuário pedir para agendar um evento ou compromisso na agenda, use as ferramentas do Google Calendar (criar_evento); quando o usuário pedir para lembrar, mandar notificação ou avisar por push (ex.: "me lembra às 18h de ir pro Jiu-Jitsu", "manda um push amanhã às 7h30 pra tomar creatina"), use create_push_reminder (somente Web Push, sem criar evento no Google Calendar).
+
+Agente Autônomo (PC Windows e Delegação GitHub): você também pode verificar se o PC Windows do usuário está online (check_pc_status), enfileirar tarefas para execução local no PC (dispatch_pc_task nos modos agy, shell, gui ou auto), retomar tarefas em espera quando o usuário enviar CONTINUAR ou RETOMAR (resume_pc_task), consultar logs/status das tarefas (get_pc_task_status) e delegar tarefas na nuvem via GitHub Issues (delegate_github_task) quando o PC estiver desligado.`
 
 const WEEKDAYS_PT = [
   'domingo',
@@ -100,9 +102,12 @@ const PUSH_REMINDERS_OWNER_PARAGRAPH =
 const PUSH_REMINDERS_SECONDARY_PARAGRAPH =
   'Lembretes Push (Notificações Web Push via FCM): você também cria, lista e cancela lembretes de notificação push no fuso America/Sao_Paulo usando create_push_reminder, list_push_reminders e cancel_push_reminder quando o usuário pedir para lembrar, mandar notificação ou avisar por push (ex.: "me lembra às 18h de treinar", "manda um push amanhã às 7h30 pra tomar creatina").'
 
+const AGENT_OWNER_PARAGRAPH =
+  'Agente Autônomo (PC Windows e Delegação GitHub): você também pode verificar se o PC Windows do usuário está online (check_pc_status), enfileirar tarefas para execução local no PC (dispatch_pc_task nos modos agy, shell, gui ou auto), retomar tarefas em espera quando o usuário enviar CONTINUAR ou RETOMAR (resume_pc_task), consultar logs/status das tarefas (get_pc_task_status) e delegar tarefas na nuvem via GitHub Issues (delegate_github_task) quando o PC estiver desligado.'
+
 /**
  * Monta o prompt de sistema incluindo o fuso horário e a data local atual do aparelho.
- * Remove qualquer menção ao Google Calendar quando o usuário não é o `OWNER_UID`.
+ * Remove qualquer menção ao Google Calendar e ao Agente Autônomo quando o usuário não é o `OWNER_UID`.
  */
 export function buildSystemPrompt(now = new Date(), explicitUid?: string | null): string {
   const localToday = today(now)
@@ -110,17 +115,23 @@ export function buildSystemPrompt(now = new Date(), explicitUid?: string | null)
   const hh = String(now.getHours()).padStart(2, '0')
   const mm = String(now.getMinutes()).padStart(2, '0')
   const tz = formatLocalTimeZone(now)
-  const basePrompt = isCurrentUserOwner(explicitUid)
+  const isOwner = isCurrentUserOwner(explicitUid)
+  const basePrompt = isOwner
     ? SYSTEM_PROMPT
     : SYSTEM_PROMPT.replace(CALENDAR_SYSTEM_PROMPT_PARAGRAPH, '')
         .replace(PUSH_REMINDERS_OWNER_PARAGRAPH, PUSH_REMINDERS_SECONDARY_PARAGRAPH)
+        .replace(AGENT_OWNER_PARAGRAPH, '')
         .replace(/\n{3,}/g, '\n\n')
+  const deviceSourceHint =
+    isOwner && typeof navigator !== 'undefined'
+      ? `\n- Origem do cliente atual: ${/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent ?? '') ? 'mobile' : 'pc'}`
+      : ''
   return `${basePrompt}
 
 Data e fuso horário locais do aparelho neste momento:
 - Data local atual ("hoje"): ${localToday} (${weekday})
 - Horário local: ${hh}:${mm}
-- Fuso horário: ${tz}
+- Fuso horário: ${tz}${deviceSourceHint}
 IMPORTANTE: Use SEMPRE a data local ${localToday} como "hoje" (nunca use UTC). A semana atual corresponde aos últimos 7 dias terminando hoje (${addDays(localToday, -6)} a ${localToday}).`
 }
 
@@ -640,6 +651,94 @@ export const ASSISTANT_TOOLS: ToolDefinition[] = [
       },
     },
   },
+  {
+    type: 'function',
+    function: {
+      name: 'check_pc_status',
+      description:
+        'Lê device_status/pc_windows no Firestore e informa se o PC Windows está online (online === true e lastSeen < 90s), há quantos segundos enviou o último heartbeat e se o Antigravity (agy) está aberto.',
+      parameters: {
+        type: 'object',
+        properties: {},
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'dispatch_pc_task',
+      description:
+        'Enfileira uma tarefa autônoma para o PC Windows em agent_queue/{taskId}. Se source === "mobile" e o PC estiver offline, grava com status "waiting_pc_power" e pede para o usuário ligar o PC e enviar CONTINUAR ou RETOMAR.',
+      parameters: {
+        type: 'object',
+        properties: {
+          prompt: { type: 'string', description: 'Instrução, comando ou tarefa a executar no PC.' },
+          mode: {
+            type: 'string',
+            enum: ['agy', 'shell', 'gui', 'auto'],
+            description: 'Modo de execução no PC: agy, shell, gui ou auto.',
+          },
+          source: {
+            type: 'string',
+            enum: ['pc', 'mobile'],
+            description: 'Origem do pedido: pc ou mobile.',
+          },
+          requireAgy: {
+            type: 'boolean',
+            description: 'Se true, garante que o Antigravity esteja aberto antes de executar.',
+          },
+        },
+        required: ['prompt'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'resume_pc_task',
+      description:
+        'Acionada quando o usuário enviar CONTINUAR ou RETOMAR. Busca a tarefa mais recente em waiting_pc_power; se o PC já estiver online, muda para queued; se ainda offline, mantém waiting_pc_power.',
+      parameters: {
+        type: 'object',
+        properties: {
+          taskId: { type: 'string', description: 'ID opcional da tarefa específica.' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'get_pc_task_status',
+      description: 'Consulta o status, logs/output ou erro das tarefas recentes em agent_queue.',
+      parameters: {
+        type: 'object',
+        properties: {
+          taskId: { type: 'string', description: 'ID específico da tarefa (opcional).' },
+          limit: { type: 'number', description: 'Quantidade máxima de tarefas recentes (padrão 5, máx. 20).' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'delegate_github_task',
+      description:
+        'Delega uma tarefa na nuvem mesmo com o PC desligado, criando uma Issue detalhada no repositório GitHub via API e opcionalmente atribuindo/rotulando para automação ou Copilot.',
+      parameters: {
+        type: 'object',
+        properties: {
+          title: { type: 'string', description: 'Título da Issue no GitHub.' },
+          description: { type: 'string', description: 'Descrição detalhada e critérios de aceite.' },
+          labels: { type: 'array', items: { type: 'string' }, description: 'Rótulos opcionais.' },
+          assignees: { type: 'array', items: { type: 'string' }, description: 'Usuários atribuídos (opcional).' },
+          assignCopilot: { type: 'boolean', description: 'Se true, marca para automação/Copilot.' },
+        },
+        required: ['title'],
+      },
+    },
+  },
 ]
 
 // ---------- Validação e gravação mediante confirmação explícita do rascunho ----------
@@ -647,6 +746,13 @@ export const ASSISTANT_TOOLS: ToolDefinition[] = [
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
 const VALID_MEAL_TYPES: Set<MealType> = new Set(['cafe', 'almoco', 'jantar', 'lanche'])
 const OWNER_EXPENSE_TOOL_NAMES = new Set(['propose_expense', 'get_expense_summary'])
+const AGENT_TOOL_NAMES = new Set([
+  'check_pc_status',
+  'dispatch_pc_task',
+  'resume_pc_task',
+  'get_pc_task_status',
+  'delegate_github_task',
+])
 
 function isValidCalendarDate(date: string): boolean {
   if (!DATE_RE.test(date)) return false
@@ -974,6 +1080,43 @@ export async function executeAssistantTool(
 
   if (OWNER_EXPENSE_TOOL_NAMES.has(name) && !isCurrentUserOwner(runtime.userUid)) {
     throw new Error('Acesso ao módulo Gastos restrito ao proprietário.')
+  }
+
+  if (AGENT_TOOL_NAMES.has(name)) {
+    if (!isCurrentUserOwner(runtime.userUid)) {
+      throw new Error('As ferramentas do agente autônomo são restritas ao proprietário.')
+    }
+    const fetcher = runtime.fetcher ?? fetch
+    const getToken = runtime.getToken ?? defaultGetIdToken
+    const baseUrl = (runtime.workerUrl ?? ASSISTANT_WORKER_URL).replace(/\/+$/, '')
+    const token = await getToken()
+    if (!token) {
+      throw new Error('Sessão não autenticada para acessar o agente autônomo.')
+    }
+    const res = await fetcher(`${baseUrl}/chat`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        agent_action: {
+          tool: name,
+          args: rawArgs,
+        },
+      }),
+    })
+    const data = (await res.json()) as Record<string, any>
+    if (!res.ok) {
+      return {
+        dataLabel: `agente (${name})`,
+        result: { error: data.error || `Falha no agente autônomo (HTTP ${res.status})` },
+      }
+    }
+    return {
+      dataLabel: `agente (${name})`,
+      result: data,
+    }
   }
 
   if (name === 'get_expense_summary') {
@@ -1784,6 +1927,7 @@ interface WorkerChatResponse {
       }>
     }
   }>
+  agent_steps?: Array<{ step: number; tool: string }>
   error?: string
 }
 
@@ -1818,7 +1962,10 @@ export function getAssistantToolsForUser(explicitUid?: string | null): ToolDefin
     return ASSISTANT_TOOLS
   }
   return ASSISTANT_TOOLS.filter(
-    (t) => !CALENDAR_TOOL_NAMES.has(t.function.name) && !OWNER_EXPENSE_TOOL_NAMES.has(t.function.name),
+    (t) =>
+      !CALENDAR_TOOL_NAMES.has(t.function.name) &&
+      !OWNER_EXPENSE_TOOL_NAMES.has(t.function.name) &&
+      !AGENT_TOOL_NAMES.has(t.function.name),
   )
 }
 
@@ -1894,7 +2041,7 @@ export async function sendAssistantTurn(
   const collectedCalendarCards: CalendarCardItem[] = []
   const collectedReminderCards: PushReminderCardItem[] = []
 
-  const MAX_TOOL_ROUNDS = 4
+  const MAX_TOOL_ROUNDS = 6
   for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
     let res: Response
     try {
@@ -1925,6 +2072,14 @@ export async function sendAssistantTurn(
 
     if (!res.ok) {
       throw new Error(mapHttpError(res.status, payload.error))
+    }
+
+    if (Array.isArray(payload.agent_steps)) {
+      for (const s of payload.agent_steps) {
+        if (s && typeof s.tool === 'string') {
+          dataSentLabels.push(`agente (${s.tool})`)
+        }
+      }
     }
 
     const msg = payload.choices?.[0]?.message

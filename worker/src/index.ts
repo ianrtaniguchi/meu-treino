@@ -1,5 +1,8 @@
 import {
+  decodeFirestoreDoc,
+  encodeFirestoreFields,
   executePushReminderTool,
+  firestoreBaseUrl,
   getIfesStatusReport,
   getServiceAccountAccessToken,
   parseServiceAccountSecret,
@@ -32,7 +35,22 @@ const CALENDAR_TOOL_NAMES = new Set([
   'editar_evento',
   'apagar_evento',
 ])
-const OWNER_ONLY_TOOL_NAMES = new Set(['propose_expense', 'get_expense_summary'])
+export const MAX_AGENT_TOOL_STEPS = 6
+export const PC_ONLINE_MAX_AGE_MS = 90_000
+export const DEFAULT_GITHUB_REPO = 'ianrtaniguchi/meu-treino'
+export const GITHUB_API_BASE_URL = 'https://api.github.com'
+export const AGENT_TOOL_NAMES = new Set([
+  'check_pc_status',
+  'dispatch_pc_task',
+  'resume_pc_task',
+  'get_pc_task_status',
+  'delegate_github_task',
+])
+const OWNER_ONLY_TOOL_NAMES = new Set([
+  'propose_expense',
+  'get_expense_summary',
+  ...AGENT_TOOL_NAMES,
+])
 
 export interface RateLimiterBinding {
   limit(options: { key: string }): Promise<{ success: boolean }>
@@ -84,6 +102,10 @@ export interface Env {
   FISH_AUDIO_REFERENCE_ID?: string
   /** Modelo da Fish Audio enviado no header "model" (padrão: "s3-pro-free") */
   FISH_AUDIO_MODEL?: string
+  /** Token PAT do GitHub para delegação remota via Issues (`delegate_github_task`) */
+  GITHUB_TOKEN?: string
+  /** Repositório GitHub no formato "owner/repo" (padrão: "ianrtaniguchi/meu-treino") */
+  GITHUB_REPO?: string
 }
 
 export const GOOGLE_JWKS_URL =
@@ -162,6 +184,7 @@ const ALLOWED_TOP_FIELDS = new Set([
   'stream',
   'calendar_action',
   'reminder_action',
+  'agent_action',
 ])
 
 const ALLOWED_ROLES = new Set(['system', 'user', 'assistant', 'tool'])
@@ -928,6 +951,10 @@ interface ValidatedClientFields {
     tool: string
     args: Record<string, unknown>
   }
+  agent_action?: {
+    tool: string
+    args: Record<string, unknown>
+  }
 }
 
 function validateClientPayload(raw: unknown): ValidatedClientFields {
@@ -982,6 +1009,25 @@ function validateClientPayload(raw: unknown): ValidatedClientFields {
     }
   }
 
+  // Permite execução direta de ferramenta do agente autônomo (agent_action) sem exigir messages
+  if (obj.agent_action !== undefined) {
+    if (!obj.agent_action || typeof obj.agent_action !== 'object' || Array.isArray(obj.agent_action)) {
+      throw new Error('Campo "agent_action" inválido.')
+    }
+    const aa = obj.agent_action as Record<string, unknown>
+    if (typeof aa.tool !== 'string' || !aa.tool.trim()) {
+      throw new Error('Campo "agent_action.tool" inválido.')
+    }
+    const args =
+      aa.args && typeof aa.args === 'object' && !Array.isArray(aa.args)
+        ? (aa.args as Record<string, unknown>)
+        : {}
+    return {
+      max_tokens: DEFAULT_MAX_TOKENS,
+      agent_action: { tool: aa.tool.trim(), args },
+    }
+  }
+
   if (!Array.isArray(obj.messages) || obj.messages.length === 0) {
     throw new Error('O campo "messages" é obrigatório e não pode ser vazio.')
   }
@@ -1022,7 +1068,7 @@ function validateClientPayload(raw: unknown): ValidatedClientFields {
   }
 
   if (obj.tools !== undefined) {
-    if (!Array.isArray(obj.tools) || obj.tools.length > 20) {
+    if (!Array.isArray(obj.tools) || obj.tools.length > 35) {
       throw new Error('Campo "tools" inválido.')
     }
     out.tools = obj.tools
@@ -1098,9 +1144,17 @@ async function shouldRetryWithFallback(res: Response): Promise<boolean> {
  * Remove campos de raciocínio interno (`reasoning`, `reasoning_content`) das mensagens
  * devolvidas pelo provedor e garante que a chave nunca apareça na resposta.
  */
-function sanitizeGroqResponse(data: Record<string, unknown>, apiKey: string): Record<string, unknown> {
-  const rawJson = JSON.stringify(data)
-  const safeJson = apiKey ? rawJson.split(apiKey).join('[REDACTED]') : rawJson
+function sanitizeGroqResponse(
+  data: Record<string, unknown>,
+  secrets: string | string[],
+): Record<string, unknown> {
+  const secretList = (Array.isArray(secrets) ? secrets : [secrets]).filter(
+    (s): s is string => typeof s === 'string' && s.trim().length > 0,
+  )
+  let safeJson = JSON.stringify(data)
+  for (const secret of secretList) {
+    safeJson = safeJson.split(secret).join('[REDACTED]')
+  }
   const cloned = JSON.parse(safeJson) as Record<string, unknown>
   if (Array.isArray(cloned.choices)) {
     for (const choice of cloned.choices) {
@@ -1517,6 +1571,710 @@ export async function executeCalendarTool(
     return { error: `Ferramenta de agenda desconhecida: ${toolName}` }
   } catch (e) {
     return { error: (e as Error).message || 'Erro ao acessar o Google Calendar.' }
+  }
+}
+
+// ---------- Agente Autônomo (Firestore device_status / agent_queue + GitHub Issues) ----------
+
+export interface PcDeviceStatus {
+  online: boolean
+  rawOnline: boolean
+  lastSeen: string | null
+  secondsSinceLastSeen: number | null
+  agyRunning: boolean
+  hostname: string | null
+  status: 'online' | 'offline'
+  staleThresholdSeconds: number
+  message?: string
+}
+
+export type AgentTaskMode = 'agy' | 'shell' | 'gui' | 'auto'
+export type AgentTaskSource = 'pc' | 'mobile'
+export type AgentTaskStatus = 'queued' | 'waiting_pc_power' | 'running' | 'done' | 'error'
+
+export interface AgentQueueTask {
+  taskId: string
+  prompt: string
+  mode: AgentTaskMode
+  source: AgentTaskSource
+  requireAgy: boolean
+  status: AgentTaskStatus
+  output?: string
+  error?: string
+  createdAt: string
+  updatedAt: string
+}
+
+export const AGENT_TOOLS = [
+  {
+    type: 'function',
+    function: {
+      name: 'check_pc_status',
+      description:
+        'Lê device_status/pc_windows no Firestore e informa se o PC Windows está online (online === true e lastSeen < 90s), há quantos segundos enviou o último heartbeat e se o Antigravity (agy) está aberto.',
+      parameters: {
+        type: 'object',
+        properties: {},
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'dispatch_pc_task',
+      description:
+        'Enfileira uma tarefa para o daemon local do PC Windows em agent_queue/{taskId}. Se source === "mobile" e o PC estiver offline, grava com status "waiting_pc_power" e orienta o usuário a ligar o PC e enviar CONTINUAR ou RETOMAR.',
+      parameters: {
+        type: 'object',
+        properties: {
+          prompt: {
+            type: 'string',
+            description: 'Instrução, comando shell, ação GUI ou tarefa de código a executar no PC.',
+          },
+          mode: {
+            type: 'string',
+            enum: ['agy', 'shell', 'gui', 'auto'],
+            description: 'Modo de execução no PC: agy, shell, gui ou auto (padrão auto).',
+          },
+          source: {
+            type: 'string',
+            enum: ['pc', 'mobile'],
+            description: 'Origem do pedido: pc ou mobile (padrão mobile).',
+          },
+          requireAgy: {
+            type: 'boolean',
+            description: 'Se true, garante que o Antigravity esteja aberto antes de executar.',
+          },
+        },
+        required: ['prompt'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'resume_pc_task',
+      description:
+        'Acionada quando o usuário enviar CONTINUAR ou RETOMAR (ou pedir para retomar tarefa pendente). Busca a tarefa mais recente em agent_queue com status "waiting_pc_power"; se o PC já estiver online, muda para "queued"; se continuar offline, mantém "waiting_pc_power".',
+      parameters: {
+        type: 'object',
+        properties: {
+          taskId: {
+            type: 'string',
+            description: 'ID opcional da tarefa específica em waiting_pc_power.',
+          },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'get_pc_task_status',
+      description:
+        'Consulta o status, logs/output ou erro das tarefas recentes (ou de um taskId específico) na fila agent_queue.',
+      parameters: {
+        type: 'object',
+        properties: {
+          taskId: {
+            type: 'string',
+            description: 'ID da tarefa específico para consultar (opcional).',
+          },
+          limit: {
+            type: 'number',
+            description: 'Quantidade máxima de tarefas recentes para listar (padrão 5, máx. 20).',
+          },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'delegate_github_task',
+      description:
+        'Delega uma tarefa na nuvem mesmo com o PC desligado, criando uma Issue detalhada no repositório GitHub via API e opcionalmente atribuindo/rotulando para automação ou Copilot.',
+      parameters: {
+        type: 'object',
+        properties: {
+          title: {
+            type: 'string',
+            description: 'Título objetivo da Issue no GitHub.',
+          },
+          description: {
+            type: 'string',
+            description: 'Especificação detalhada da tarefa, contexto técnico e critérios de aceite.',
+          },
+          labels: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Rótulos opcionais (ex.: ["agent-task", "copilot"]).',
+          },
+          assignees: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Contas do GitHub para atribuir a Issue (opcional).',
+          },
+          assignCopilot: {
+            type: 'boolean',
+            description: 'Se true, rotula e tenta atribuir a Issue para automação/Copilot.',
+          },
+        },
+        required: ['title'],
+      },
+    },
+  },
+] as const
+
+const WORKER_AGENT_SYSTEM_INSTRUCTION = `Capacidades de Agente Autônomo (restritas ao OWNER_UID):
+- Você pode verificar se o PC Windows está ligado usando check_pc_status (online apenas se online === true e lastSeen < 90s).
+- Para executar comandos, tarefas de código no Antigravity (agy) ou ações na interface desktop (gui) no PC, use dispatch_pc_task.
+- Se a solicitação vier do celular (source: "mobile") e o PC estiver offline, dispatch_pc_task salvará como waiting_pc_power; avise o usuário que o PC está offline, oriente-o a ligar o PC e enviar CONTINUAR ou RETOMAR (ou ofereça delegate_github_task na nuvem).
+- Quando o usuário enviar "CONTINUAR", "RETOMAR" ou pedir para retomar tarefa pendente, chame resume_pc_task imediatamente.
+- Use get_pc_task_status para acompanhar logs, output ou erro de tarefas recentes.
+- Para tarefas executáveis na nuvem mesmo com o PC desligado, use delegate_github_task.`
+
+const VALID_AGENT_MODES = new Set<AgentTaskMode>(['agy', 'shell', 'gui', 'auto'])
+const VALID_AGENT_SOURCES = new Set<AgentTaskSource>(['pc', 'mobile'])
+const VALID_AGENT_STATUSES = new Set<AgentTaskStatus>([
+  'queued',
+  'waiting_pc_power',
+  'running',
+  'done',
+  'error',
+])
+
+function generateAgentTaskId(nowMs = Date.now()): string {
+  const randomPart =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID().replace(/-/g, '').slice(0, 12)
+      : Math.random().toString(36).slice(2, 14)
+  return `task_${nowMs}_${randomPart}`
+}
+
+async function resolveAgentFirestoreContext(
+  env: Env,
+  fetcher: typeof fetch,
+  nowMs: number,
+): Promise<{ projectId: string; accessToken: string }> {
+  const projectId = (env.FIREBASE_PROJECT_ID ?? 'meu-treino-2007').trim() || 'meu-treino-2007'
+  if (!env.FCM_SERVICE_ACCOUNT || !env.FCM_SERVICE_ACCOUNT.trim()) {
+    throw new Error(
+      'Credencial FCM_SERVICE_ACCOUNT não configurada no Worker para acessar o Firestore do agente.',
+    )
+  }
+  const sa = parseServiceAccountSecret(env.FCM_SERVICE_ACCOUNT, projectId)
+  const accessToken = await getServiceAccountAccessToken(sa, fetcher, nowMs)
+  return { projectId, accessToken }
+}
+
+function decodeAgentTaskDoc(docId: string, rawFields: Record<string, any>): AgentQueueTask {
+  const rawMode = typeof rawFields.mode === 'string' ? rawFields.mode.trim() : 'auto'
+  const mode: AgentTaskMode = VALID_AGENT_MODES.has(rawMode as AgentTaskMode)
+    ? (rawMode as AgentTaskMode)
+    : 'auto'
+  const rawSource = typeof rawFields.source === 'string' ? rawFields.source.trim() : 'mobile'
+  const source: AgentTaskSource = VALID_AGENT_SOURCES.has(rawSource as AgentTaskSource)
+    ? (rawSource as AgentTaskSource)
+    : 'mobile'
+  const rawStatus = typeof rawFields.status === 'string' ? rawFields.status.trim() : 'queued'
+  const status: AgentTaskStatus = VALID_AGENT_STATUSES.has(rawStatus as AgentTaskStatus)
+    ? (rawStatus as AgentTaskStatus)
+    : 'queued'
+
+  const task: AgentQueueTask = {
+    taskId: docId,
+    prompt: typeof rawFields.prompt === 'string' ? rawFields.prompt : '',
+    mode,
+    source,
+    requireAgy: Boolean(rawFields.requireAgy),
+    status,
+    createdAt: typeof rawFields.createdAt === 'string' ? rawFields.createdAt : '',
+    updatedAt: typeof rawFields.updatedAt === 'string' ? rawFields.updatedAt : '',
+  }
+  if (typeof rawFields.output === 'string' && rawFields.output) {
+    task.output = rawFields.output
+  }
+  if (typeof rawFields.error === 'string' && rawFields.error) {
+    task.error = rawFields.error
+  }
+  return task
+}
+
+function encodeAgentTaskForFirestore(task: AgentQueueTask): Record<string, unknown> {
+  const payload: Record<string, unknown> = {
+    prompt: task.prompt,
+    mode: task.mode,
+    source: task.source,
+    requireAgy: task.requireAgy,
+    status: task.status,
+    createdAt: task.createdAt,
+    updatedAt: task.updatedAt,
+  }
+  if (task.output !== undefined) payload.output = task.output
+  if (task.error !== undefined) payload.error = task.error
+  return encodeFirestoreFields(payload)
+}
+
+async function listAgentQueueTasks(
+  projectId: string,
+  accessToken: string,
+  fetcher: typeof fetch,
+): Promise<AgentQueueTask[]> {
+  const url = `${firestoreBaseUrl(projectId)}/agent_queue?pageSize=200`
+  const res = await fetcher(url, {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' },
+  })
+  if (res.status === 404) return []
+  if (!res.ok) {
+    throw new Error(`Erro ao listar fila agent_queue no Firestore (HTTP ${res.status}).`)
+  }
+  const body = (await res.json()) as { documents?: Array<{ name?: string; fields?: unknown }> }
+  const tasks: AgentQueueTask[] = []
+  for (const raw of body.documents ?? []) {
+    const parts = String(raw.name ?? '').split('/')
+    const docId = parts[parts.length - 1]
+    if (!docId) continue
+    tasks.push(decodeAgentTaskDoc(docId, decodeFirestoreDoc(raw)))
+  }
+  return tasks
+}
+
+export async function check_pc_status(
+  env: Env,
+  deps: { fetcher?: typeof fetch; nowMs?: number } = {},
+): Promise<PcDeviceStatus> {
+  const fetcher = deps.fetcher ?? fetch
+  const nowMs = deps.nowMs ?? Date.now()
+  const { projectId, accessToken } = await resolveAgentFirestoreContext(env, fetcher, nowMs)
+  const url = `${firestoreBaseUrl(projectId)}/device_status/pc_windows`
+
+  const res = await fetcher(url, {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' },
+  })
+
+  if (res.status === 404) {
+    return {
+      online: false,
+      rawOnline: false,
+      lastSeen: null,
+      secondsSinceLastSeen: null,
+      agyRunning: false,
+      hostname: null,
+      status: 'offline',
+      staleThresholdSeconds: Math.round(PC_ONLINE_MAX_AGE_MS / 1000),
+      message: 'PC Windows ainda não enviou heartbeat (device_status/pc_windows ausente).',
+    }
+  }
+  if (!res.ok) {
+    throw new Error(`Erro ao consultar device_status/pc_windows (HTTP ${res.status}).`)
+  }
+
+  const d = decodeFirestoreDoc(await res.json())
+  const rawOnline = d.online === true
+  const lastSeen = typeof d.lastSeen === 'string' && d.lastSeen.trim() ? d.lastSeen.trim() : null
+  const agyRunning = d.agyRunning === true
+  const hostname = typeof d.hostname === 'string' && d.hostname.trim() ? d.hostname.trim() : null
+  const parsedLastSeen = lastSeen ? Date.parse(lastSeen) : Number.NaN
+  const ageMs = Number.isFinite(parsedLastSeen) ? nowMs - parsedLastSeen : Number.POSITIVE_INFINITY
+  const isOnline =
+    rawOnline && Number.isFinite(parsedLastSeen) && ageMs < PC_ONLINE_MAX_AGE_MS && ageMs > -60_000
+  const secondsSinceLastSeen = Number.isFinite(parsedLastSeen)
+    ? Math.max(0, Math.round(ageMs / 1000))
+    : null
+
+  return {
+    online: isOnline,
+    rawOnline,
+    lastSeen,
+    secondsSinceLastSeen,
+    agyRunning,
+    hostname,
+    status: isOnline ? 'online' : 'offline',
+    staleThresholdSeconds: Math.round(PC_ONLINE_MAX_AGE_MS / 1000),
+  }
+}
+
+export async function dispatch_pc_task(
+  params: {
+    prompt?: string
+    mode?: string
+    source?: string
+    requireAgy?: boolean
+  },
+  env: Env,
+  deps: { fetcher?: typeof fetch; nowMs?: number } = {},
+): Promise<Record<string, unknown>> {
+  const fetcher = deps.fetcher ?? fetch
+  const nowMs = deps.nowMs ?? Date.now()
+  const prompt = String(params.prompt ?? '').trim()
+  if (!prompt) {
+    throw new Error('O parâmetro "prompt" é obrigatório para dispatch_pc_task.')
+  }
+  if (prompt.length > 16_000) {
+    throw new Error('O prompt da tarefa excede o limite de 16.000 caracteres.')
+  }
+
+  const rawMode = typeof params.mode === 'string' ? params.mode.trim().toLowerCase() : 'auto'
+  const mode: AgentTaskMode = VALID_AGENT_MODES.has(rawMode as AgentTaskMode)
+    ? (rawMode as AgentTaskMode)
+    : 'auto'
+  const rawSource = typeof params.source === 'string' ? params.source.trim().toLowerCase() : 'mobile'
+  const source: AgentTaskSource = VALID_AGENT_SOURCES.has(rawSource as AgentTaskSource)
+    ? (rawSource as AgentTaskSource)
+    : 'mobile'
+  const requireAgy =
+    typeof params.requireAgy === 'boolean' ? params.requireAgy : mode === 'agy'
+
+  const { projectId, accessToken } = await resolveAgentFirestoreContext(env, fetcher, nowMs)
+  const pcStatus = await check_pc_status(env, { fetcher, nowMs })
+
+  const waitForPower = source === 'mobile' && !pcStatus.online
+  const status: AgentTaskStatus = waitForPower ? 'waiting_pc_power' : 'queued'
+  const nowIso = new Date(nowMs).toISOString()
+  const taskId = generateAgentTaskId(nowMs)
+
+  const task: AgentQueueTask = {
+    taskId,
+    prompt,
+    mode,
+    source,
+    requireAgy,
+    status,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  }
+
+  const docUrl = `${firestoreBaseUrl(projectId)}/agent_queue/${encodeURIComponent(taskId)}`
+  const writeRes = await fetcher(docUrl, {
+    method: 'PATCH',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(encodeAgentTaskForFirestore(task)),
+  })
+  if (!writeRes.ok) {
+    throw new Error(`Erro ao gravar tarefa na fila agent_queue (HTTP ${writeRes.status}).`)
+  }
+
+  if (waitForPower) {
+    return {
+      ...task,
+      pcOnline: false,
+      agyRunning: pcStatus.agyRunning,
+      lastSeen: pcStatus.lastSeen,
+      secondsSinceLastSeen: pcStatus.secondsSinceLastSeen,
+      message:
+        'O PC Windows está desligado ou offline no momento. A tarefa foi registrada com status "waiting_pc_power". Ligue o PC, aguarde alguns segundos para o daemon enviar heartbeat e envie CONTINUAR ou RETOMAR para executar.',
+    }
+  }
+
+  return {
+    ...task,
+    pcOnline: pcStatus.online,
+    agyRunning: pcStatus.agyRunning,
+    lastSeen: pcStatus.lastSeen,
+    message: `Tarefa ${taskId} enfileirada com sucesso (status: "queued").`,
+  }
+}
+
+export async function resume_pc_task(
+  params: { taskId?: string } = {},
+  env: Env,
+  deps: { fetcher?: typeof fetch; nowMs?: number } = {},
+): Promise<Record<string, unknown>> {
+  const fetcher = deps.fetcher ?? fetch
+  const nowMs = deps.nowMs ?? Date.now()
+  const { projectId, accessToken } = await resolveAgentFirestoreContext(env, fetcher, nowMs)
+
+  const requestedTaskId = typeof params.taskId === 'string' ? params.taskId.trim() : ''
+  let target: AgentQueueTask | undefined
+
+  if (requestedTaskId) {
+    const getUrl = `${firestoreBaseUrl(projectId)}/agent_queue/${encodeURIComponent(requestedTaskId)}`
+    const getRes = await fetcher(getUrl, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' },
+    })
+    if (getRes.ok) {
+      const candidate = decodeAgentTaskDoc(requestedTaskId, decodeFirestoreDoc(await getRes.json()))
+      if (candidate.status === 'waiting_pc_power') {
+        target = candidate
+      } else {
+        return {
+          found: true,
+          resumed: false,
+          taskId: candidate.taskId,
+          status: candidate.status,
+          message: `A tarefa ${candidate.taskId} não está aguardando o PC ligar (status atual: "${candidate.status}").`,
+        }
+      }
+    }
+  } else {
+    const allTasks = await listAgentQueueTasks(projectId, accessToken, fetcher)
+    const waiting = allTasks
+      .filter((t) => t.status === 'waiting_pc_power')
+      .sort((a, b) => {
+        const keyA = a.updatedAt || a.createdAt || a.taskId
+        const keyB = b.updatedAt || b.createdAt || b.taskId
+        return keyB.localeCompare(keyA)
+      })
+    target = waiting[0]
+  }
+
+  if (!target) {
+    return {
+      found: false,
+      resumed: false,
+      status: 'none_pending',
+      message: 'Não há nenhuma tarefa pendente com status "waiting_pc_power" para retomar.',
+    }
+  }
+
+  const pcStatus = await check_pc_status(env, { fetcher, nowMs })
+  if (!pcStatus.online) {
+    return {
+      found: true,
+      resumed: false,
+      taskId: target.taskId,
+      status: 'waiting_pc_power',
+      pcOnline: false,
+      agyRunning: pcStatus.agyRunning,
+      lastSeen: pcStatus.lastSeen,
+      secondsSinceLastSeen: pcStatus.secondsSinceLastSeen,
+      prompt: target.prompt,
+      message: `O PC Windows ainda não deu heartbeat recente (status: offline). A tarefa ${target.taskId} permanece em "waiting_pc_power". Aguarde o PC inicializar o daemon e envie CONTINUAR novamente.`,
+    }
+  }
+
+  const nowIso = new Date(nowMs).toISOString()
+  const updatedTask: AgentQueueTask = {
+    ...target,
+    status: 'queued',
+    updatedAt: nowIso,
+  }
+  const patchUrl = `${firestoreBaseUrl(projectId)}/agent_queue/${encodeURIComponent(target.taskId)}`
+  const patchRes = await fetcher(patchUrl, {
+    method: 'PATCH',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(encodeAgentTaskForFirestore(updatedTask)),
+  })
+  if (!patchRes.ok) {
+    throw new Error(`Erro ao atualizar tarefa ${target.taskId} para queued (HTTP ${patchRes.status}).`)
+  }
+
+  return {
+    found: true,
+    resumed: true,
+    taskId: updatedTask.taskId,
+    previousStatus: 'waiting_pc_power',
+    status: 'queued',
+    pcOnline: true,
+    agyRunning: pcStatus.agyRunning,
+    prompt: updatedTask.prompt,
+    mode: updatedTask.mode,
+    updatedAt: nowIso,
+    message: `PC online! Tarefa ${updatedTask.taskId} retomada e movida para "queued".`,
+  }
+}
+
+export async function get_pc_task_status(
+  params: { taskId?: string; limit?: number } = {},
+  env: Env,
+  deps: { fetcher?: typeof fetch; nowMs?: number } = {},
+): Promise<Record<string, unknown>> {
+  const fetcher = deps.fetcher ?? fetch
+  const nowMs = deps.nowMs ?? Date.now()
+  const { projectId, accessToken } = await resolveAgentFirestoreContext(env, fetcher, nowMs)
+  const taskId = typeof params.taskId === 'string' ? params.taskId.trim() : ''
+
+  if (taskId) {
+    const url = `${firestoreBaseUrl(projectId)}/agent_queue/${encodeURIComponent(taskId)}`
+    const res = await fetcher(url, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' },
+    })
+    if (res.status === 404) {
+      return { found: false, taskId, message: `Tarefa "${taskId}" não encontrada em agent_queue.` }
+    }
+    if (!res.ok) {
+      throw new Error(`Erro ao consultar tarefa ${taskId} (HTTP ${res.status}).`)
+    }
+    const task = decodeAgentTaskDoc(taskId, decodeFirestoreDoc(await res.json()))
+    return { found: true, task }
+  }
+
+  const limit = Math.min(20, Math.max(1, Math.floor(Number(params.limit) || 5)))
+  const allTasks = await listAgentQueueTasks(projectId, accessToken, fetcher)
+  const recent = allTasks
+    .sort((a, b) => {
+      const keyA = a.updatedAt || a.createdAt || a.taskId
+      const keyB = b.updatedAt || b.createdAt || b.taskId
+      return keyB.localeCompare(keyA)
+    })
+    .slice(0, limit)
+
+  return {
+    count: recent.length,
+    tasks: recent,
+  }
+}
+
+export async function delegate_github_task(
+  params: {
+    title?: string
+    description?: string
+    body?: string
+    labels?: string[]
+    assignees?: string[]
+    assignCopilot?: boolean
+  },
+  env: Env,
+  deps: { fetcher?: typeof fetch; nowMs?: number } = {},
+): Promise<Record<string, unknown>> {
+  const fetcher = deps.fetcher ?? fetch
+  const nowMs = deps.nowMs ?? Date.now()
+  const githubToken = env.GITHUB_TOKEN?.trim()
+  if (!githubToken) {
+    return {
+      ok: false,
+      configured: false,
+      error:
+        'GITHUB_TOKEN não configurado no Worker. Execute `npx wrangler secret put GITHUB_TOKEN` dentro de `worker/` para habilitar delegação via GitHub Issues.',
+    }
+  }
+
+  const title = String(params.title ?? '').trim()
+  if (!title) {
+    throw new Error('O parâmetro "title" é obrigatório para delegate_github_task.')
+  }
+
+  const repo = (env.GITHUB_REPO ?? DEFAULT_GITHUB_REPO).trim() || DEFAULT_GITHUB_REPO
+  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) {
+    throw new Error(`Repositório GitHub inválido em GITHUB_REPO: ${repo}`)
+  }
+
+  const rawDescription = String(params.description ?? params.body ?? '').trim()
+  const issueBody = [
+    rawDescription || title,
+    '',
+    '---',
+    `Delegado automaticamente pelo assistente autônomo \`meu-treino\` em ${new Date(nowMs).toISOString()}.`,
+  ].join('\n')
+
+  const labels = Array.isArray(params.labels)
+    ? params.labels.map((l) => String(l).trim()).filter(Boolean).slice(0, 10)
+    : []
+  if (params.assignCopilot) {
+    if (!labels.includes('agent-task')) labels.push('agent-task')
+    if (!labels.includes('copilot')) labels.push('copilot')
+  }
+
+  const assignees = Array.isArray(params.assignees)
+    ? params.assignees.map((a) => String(a).trim()).filter(Boolean).slice(0, 10)
+    : []
+  if (params.assignCopilot && assignees.length === 0) {
+    assignees.push('copilot-swe-agent')
+  }
+
+  const issuesUrl = `${GITHUB_API_BASE_URL}/repos/${repo}/issues`
+  const postIssue = (payload: Record<string, unknown>) =>
+    fetcher(issuesUrl, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${githubToken}`,
+        Accept: 'application/vnd.github+json',
+        'X-GitHub-Api-Version': '2022-11-28',
+        'User-Agent': 'meu-treino-assistant-worker',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(payload),
+    })
+
+  let res = await postIssue({
+    title: title.slice(0, 250),
+    body: issueBody,
+    ...(labels.length > 0 ? { labels } : {}),
+    ...(assignees.length > 0 ? { assignees } : {}),
+  })
+
+  let assigneeWarning: string | undefined
+  if (res.status === 422 && assignees.length > 0) {
+    assigneeWarning =
+      'Issue criada sem assignee automático porque o usuário/bot informado não é atribuível no repositório.'
+    res = await postIssue({
+      title: title.slice(0, 250),
+      body: issueBody,
+      ...(labels.length > 0 ? { labels } : {}),
+    })
+  }
+
+  if (!res.ok) {
+    const errText = (await res.text()).split(githubToken).join('[REDACTED]').slice(0, 300)
+    throw new Error(`Falha ao criar Issue no GitHub (HTTP ${res.status}): ${errText}`)
+  }
+
+  const created = (await res.json()) as {
+    number?: number
+    title?: string
+    html_url?: string
+    state?: string
+    labels?: Array<{ name?: string }>
+    assignees?: Array<{ login?: string }>
+  }
+
+  return {
+    ok: true,
+    status: 'issue_created',
+    repo,
+    issueNumber: created.number ?? null,
+    title: created.title ?? title,
+    htmlUrl: created.html_url ?? '',
+    state: created.state ?? 'open',
+    labels: Array.isArray(created.labels) ? created.labels.map((l) => l.name).filter(Boolean) : labels,
+    assignees: Array.isArray(created.assignees)
+      ? created.assignees.map((a) => a.login).filter(Boolean)
+      : [],
+    ...(assigneeWarning ? { warning: assigneeWarning } : {}),
+  }
+}
+
+export async function executeAgentTool(
+  toolName: string,
+  args: Record<string, unknown>,
+  env: Env,
+  deps: { fetcher?: typeof fetch; nowMs?: number } = {},
+): Promise<Record<string, unknown>> {
+  try {
+    if (toolName === 'check_pc_status') {
+      return (await check_pc_status(env, deps)) as unknown as Record<string, unknown>
+    }
+    if (toolName === 'dispatch_pc_task') {
+      return await dispatch_pc_task(args as any, env, deps)
+    }
+    if (toolName === 'resume_pc_task') {
+      return await resume_pc_task(args as any, env, deps)
+    }
+    if (toolName === 'get_pc_task_status') {
+      return await get_pc_task_status(args as any, env, deps)
+    }
+    if (toolName === 'delegate_github_task') {
+      return await delegate_github_task(args as any, env, deps)
+    }
+    return { error: `Ferramenta de agente desconhecida: ${toolName}` }
+  } catch (e) {
+    const msg = (e as Error).message || 'Erro ao executar ferramenta do agente.'
+    const safeMsg = env.GITHUB_TOKEN?.trim()
+      ? msg.split(env.GITHUB_TOKEN.trim()).join('[REDACTED]')
+      : msg
+    return { error: safeMsg }
   }
 }
 
@@ -2491,6 +3249,24 @@ export async function handleRequest(
     return jsonResponse(200, remResult, origin)
   }
 
+  // As ferramentas de agente autônomo (PC Windows / GitHub) funcionam SOMENTE para o OWNER_UID
+  if (validatedFields.agent_action) {
+    if (!userIsOwner) {
+      return jsonResponse(
+        403,
+        { error: 'error: as ferramentas de agente autônomo são restritas ao proprietário.' },
+        origin,
+      )
+    }
+    const agentResult = await executeAgentTool(
+      validatedFields.agent_action.tool,
+      validatedFields.agent_action.args,
+      env,
+      { fetcher, nowMs },
+    )
+    return jsonResponse(200, agentResult, origin)
+  }
+
   // Remove ferramentas privadas caso uma conta secundária as envie no payload de tools
   if (!userIsOwner && Array.isArray(validatedFields.tools)) {
     validatedFields.tools = validatedFields.tools.filter((t: any) => {
@@ -2520,48 +3296,205 @@ export async function handleRequest(
 
   const primaryModel = (env.GROQ_MODEL ?? DEFAULT_MODEL).trim() || DEFAULT_MODEL
   const fallbackModel = (env.GROQ_FALLBACK_MODEL ?? DEFAULT_FALLBACK_MODEL).trim() || DEFAULT_FALLBACK_MODEL
+  const secretsToRedact = [groqApiKey, env.GITHUB_TOKEN ?? '']
 
-  const callGroq = (model: string) =>
-    fetcher(GROQ_CHAT_URL, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${groqApiKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(buildGroqBody(validatedFields, model, env.GROQ_REASONING_EFFORT)),
-    })
+  const callGroqWithFallback = async (
+    fields: ValidatedClientFields,
+  ): Promise<{ ok: true; data: Record<string, unknown> } | { ok: false; response: Response }> => {
+    const callGroq = (model: string) =>
+      fetcher(GROQ_CHAT_URL, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${groqApiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(buildGroqBody(fields, model, env.GROQ_REASONING_EFFORT)),
+      })
 
-  try {
     let upstreamRes = await callGroq(primaryModel)
-
-    if (!upstreamRes.ok && fallbackModel && fallbackModel !== primaryModel && (await shouldRetryWithFallback(upstreamRes))) {
+    if (
+      !upstreamRes.ok &&
+      fallbackModel &&
+      fallbackModel !== primaryModel &&
+      (await shouldRetryWithFallback(upstreamRes))
+    ) {
       upstreamRes = await callGroq(fallbackModel)
     }
 
     if (!upstreamRes.ok) {
       if (upstreamRes.status === 401 || upstreamRes.status === 403) {
-        return jsonResponse(
-          502,
-          { error: 'error: falha de autenticação do provedor de IA.' },
-          origin,
-        )
+        return {
+          ok: false,
+          response: jsonResponse(
+            502,
+            { error: 'error: falha de autenticação do provedor de IA.' },
+            origin,
+          ),
+        }
       }
       if (upstreamRes.status === 429) {
-        return jsonResponse(
-          429,
-          { error: 'error: limite de uso da API de IA atingido (429). Tente novamente em instantes.' },
-          origin,
-        )
+        return {
+          ok: false,
+          response: jsonResponse(
+            429,
+            { error: 'error: limite de uso da API de IA atingido (429). Tente novamente em instantes.' },
+            origin,
+          ),
+        }
       }
-      return jsonResponse(
-        502,
-        { error: `error: serviço de IA temporariamente indisponível (${upstreamRes.status}).` },
-        origin,
-      )
+      return {
+        ok: false,
+        response: jsonResponse(
+          502,
+          { error: `error: serviço de IA temporariamente indisponível (${upstreamRes.status}).` },
+          origin,
+        ),
+      }
     }
 
     const data = (await upstreamRes.json()) as Record<string, unknown>
-    return jsonResponse(200, sanitizeGroqResponse(data, groqApiKey), origin)
+    return { ok: true, data }
+  }
+
+  // Prepara ferramentas e instruções de sistema para o loop multi-step (até 6 passos) quando OWNER_UID
+  const workingMessages: any[] = Array.isArray(validatedFields.messages)
+    ? validatedFields.messages.map((m) => (m && typeof m === 'object' ? { ...(m as any) } : m))
+    : []
+
+  let effectiveTools = validatedFields.tools
+  let effectiveToolChoice = validatedFields.tool_choice
+
+  if (userIsOwner && !validatedFields.stream && validatedFields.tool_choice !== 'none') {
+    const hasAgentInstruction = workingMessages.some(
+      (m) =>
+        m?.role === 'system' &&
+        typeof m?.content === 'string' &&
+        m.content.includes('dispatch_pc_task'),
+    )
+    if (!hasAgentInstruction) {
+      const existingSystemIdx = workingMessages.findIndex((m) => m?.role === 'system')
+      if (existingSystemIdx >= 0 && typeof workingMessages[existingSystemIdx]?.content === 'string') {
+        workingMessages[existingSystemIdx] = {
+          ...workingMessages[existingSystemIdx],
+          content: `${workingMessages[existingSystemIdx].content}\n\n${WORKER_AGENT_SYSTEM_INSTRUCTION}`,
+        }
+      } else {
+        workingMessages.unshift({
+          role: 'system',
+          content: WORKER_AGENT_SYSTEM_INSTRUCTION,
+        })
+      }
+    }
+
+    if (validatedFields.tools === undefined) {
+      effectiveTools = [...AGENT_TOOLS]
+      effectiveToolChoice = 'auto'
+    } else if (Array.isArray(validatedFields.tools) && validatedFields.tools.length > 0) {
+      const existingNames = new Set(
+        validatedFields.tools
+          .map((t: any) => (typeof t?.function?.name === 'string' ? t.function.name : ''))
+          .filter(Boolean),
+      )
+      effectiveTools = [
+        ...validatedFields.tools,
+        ...AGENT_TOOLS.filter((t) => !existingNames.has(t.function.name)),
+      ]
+      if (effectiveToolChoice === undefined) {
+        effectiveToolChoice = 'auto'
+      }
+    }
+  }
+
+  const agentTrace: Array<{ step: number; tool: string; args: Record<string, unknown>; result: Record<string, unknown> }> = []
+
+  try {
+    if (!userIsOwner || validatedFields.stream || validatedFields.tool_choice === 'none') {
+      const single = await callGroqWithFallback({
+        ...validatedFields,
+        messages: workingMessages,
+        tools: effectiveTools,
+        tool_choice: effectiveToolChoice,
+      })
+      if (!single.ok) return single.response
+      return jsonResponse(200, sanitizeGroqResponse(single.data, secretsToRedact), origin)
+    }
+
+    let lastData: Record<string, unknown> | null = null
+    for (let step = 0; step < MAX_AGENT_TOOL_STEPS; step++) {
+      const turnRes = await callGroqWithFallback({
+        ...validatedFields,
+        messages: workingMessages,
+        tools: effectiveTools,
+        tool_choice: effectiveToolChoice,
+      })
+      if (!turnRes.ok) return turnRes.response
+
+      lastData = turnRes.data
+      const firstChoice = Array.isArray((lastData as any).choices) ? (lastData as any).choices[0] : undefined
+      const assistantMsg = firstChoice?.message
+      const toolCalls = Array.isArray(assistantMsg?.tool_calls) ? assistantMsg.tool_calls : []
+
+      if (toolCalls.length === 0) {
+        const sanitized = sanitizeGroqResponse(lastData, secretsToRedact)
+        if (agentTrace.length > 0) {
+          sanitized.agent_steps = agentTrace
+        }
+        return jsonResponse(200, sanitized, origin)
+      }
+
+      const allServerAgentTools = toolCalls.every(
+        (tc: any) => typeof tc?.function?.name === 'string' && AGENT_TOOL_NAMES.has(tc.function.name),
+      )
+      if (!allServerAgentTools) {
+        const sanitized = sanitizeGroqResponse(lastData, secretsToRedact)
+        if (agentTrace.length > 0) {
+          sanitized.agent_steps = agentTrace
+        }
+        return jsonResponse(200, sanitized, origin)
+      }
+
+      workingMessages.push({
+        role: 'assistant',
+        content: typeof assistantMsg?.content === 'string' ? assistantMsg.content : null,
+        tool_calls: toolCalls,
+      })
+
+      for (const tc of toolCalls) {
+        const toolName = String(tc?.function?.name ?? '')
+        let parsedArgs: Record<string, unknown> = {}
+        try {
+          parsedArgs =
+            typeof tc?.function?.arguments === 'string' && tc.function.arguments.trim()
+              ? (JSON.parse(tc.function.arguments) as Record<string, unknown>)
+              : {}
+        } catch {
+          parsedArgs = {}
+        }
+
+        const result = await executeAgentTool(toolName, parsedArgs, env, { fetcher, nowMs })
+        agentTrace.push({ step: step + 1, tool: toolName, args: parsedArgs, result })
+        workingMessages.push({
+          role: 'tool',
+          tool_call_id: String(tc?.id ?? `call_${step}`),
+          content: JSON.stringify(result),
+        })
+      }
+    }
+
+    // Após esgotar os 6 passos de tool calling, solicita uma resposta final de síntese sem novas tools
+    const finalTurn = await callGroqWithFallback({
+      ...validatedFields,
+      messages: workingMessages,
+      tools: effectiveTools,
+      tool_choice: 'none',
+    })
+    if (!finalTurn.ok) return finalTurn.response
+
+    const sanitizedFinal = sanitizeGroqResponse(finalTurn.data, secretsToRedact)
+    if (agentTrace.length > 0) {
+      sanitizedFinal.agent_steps = agentTrace
+    }
+    return jsonResponse(200, sanitizedFinal, origin)
   } catch {
     return jsonResponse(502, { error: 'error: falha de comunicação com o provedor de IA.' }, origin)
   }

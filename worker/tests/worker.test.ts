@@ -2,8 +2,13 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   apagar_evento,
   buildFirestoreUserDocUrl,
+  check_pc_status,
   criar_evento,
+  delegate_github_task,
+  dispatch_pc_task,
   editar_evento,
+  get_pc_task_status,
+  GITHUB_API_BASE_URL,
   GOOGLE_CALENDAR_EVENTS_URL,
   GOOGLE_JWKS_URL,
   GOOGLE_OAUTH_TOKEN_URL,
@@ -18,10 +23,12 @@ import {
   normalizeAudioFilename,
   parseFacultyScheduleContent,
   resetWorkerCachesForTest,
+  resume_pc_task,
   MoodleAttemptLimiter,
   type Env,
   type JsonWebKeyWithKid,
 } from '../src/index'
+import { decodeFirestoreDoc, encodeFirestoreFields } from '../src/ifes'
 import { computeNextReminderTriggerAtUtc, normalizeReminderRecurrence } from '../src/ifes'
 
 describe('lembretes push mensais', () => {
@@ -1730,5 +1737,583 @@ describe('Cloudflare Worker Proxy (/chat)', () => {
     })
     const resEmpty = await handleRequest(reqEmpty, envWithKey, { fetcher: ttsFetcher, nowMs })
     expect(resEmpty.status).toBe(400)
+  })
+})
+
+describe('Agente Autônomo no Worker (PC Windows, Fila Firestore, Retomada CONTINUAR, GitHub e Loop 6 passos)', () => {
+  const nowMs = 1_735_000_000_000
+  const nowSec = Math.floor(nowMs / 1000)
+  let saJson = ''
+  let testJwtPrivateKey: CryptoKey
+  let testPublicJwk: JsonWebKeyWithKid
+
+  beforeAll(async () => {
+    const pair = await crypto.subtle.generateKey(
+      {
+        name: 'RSASSA-PKCS1-v1_5',
+        modulusLength: 2048,
+        publicExponent: new Uint8Array([1, 0, 1]),
+        hash: 'SHA-256',
+      },
+      true,
+      ['sign', 'verify'],
+    )
+    testJwtPrivateKey = pair.privateKey
+    const exportedJwk = (await crypto.subtle.exportKey('jwk', pair.publicKey)) as JsonWebKeyWithKid
+    testPublicJwk = { ...exportedJwk, kid: KID, alg: 'RS256', use: 'sig' }
+
+    const pkcs8 = new Uint8Array(await crypto.subtle.exportKey('pkcs8', pair.privateKey))
+    const pemBody = Buffer.from(pkcs8)
+      .toString('base64')
+      .replace(/(.{64})/g, '$1\n')
+    saJson = JSON.stringify({
+      type: 'service_account',
+      project_id: PROJECT_ID,
+      private_key_id: 'sa-key-1',
+      private_key: `-----BEGIN PRIVATE KEY-----\n${pemBody}\n-----END PRIVATE KEY-----\n`,
+      client_email: `pc-agent@${PROJECT_ID}.iam.gserviceaccount.com`,
+      token_uri: 'https://oauth2.googleapis.com/token',
+    })
+  })
+
+  beforeEach(() => {
+    resetWorkerCachesForTest()
+  })
+
+  async function signOwnerJwt(sub = MY_UID): Promise<string> {
+    const h = jsonToBase64Url({ alg: 'RS256', kid: KID, typ: 'JWT' })
+    const p = jsonToBase64Url({
+      iss: `https://securetoken.google.com/${PROJECT_ID}`,
+      aud: PROJECT_ID,
+      sub,
+      iat: nowSec - 30,
+      exp: nowSec + 3600,
+    })
+    const sig = await crypto.subtle.sign(
+      'RSASSA-PKCS1-v1_5',
+      testJwtPrivateKey,
+      new TextEncoder().encode(`${h}.${p}`),
+    )
+    return `${h}.${p}.${bytesToBase64Url(new Uint8Array(sig))}`
+  }
+
+  function createAgentMockEnv(extra?: Partial<Env>): Env {
+    return {
+      ...makeBaseEnv(),
+      FCM_SERVICE_ACCOUNT: saJson,
+      RATE_LIMIT_PER_MIN: '500',
+      ...extra,
+    }
+  }
+
+  function createMemoryFirestoreFetcher(options?: {
+    initialDeviceStatus?: Record<string, unknown> | null
+    initialQueue?: Record<string, Record<string, unknown>>
+    onGroqCall?: (body: Record<string, any>, stepIndex: number) => Response | Promise<Response>
+    onGitHubCall?: (url: string, init?: RequestInit) => Response | Promise<Response>
+  }) {
+    let deviceStatus: Record<string, unknown> | null = options?.initialDeviceStatus ?? null
+    const queue = new Map<string, Record<string, unknown>>(
+      Object.entries(options?.initialQueue ?? {}),
+    )
+    const quotas = new Map<string, Record<string, unknown>>()
+    let groqCalls = 0
+
+    const fetcher: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      const method = (init?.method ?? 'GET').toUpperCase()
+
+      if (url === GOOGLE_JWKS_URL) {
+        return new Response(JSON.stringify({ keys: [testPublicJwk] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json', 'cache-control': 'max-age=3600' },
+        })
+      }
+
+      if (url === 'https://oauth2.googleapis.com/token') {
+        return new Response(
+          JSON.stringify({ access_token: 'fs-sa-token-mock', expires_in: 3600 }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
+
+      const docsPrefix = `https://firestore.googleapis.com/v1/projects/${PROJECT_ID}/databases/(default)/documents`
+      if (url.startsWith(`${docsPrefix}/usageQuotas/`)) {
+        const qId = decodeURIComponent(url.slice(`${docsPrefix}/usageQuotas/`.length).split('?')[0])
+        if (method === 'GET') {
+          const doc = quotas.get(qId)
+          if (!doc) return new Response('{}', { status: 404 })
+          return new Response(
+            JSON.stringify({
+              name: `projects/${PROJECT_ID}/databases/(default)/documents/usageQuotas/${qId}`,
+              ...encodeFirestoreFields(doc),
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          )
+        }
+        if (method === 'PATCH') {
+          const parsed = JSON.parse(String(init?.body ?? '{}'))
+          const decoded = decodeFirestoreDoc(parsed)
+          quotas.set(qId, decoded)
+          return new Response(
+            JSON.stringify({
+              name: `projects/${PROJECT_ID}/databases/(default)/documents/usageQuotas/${qId}`,
+              ...encodeFirestoreFields(decoded),
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          )
+        }
+      }
+
+      if (url === `${docsPrefix}/device_status/pc_windows` && method === 'GET') {
+        if (!deviceStatus) {
+          return new Response(JSON.stringify({ error: { code: 404, status: 'NOT_FOUND' } }), { status: 404 })
+        }
+        return new Response(
+          JSON.stringify({
+            name: `projects/${PROJECT_ID}/databases/(default)/documents/device_status/pc_windows`,
+            ...encodeFirestoreFields(deviceStatus),
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
+
+      if (url.startsWith(`${docsPrefix}/agent_queue`) && !url.includes('/agent_queue/') && method === 'GET') {
+        const documents = [...queue.entries()].map(([id, fields]) => ({
+          name: `projects/${PROJECT_ID}/databases/(default)/documents/agent_queue/${id}`,
+          ...encodeFirestoreFields(fields),
+        }))
+        return new Response(JSON.stringify({ documents }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+
+      if (url.startsWith(`${docsPrefix}/agent_queue/`)) {
+        const taskId = decodeURIComponent(url.slice(`${docsPrefix}/agent_queue/`.length).split('?')[0])
+        if (method === 'GET') {
+          const doc = queue.get(taskId)
+          if (!doc) return new Response('{}', { status: 404 })
+          return new Response(
+            JSON.stringify({
+              name: `projects/${PROJECT_ID}/databases/(default)/documents/agent_queue/${taskId}`,
+              ...encodeFirestoreFields(doc),
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          )
+        }
+        if (method === 'PATCH') {
+          const parsed = JSON.parse(String(init?.body ?? '{}'))
+          const decoded = decodeFirestoreDoc(parsed)
+          queue.set(taskId, decoded)
+          return new Response(
+            JSON.stringify({
+              name: `projects/${PROJECT_ID}/databases/(default)/documents/agent_queue/${taskId}`,
+              ...encodeFirestoreFields(decoded),
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          )
+        }
+      }
+
+      if (url.startsWith(GITHUB_API_BASE_URL) && options?.onGitHubCall) {
+        return options.onGitHubCall(url, init)
+      }
+
+      if (url === GROQ_CHAT_URL && options?.onGroqCall) {
+        const body = JSON.parse(String(init?.body ?? '{}'))
+        const res = await options.onGroqCall(body, groqCalls)
+        groqCalls++
+        return res
+      }
+
+      throw new Error(`URL inesperada no mock do agente: ${method} ${url}`)
+    }
+
+    return {
+      fetcher,
+      setDeviceStatus: (next: Record<string, unknown> | null) => {
+        deviceStatus = next
+      },
+      getQueue: () => queue,
+      getGroqCalls: () => groqCalls,
+    }
+  }
+
+  it('PC online (< 90s): check_pc_status retorna online e dispatch_pc_task grava em agent_queue como queued', async () => {
+    const env = createAgentMockEnv()
+    const sim = createMemoryFirestoreFetcher({
+      initialDeviceStatus: {
+        online: true,
+        lastSeen: new Date(nowMs - 15_000).toISOString(),
+        agyRunning: true,
+        hostname: 'PC-IAN',
+      },
+    })
+
+    const status = await check_pc_status(env, { fetcher: sim.fetcher, nowMs })
+    expect(status.online).toBe(true)
+    expect(status.agyRunning).toBe(true)
+    expect(status.secondsSinceLastSeen).toBe(15)
+    expect(status.hostname).toBe('PC-IAN')
+
+    const dispatched = await dispatch_pc_task(
+      {
+        prompt: 'Rode npm test no workspace',
+        mode: 'shell',
+        source: 'mobile',
+        requireAgy: false,
+      },
+      env,
+      { fetcher: sim.fetcher, nowMs },
+    )
+    expect(dispatched.status).toBe('queued')
+    expect(typeof dispatched.taskId).toBe('string')
+    expect(sim.getQueue().get(String(dispatched.taskId))).toMatchObject({
+      prompt: 'Rode npm test no workspace',
+      mode: 'shell',
+      source: 'mobile',
+      requireAgy: false,
+      status: 'queued',
+    })
+
+    const queried = await get_pc_task_status({ taskId: String(dispatched.taskId) }, env, {
+      fetcher: sim.fetcher,
+      nowMs,
+    })
+    expect(queried.found).toBe(true)
+    expect((queried.task as any).status).toBe('queued')
+  })
+
+  it('PC offline pelo celular (lastSeen >= 90s): dispatch_pc_task grava waiting_pc_power e orienta enviar CONTINUAR', async () => {
+    const env = createAgentMockEnv()
+    const sim = createMemoryFirestoreFetcher({
+      initialDeviceStatus: {
+        online: true,
+        // 120 segundos atrás -> acima do limite de 90s, deve ser considerado offline!
+        lastSeen: new Date(nowMs - 120_000).toISOString(),
+        agyRunning: false,
+        hostname: 'PC-IAN',
+      },
+    })
+
+    const status = await check_pc_status(env, { fetcher: sim.fetcher, nowMs })
+    expect(status.online).toBe(false)
+    expect(status.status).toBe('offline')
+    expect(status.secondsSinceLastSeen).toBe(120)
+
+    const dispatched = await dispatch_pc_task(
+      {
+        prompt: 'Implemente nova rota no worker',
+        mode: 'agy',
+        source: 'mobile',
+        requireAgy: true,
+      },
+      env,
+      { fetcher: sim.fetcher, nowMs },
+    )
+    expect(dispatched.status).toBe('waiting_pc_power')
+    expect(String(dispatched.message)).toContain('CONTINUAR')
+    expect(sim.getQueue().get(String(dispatched.taskId))?.status).toBe('waiting_pc_power')
+
+    // Se source === "pc" mesmo com heartbeat antigo, entra direto como queued
+    const fromPc = await dispatch_pc_task(
+      { prompt: 'git status', mode: 'shell', source: 'pc' },
+      env,
+      { fetcher: sim.fetcher, nowMs },
+    )
+    expect(fromPc.status).toBe('queued')
+  })
+
+  it('retomada com CONTINUAR (resume_pc_task) e loop multi-step de agente no /chat (até 6 passos)', async () => {
+    const env = createAgentMockEnv()
+    const token = await signOwnerJwt(MY_UID)
+    const sim = createMemoryFirestoreFetcher({
+      initialDeviceStatus: {
+        online: false,
+        lastSeen: new Date(nowMs - 300_000).toISOString(),
+        agyRunning: false,
+      },
+      initialQueue: {
+        task_old: {
+          prompt: 'Tarefa antiga pendente',
+          mode: 'agy',
+          source: 'mobile',
+          requireAgy: true,
+          status: 'waiting_pc_power',
+          createdAt: new Date(nowMs - 600_000).toISOString(),
+          updatedAt: new Date(nowMs - 600_000).toISOString(),
+        },
+        task_recent: {
+          prompt: 'Refatorar módulo de treino',
+          mode: 'agy',
+          source: 'mobile',
+          requireAgy: true,
+          status: 'waiting_pc_power',
+          createdAt: new Date(nowMs - 60_000).toISOString(),
+          updatedAt: new Date(nowMs - 60_000).toISOString(),
+        },
+      },
+      onGroqCall: (body, step) => {
+        if (step === 0) {
+          return new Response(
+            JSON.stringify({
+              choices: [
+                {
+                  message: {
+                    role: 'assistant',
+                    content: null,
+                    tool_calls: [
+                      {
+                        id: 'tc_resume',
+                        type: 'function',
+                        function: { name: 'resume_pc_task', arguments: '{}' },
+                      },
+                    ],
+                  },
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          )
+        }
+        if (step === 1) {
+          return new Response(
+            JSON.stringify({
+              choices: [
+                {
+                  message: {
+                    role: 'assistant',
+                    content: null,
+                    tool_calls: [
+                      {
+                        id: 'tc_status',
+                        type: 'function',
+                        function: {
+                          name: 'get_pc_task_status',
+                          arguments: JSON.stringify({ taskId: 'task_recent' }),
+                        },
+                      },
+                    ],
+                  },
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          )
+        }
+        const toolMsgs = (body.messages ?? []).filter((m: any) => m.role === 'tool')
+        const resumeResult = JSON.parse(toolMsgs[0].content)
+        return new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  role: 'assistant',
+                  content: `Tarefa ${resumeResult.taskId} retomada com status ${resumeResult.status}!`,
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )
+      },
+    })
+
+    // 1. Enquanto o PC ainda está offline, resume_pc_task mantém waiting_pc_power
+    const stillOffline = await resume_pc_task({}, env, { fetcher: sim.fetcher, nowMs })
+    expect(stillOffline.found).toBe(true)
+    expect(stillOffline.resumed).toBe(false)
+    expect(stillOffline.status).toBe('waiting_pc_power')
+    expect(sim.getQueue().get('task_recent')?.status).toBe('waiting_pc_power')
+
+    // 2. Usuário liga o PC -> daemon envia heartbeat online (< 90s) e envia "CONTINUAR" no /chat
+    sim.setDeviceStatus({
+      online: true,
+      lastSeen: new Date(nowMs - 5_000).toISOString(),
+      agyRunning: true,
+      hostname: 'PC-IAN',
+    })
+
+    const chatRes = await handleRequest(
+      new Request('https://worker.example.com/chat', {
+        method: 'POST',
+        headers: {
+          Origin: ALLOWED_ORIGIN,
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          messages: [{ role: 'user', content: 'CONTINUAR' }],
+        }),
+      }),
+      env,
+      { fetcher: sim.fetcher, nowMs },
+    )
+
+    expect(chatRes.status).toBe(200)
+    const chatJson = (await chatRes.json()) as any
+    expect(chatJson.choices[0].message.content).toContain('task_recent')
+    expect(chatJson.choices[0].message.content).toContain('queued')
+    expect(sim.getGroqCalls()).toBe(3)
+    expect(chatJson.agent_steps).toHaveLength(2)
+    expect(chatJson.agent_steps.map((s: any) => s.tool)).toEqual([
+      'resume_pc_task',
+      'get_pc_task_status',
+    ])
+    expect(sim.getQueue().get('task_recent')?.status).toBe('queued')
+    expect(sim.getQueue().get('task_old')?.status).toBe('waiting_pc_power')
+  })
+
+  it('limita o loop multi-step a 6 passos de tool calling e faz chamada final de síntese com tool_choice=none', async () => {
+    const env = createAgentMockEnv()
+    const token = await signOwnerJwt(MY_UID)
+    const seenToolChoices: Array<unknown> = []
+
+    const sim = createMemoryFirestoreFetcher({
+      initialDeviceStatus: {
+        online: true,
+        lastSeen: new Date(nowMs - 5_000).toISOString(),
+        agyRunning: true,
+        hostname: 'PC-IAN',
+      },
+      onGroqCall: (body, step) => {
+        seenToolChoices.push(body.tool_choice)
+        if (step < 6) {
+          return new Response(
+            JSON.stringify({
+              choices: [
+                {
+                  message: {
+                    role: 'assistant',
+                    content: null,
+                    tool_calls: [
+                      {
+                        id: `tc_step_${step}`,
+                        type: 'function',
+                        function: { name: 'check_pc_status', arguments: '{}' },
+                      },
+                    ],
+                  },
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          )
+        }
+        return new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  role: 'assistant',
+                  content: 'Resumo final após 6 passos de verificação.',
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )
+      },
+    })
+
+    const res = await handleRequest(
+      new Request('https://worker.example.com/chat', {
+        method: 'POST',
+        headers: {
+          Origin: ALLOWED_ORIGIN,
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          messages: [{ role: 'user', content: 'Verifique continuamente o PC' }],
+        }),
+      }),
+      env,
+      { fetcher: sim.fetcher, nowMs },
+    )
+
+    expect(res.status).toBe(200)
+    const json = (await res.json()) as any
+    expect(json.agent_steps).toHaveLength(6)
+    expect(seenToolChoices).toEqual(['auto', 'auto', 'auto', 'auto', 'auto', 'auto', 'none'])
+    expect(json.choices[0].message.content).toBe('Resumo final após 6 passos de verificação.')
+  })
+
+  it('delegação GitHub (delegate_github_task) cria Issue com labels/Copilot, trata ausência de GITHUB_TOKEN e restringe agente ao OWNER_UID', async () => {
+    // 1. Sem GITHUB_TOKEN configurado -> retorna orientação clara sem crashar
+    const envNoGh = createAgentMockEnv({ GITHUB_TOKEN: undefined })
+    const noTokenRes = await delegate_github_task(
+      { title: 'Corrigir bug offline', description: 'Detalhes' },
+      envNoGh,
+      { nowMs },
+    )
+    expect(noTokenRes.ok).toBe(false)
+    expect(noTokenRes.configured).toBe(false)
+    expect(String(noTokenRes.error)).toContain('GITHUB_TOKEN')
+
+    // 2. Com GITHUB_TOKEN configurado -> cria Issue (incluindo fallback se assignee Copilot não for aceito com 422)
+    const secretGhToken = 'ghp_TestSecretToken1234567890'
+    const envWithGh = createAgentMockEnv({
+      GITHUB_TOKEN: secretGhToken,
+      GITHUB_REPO: 'ianrtaniguchi/meu-treino',
+    })
+    const githubPayloads: any[] = []
+    const sim = createMemoryFirestoreFetcher({
+      onGitHubCall: async (url, init) => {
+        expect(url).toBe('https://api.github.com/repos/ianrtaniguchi/meu-treino/issues')
+        expect(new Headers(init?.headers).get('Authorization')).toBe(`Bearer ${secretGhToken}`)
+        const payload = JSON.parse(String(init?.body ?? '{}'))
+        githubPayloads.push(payload)
+        if (Array.isArray(payload.assignees) && payload.assignees.includes('copilot-swe-agent')) {
+          return new Response(JSON.stringify({ message: 'Validation Failed' }), { status: 422 })
+        }
+        return new Response(
+          JSON.stringify({
+            number: 42,
+            title: payload.title,
+            html_url: 'https://github.com/ianrtaniguchi/meu-treino/issues/42',
+            state: 'open',
+            labels: (payload.labels ?? []).map((name: string) => ({ name })),
+            assignees: [],
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } },
+        )
+      },
+    })
+
+    const created = await delegate_github_task(
+      {
+        title: 'Adicionar filtro de treinos',
+        description: 'Implementar filtro por categoria na aba Treino.',
+        assignCopilot: true,
+      },
+      envWithGh,
+      { fetcher: sim.fetcher, nowMs },
+    )
+    expect(created.ok).toBe(true)
+    expect(created.issueNumber).toBe(42)
+    expect(created.htmlUrl).toBe('https://github.com/ianrtaniguchi/meu-treino/issues/42')
+    expect(created.labels).toEqual(['agent-task', 'copilot'])
+    expect(githubPayloads).toHaveLength(2)
+
+    // 3. Conta secundária não pode usar agent_action (HTTP 403)
+    const secUid = 'uid-secundaria-sem-acesso'
+    const secEnv = createAgentMockEnv({ ALLOWED_UIDS: `${MY_UID},${secUid}` })
+    const secToken = await signOwnerJwt(secUid)
+    const forbiddenRes = await handleRequest(
+      new Request('https://worker.example.com/chat', {
+        method: 'POST',
+        headers: {
+          Origin: ALLOWED_ORIGIN,
+          Authorization: `Bearer ${secToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ agent_action: { tool: 'check_pc_status', args: {} } }),
+      }),
+      secEnv,
+      { fetcher: sim.fetcher, nowMs },
+    )
+    expect(forbiddenRes.status).toBe(403)
   })
 })

@@ -5,3 +5,14 @@ dist
 
 # Local OSM extracts used by the bus-stop coverage audit.
 data/osm-coverage/
+
+# Credenciais, service accounts e arquivos de ambiente
+.env
+.env.*
+!.env.example
+*service-account*.json
+*firebase-adminsdk*.json
+*firebase-pc-agent*.json
+secrets/
+*.pem
+*.key

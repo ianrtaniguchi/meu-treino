@@ -587,45 +587,81 @@ export async function getServiceAccountAccessToken(
 
 // ---------- Operações REST no Firestore e FCM HTTP v1 ----------
 
-function firestoreBaseUrl(projectId: string): string {
+export function firestoreBaseUrl(projectId: string): string {
   return `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/(default)/documents`
 }
 
-function encodeFirestoreFields(obj: Record<string, unknown>): Record<string, unknown> {
+function encodeFirestoreValue(v: unknown): Record<string, unknown> {
+  if (v === null || v === undefined) {
+    return { nullValue: null }
+  }
+  if (typeof v === 'string') {
+    return { stringValue: v }
+  }
+  if (typeof v === 'boolean') {
+    return { booleanValue: v }
+  }
+  if (typeof v === 'number') {
+    return Number.isInteger(v) ? { integerValue: String(v) } : { doubleValue: v }
+  }
+  if (Array.isArray(v)) {
+    return {
+      arrayValue: {
+        values: v.map((item) => encodeFirestoreValue(item)),
+      },
+    }
+  }
+  if (typeof v === 'object') {
+    const mapFields: Record<string, unknown> = {}
+    for (const [mk, mv] of Object.entries(v as Record<string, unknown>)) {
+      if (mv !== undefined) {
+        mapFields[mk] = encodeFirestoreValue(mv)
+      }
+    }
+    return { mapValue: { fields: mapFields } }
+  }
+  return { stringValue: String(v) }
+}
+
+export function encodeFirestoreFields(obj: Record<string, unknown>): Record<string, unknown> {
   const fields: Record<string, unknown> = {}
   for (const [k, v] of Object.entries(obj)) {
-    if (v === null || v === undefined) {
+    if (v === undefined) {
       fields[k] = { nullValue: null }
-    } else if (typeof v === 'string') {
-      fields[k] = { stringValue: v }
-    } else if (typeof v === 'boolean') {
-      fields[k] = { booleanValue: v }
-    } else if (typeof v === 'number') {
-      fields[k] = Number.isInteger(v) ? { integerValue: String(v) } : { doubleValue: v }
-    } else if (Array.isArray(v)) {
-      fields[k] = {
-        arrayValue: {
-          values: v.map((item) => ({ stringValue: String(item) })),
-        },
-      }
+    } else {
+      fields[k] = encodeFirestoreValue(v)
     }
   }
   return { fields }
 }
 
-function decodeFirestoreDoc(doc: any): Record<string, any> {
+function decodeFirestoreValue(raw: any): unknown {
+  if (!raw || typeof raw !== 'object') return undefined
+  if ('stringValue' in raw) return raw.stringValue
+  if ('booleanValue' in raw) return Boolean(raw.booleanValue)
+  if ('integerValue' in raw) return Number(raw.integerValue)
+  if ('doubleValue' in raw) return Number(raw.doubleValue)
+  if ('nullValue' in raw) return null
+  if ('timestampValue' in raw) return raw.timestampValue
+  if ('arrayValue' in raw) {
+    const vals = raw.arrayValue?.values
+    return Array.isArray(vals)
+      ? vals.map((x: any) => decodeFirestoreValue(x)).filter((x: unknown) => x !== undefined && x !== '')
+      : []
+  }
+  if ('mapValue' in raw) {
+    return decodeFirestoreDoc({ fields: raw.mapValue?.fields ?? {} })
+  }
+  return undefined
+}
+
+export function decodeFirestoreDoc(doc: any): Record<string, any> {
   const out: Record<string, any> = {}
   const fields = doc?.fields ?? {}
   for (const [k, raw] of Object.entries<any>(fields)) {
-    if (!raw || typeof raw !== 'object') continue
-    if ('stringValue' in raw) out[k] = raw.stringValue
-    else if ('booleanValue' in raw) out[k] = Boolean(raw.booleanValue)
-    else if ('integerValue' in raw) out[k] = Number(raw.integerValue)
-    else if ('doubleValue' in raw) out[k] = Number(raw.doubleValue)
-    else if ('nullValue' in raw) out[k] = null
-    else if ('arrayValue' in raw) {
-      const vals = raw.arrayValue?.values
-      out[k] = Array.isArray(vals) ? vals.map((x: any) => x?.stringValue ?? '').filter(Boolean) : []
+    const decoded = decodeFirestoreValue(raw)
+    if (decoded !== undefined) {
+      out[k] = decoded
     }
   }
   return out
