@@ -893,16 +893,6 @@ export async function listarPontosDeParada(
   return data
 }
 
-export async function obterEstimativasPorOrigem(
-  pontoDeOrigemId: number,
-  options: CeturbServiceOptions = {},
-): Promise<GeocontrolJson> {
-  if (!Number.isSafeInteger(pontoDeOrigemId) || pontoDeOrigemId <= 0) {
-    throw new Error('O identificador do ponto de origem é inválido.')
-  }
-  return postGeocontrol('obterEstimativasPorOrigem', { pontoDeOrigemId }, options)
-}
-
 export async function listarItinerarios(
   options: CeturbServiceOptions = {},
 ): Promise<GeocontrolJson> {
@@ -935,15 +925,18 @@ export async function getItinerario(
 }
 
 export async function obterUltimaPosicaoDoVeiculo(
-  veiculoIds: number[],
+  veiculoIds: number[] = [],
   options: CeturbServiceOptions = {},
 ): Promise<GeocontrolJson> {
   const ids = [...new Set(veiculoIds)]
   if (ids.some((id) => !Number.isSafeInteger(id) || id <= 0)) {
     throw new Error('A lista contém um identificador de veículo inválido.')
   }
-  if (ids.length === 0) return []
-  return postGeocontrol('obterUltimaPosicaoDoVeiculo', { veiculoIds: ids }, options)
+  return postGeocontrol(
+    'obterUltimaPosicaoDoVeiculo',
+    ids.length > 0 ? { veiculoIds: ids } : {},
+    options,
+  )
 }
 
 function asGeoRecord(v: GeocontrolJson): Record<string, GeocontrolJson> | null {
@@ -1027,9 +1020,75 @@ export function parseGeocontrolItineraries(value: GeocontrolJson): GeocontrolIti
   return [...out.values()]
 }
 
-export function parseGeocontrolVehiclePositions(value: GeocontrolJson): GeocontrolVehiclePosition[] {
+const GV_LAT_MIN = -20.85
+const GV_LAT_MAX = -19.8
+const GV_LON_MIN = -40.8
+const GV_LON_MAX = -40.0
+const DEFAULT_VEHICLE_MAX_AGE_MS = 15 * 60_000
+const MAX_FUTURE_SKEW_MS = 5 * 60_000
+
+function isValidGrandeVitoriaCoord(lat: number, lon: number): boolean {
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) return false
+  if (Math.abs(lat) < 0.001 && Math.abs(lon) < 0.001) return false
+  return lat >= GV_LAT_MIN && lat <= GV_LAT_MAX && lon >= GV_LON_MIN && lon <= GV_LON_MAX
+}
+
+function parseGeoTimestampMs(rec: Record<string, GeocontrolJson>): number | undefined {
+  const keys = [
+    'dataHora',
+    'dataHoraTransmissao',
+    'dataTransmissao',
+    'ultimaAtualizacao',
+    'horario',
+    'timestamp',
+    'horarioDoServidor',
+  ]
+  const lowerKeys = new Set(keys.map((k) => k.toLowerCase()))
+  for (const [k, val] of Object.entries(rec)) {
+    if (!lowerKeys.has(k.toLowerCase())) continue
+    if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
+      if (val > 1_000_000_000_000) return val
+      if (val > 1_000_000_000) return val * 1000
+    } else if (typeof val === 'string') {
+      const trimmed = val.trim()
+      if (!trimmed) continue
+      const num = Number(trimmed)
+      if (Number.isFinite(num) && num > 0) {
+        if (num > 1_000_000_000_000) return num
+        if (num > 1_000_000_000) return num * 1000
+      }
+      const parsed = Date.parse(trimmed)
+      if (Number.isFinite(parsed) && parsed > 1_000_000_000_000) return parsed
+    }
+  }
+  return undefined
+}
+
+function normalizeGeoDirection(raw: string): string {
+  const trimmed = raw.trim()
+  if (!trimmed) return ''
+  const upper = trimmed.toUpperCase()
+  if (upper === 'I' || upper === 'IDA') return 'Ida'
+  if (upper === 'V' || upper === 'VOLTA') return 'Volta'
+  return trimmed
+}
+
+export interface ParseVehiclePositionsOptions {
+  itineraryIndex?: ReadonlyMap<number, GeocontrolItineraryInfo>
+  nowMs?: number
+  maxAgeMs?: number
+}
+
+export function parseGeocontrolVehiclePositions(
+  value: GeocontrolJson,
+  options: ParseVehiclePositionsOptions = {},
+): GeocontrolVehiclePosition[] {
   const out = new Map<number, GeocontrolVehiclePosition>()
-  const fallbackNow = Date.now()
+  const nowMs = options.nowMs ?? Date.now()
+  const maxAgeMs = options.maxAgeMs ?? DEFAULT_VEHICLE_MAX_AGE_MS
+  const rootRec = asGeoRecord(value)
+  const rootTs = rootRec ? parseGeoTimestampMs(rootRec) : undefined
+
   for (const rec of collectGeoRecords(value)) {
     const vehicleId = pickGeoNum(rec, ['veiculoId', 'idVeiculo', 'veiculo', 'id'])
     const lat = pickGeoNum(rec, ['latitude', 'lat', 'y'])
@@ -1040,23 +1099,57 @@ export function parseGeocontrolVehiclePositions(value: GeocontrolJson): Geocontr
       vehicleId <= 0 ||
       lat === undefined ||
       lon === undefined ||
-      Math.abs(lat) > 90 ||
-      Math.abs(lon) > 180
+      !isValidGrandeVitoriaCoord(lat, lon)
     ) {
       continue
     }
-    const rawLine = pickGeoString(rec, ['codigoLinha', 'identificadorLinha', 'linha', 'linhaCodigo'])
-    const lineNorm = rawLine ? normalizeLineCode(rawLine) : null
-    const itineraryId = pickGeoNum(rec, ['itinerarioId', 'idItinerario'])
-    const prefix = pickGeoString(rec, ['prefixo', 'identificador', 'numeroOrdem', 'ordem'])
-    const direction = pickGeoString(rec, ['sentido', 'destino', 'bandeira'])
+
+    const parsedTs = parseGeoTimestampMs(rec) ?? rootTs
+    if (parsedTs !== undefined) {
+      if (nowMs - parsedTs > maxAgeMs) continue
+      if (parsedTs - nowMs > MAX_FUTURE_SKEW_MS) continue
+    }
+    const updatedAtMs = parsedTs ?? nowMs
+
+    const itineraryId = pickGeoNum(rec, ['itinerarioId', 'idItinerario', 'itineraryId'])
+    const itinInfo =
+      itineraryId && Number.isSafeInteger(itineraryId)
+        ? options.itineraryIndex?.get(itineraryId)
+        : undefined
+
+    const rawLine = pickGeoString(rec, [
+      'codigoLinha',
+      'identificadorLinha',
+      'linha',
+      'numeroLinha',
+      'linhaCodigo',
+      'lineCode',
+      'linhaId',
+    ])
+    const lineNorm = rawLine
+      ? normalizeLineCode(rawLine)
+      : itinInfo?.lineCode
+        ? normalizeLineCode(itinInfo.lineCode)
+        : itinInfo?.lineId
+          ? normalizeLineCode(itinInfo.lineId)
+          : null
+
+    const rawPrefix = pickGeoString(rec, ['prefixo', 'identificador', 'numeroOrdem', 'ordem', 'codigoVeiculo'])
+    const plate = pickGeoString(rec, ['placa', 'placaVeiculo'])
+    const prefix = rawPrefix || plate
+    const rawDirection =
+      pickGeoString(rec, ['sentido', 'sentidoLinha', 'destino', 'bandeira', 'direcaoSentido']) ||
+      itinInfo?.direction ||
+      itinInfo?.bandeira ||
+      ''
+    const direction = normalizeGeoDirection(rawDirection)
     const speed = pickGeoNum(rec, ['velocidade', 'speed'])
     const bearing = pickGeoNum(rec, ['direcao', 'rumo', 'heading', 'bearing', 'angulo'])
-    const rawTs = pickGeoNum(rec, ['dataHora', 'horario', 'timestamp', 'horarioDoServidor', 'ultimaAtualizacao'])
-    const updatedAtMs = rawTs && rawTs > 1_000_000_000_000 ? rawTs : fallbackNow
+
     out.set(vehicleId, {
       vehicleId,
       ...(prefix ? { prefix } : {}),
+      ...(plate ? { plate } : {}),
       ...(lineNorm ? { lineId: lineNorm.id, lineCode: lineNorm.code } : {}),
       ...(itineraryId && Number.isSafeInteger(itineraryId) ? { itineraryId } : {}),
       ...(direction ? { direction } : {}),

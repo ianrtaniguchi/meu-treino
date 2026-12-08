@@ -48,7 +48,7 @@ describe('Geocontrol proxy allowlist', () => {
     expect(response.headers.get('Access-Control-Allow-Origin')).toBe(
       corsHeaders['Access-Control-Allow-Origin'],
     )
-    if (endpoint === 'obterEstimativasPorOrigem' || endpoint === 'obterUltimaPosicaoDoVeiculo') {
+    if (endpoint === 'obterUltimaPosicaoDoVeiculo') {
       expect(response.headers.get('Cache-Control')).toBe('no-store')
     }
   })
@@ -87,10 +87,10 @@ describe('Geocontrol proxy allowlist', () => {
     const fetcher: typeof fetch = async () => new Response('', { status: 200 })
 
     const response = await handleGeocontrolProxyRequest(
-      new URL('https://worker.test/geocontrol/obterEstimativasPorOrigem'),
-      new Request('https://worker.test/geocontrol/obterEstimativasPorOrigem', {
+      new URL('https://worker.test/geocontrol/obterUltimaPosicaoDoVeiculo'),
+      new Request('https://worker.test/geocontrol/obterUltimaPosicaoDoVeiculo', {
         method: 'POST',
-        body: JSON.stringify({ pontoDeOrigemId: 6233 }),
+        body: JSON.stringify({}),
       }),
       corsHeaders,
       { fetcher, retryDelayMs: 0 },

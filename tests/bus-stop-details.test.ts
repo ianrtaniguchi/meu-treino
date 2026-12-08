@@ -12,15 +12,12 @@ import {
   extractGeocontrolStopIds,
   extractGeocontrolStops,
   getClosestGeocontrolStopDistance,
-  getEstimatesVehicleIds,
-  getGeocontrolEstimates,
   getGeocontrolBusStopLines,
   getGeocontrolBusStopLinesForStops,
   getGeocontrolProgrammedSchedules,
   getOsmBusStopLines,
   getUpcomingCeturbSchedules,
   mergeBusStopLines,
-  mergeGeocontrolEstimates,
   matchesGeocontrolStop,
   resolveStopDisplayMetadata,
   selectBestGeocontrolStopMatch,
@@ -125,26 +122,7 @@ describe('bus stop detail helpers', () => {
     ])
   })
 
-  it('extracts live estimates in minutes without treating programmed times as estimates', () => {
-    const response = {
-      dados: [
-        {
-          estimativas: [
-            { linha: '500', previsao: '5 minutos' },
-            { codigoLinha: '501', minutos: 12 },
-          ],
-          horariosProgramados: [{ linha: '503', hora: '08:15' }],
-        },
-      ],
-    }
-
-    expect(getGeocontrolEstimates(response)).toEqual([
-      { lineId: '500', minutes: 5 },
-      { lineId: '501', minutes: 12 },
-    ])
-  })
-
-  it('merges nearby stop lines and predictions by route plus direction, keeping the shortest ETA', () => {
+  it('merges nearby stop lines by route plus direction', () => {
     expect(mergeBusStopLines(
       [{ id: 'a', ref: '500', name: 'Linha 500', direction: 'Centro' }],
       [
@@ -152,20 +130,6 @@ describe('bus stop detail helpers', () => {
         { id: 'c', ref: '500', name: 'Linha 500', direction: 'Bairro' },
       ],
     )).toHaveLength(2)
-
-    expect(mergeGeocontrolEstimates(
-      [
-        { lineId: '500', direction: 'Centro', minutes: 8 },
-        { lineId: '500', direction: 'Bairro', minutes: 4 },
-      ],
-      [
-        { lineId: '0500', direction: 'Centro', minutes: 3 },
-        { lineId: '500', direction: 'Bairro', minutes: 9 },
-      ],
-    )).toEqual([
-      { lineId: '0500', direction: 'Centro', minutes: 3 },
-      { lineId: '500', direction: 'Bairro', minutes: 4 },
-    ])
   })
 
   it('returns the next departures published for each terminal on the current service day', () => {
@@ -263,7 +227,7 @@ describe('bus stop detail helpers', () => {
         direction: 'Centro',
         loadingLines: false,
         enrichmentWarning: null,
-        estimates: [],
+        vehicles: [],
         liveStatus: 'no-vehicles',
         loadingScheduleLineId: null,
         scheduleMessage: null,
@@ -278,19 +242,53 @@ describe('bus stop detail helpers', () => {
     )
 
     expect(html).toContain('bus-stop-favorite-button')
-    expect(html).toContain('Sem ônibus com GPS transmitindo')
+    expect(html).toContain('Nenhum veículo com GPS oficial ativo')
     expect(html).toContain('Programado')
     expect(html).toContain('19:30')
   })
 
-  it('shows the contextual reason when live estimates cannot be shown and hides stale estimates', () => {
+  it('shows GPS Oficial Ativo badge with vehicle count and contextual status without unavailable-estimates banner', () => {
     expect(SYNCABLE_SETTINGS.has('geocontrolLiveEnabled')).toBe(true)
 
+    const liveHtml = renderToStaticMarkup(
+      createElement(BusStopPanel, {
+        stop,
+        isFavorite: false,
+        nickname: '',
+        lines: [{ id: '0500', name: 'Terminal A / Terminal B', ref: '500' }],
+        schedules: [{ time: '19:30', lineId: '500', terminalName: 'Terminal A' }],
+        direction: 'Centro',
+        loadingLines: false,
+        enrichmentWarning: null,
+        vehicles: [
+          {
+            vehicleId: 9012,
+            lineCode: '500',
+            lat: -20.315,
+            lon: -40.312,
+            updatedAtMs: 1_795_951_800_000,
+          },
+        ],
+        vehiclesUpdatedAt: 1_795_951_800_000,
+        liveStatus: 'ready',
+        loadingScheduleLineId: null,
+        scheduleMessage: null,
+        favoriteError: null,
+        savingFavorite: false,
+        onClose: () => {},
+        onToggleFavorite: () => {},
+        onSaveNickname: () => {},
+        onSelectRoute: () => {},
+        onLoadSchedules: () => {},
+      }),
+    )
+    expect(liveHtml).toContain('GPS Oficial Ativo')
+    expect(liveHtml).toContain('Ver no mapa')
+    expect(liveHtml).not.toContain('previsão ao vivo temporariamente indisponível')
+
     const cases = [
-      { liveStatus: 'disabled', expected: 'Previsão ao vivo desativada nas Configurações' },
+      { liveStatus: 'disabled', expected: 'GPS ao vivo desativado nas Configurações' },
       { liveStatus: 'auth-required', expected: 'Faça login' },
-      { liveStatus: 'no-match', expected: 'sem pareamento direto na base ao vivo' },
-      { liveStatus: 'unavailable', expected: 'temporariamente indisponível' },
       { liveStatus: 'offline', expected: 'Sem conexão com a internet' },
     ] as const
 
@@ -305,8 +303,16 @@ describe('bus stop detail helpers', () => {
           direction: 'Centro',
           loadingLines: false,
           enrichmentWarning: null,
-          estimates: [{ lineId: '500', minutes: 7 }],
-          estimatesUpdatedAt: 1_795_951_800_000,
+          vehicles: [
+            {
+              vehicleId: 9012,
+              lineCode: '500',
+              lat: -20.315,
+              lon: -40.312,
+              updatedAtMs: 1_795_951_800_000,
+            },
+          ],
+          vehiclesUpdatedAt: 1_795_951_800_000,
           liveStatus,
           loadingScheduleLineId: null,
           scheduleMessage: null,
@@ -328,7 +334,7 @@ describe('bus stop detail helpers', () => {
     }
   })
 
-  it('shows AO VIVO badge, countdown in minutes, and last updated timestamp when ready', () => {
+  it('shows GPS Oficial Ativo badge, vehicle count, and last updated timestamp when ready', () => {
     const html = renderToStaticMarkup(
       createElement(BusStopPanel, {
         stop,
@@ -339,8 +345,16 @@ describe('bus stop detail helpers', () => {
         direction: 'Centro',
         loadingLines: false,
         enrichmentWarning: null,
-        estimates: [{ lineId: '500', minutes: 7 }],
-        estimatesUpdatedAt: new Date(2026, 10, 29, 8, 30).getTime(),
+        vehicles: [
+          {
+            vehicleId: 9012,
+            lineCode: '500',
+            lat: -20.315,
+            lon: -40.312,
+            updatedAtMs: new Date(2026, 10, 29, 8, 30).getTime(),
+          },
+        ],
+        vehiclesUpdatedAt: new Date(2026, 10, 29, 8, 30).getTime(),
         liveStatus: 'ready',
         loadingScheduleLineId: null,
         scheduleMessage: null,
@@ -355,8 +369,8 @@ describe('bus stop detail helpers', () => {
     )
 
     expect(html).toContain('500')
-    expect(html).toContain('7 min')
-    expect(html).toContain('AO VIVO')
+    expect(html).toContain('GPS Oficial Ativo')
+    expect(html).toContain('1 ônibus')
     expect(html).toContain('Última atualização:')
     expect(html).toContain('29/11')
   })
@@ -399,8 +413,8 @@ describe('bus stop detail helpers', () => {
         direction: '',
         loadingLines: false,
         enrichmentWarning: null,
-        estimates: [],
-        liveStatus: 'unavailable',
+        vehicles: [],
+        liveStatus: 'no-vehicles',
         loadingScheduleLineId: null,
         scheduleMessage: null,
         favoriteError: null,
@@ -479,50 +493,7 @@ describe('bus stop detail helpers', () => {
     expect(getClosestGeocontrolStopDistance(p6147, [outsideRadius])).toBeGreaterThan(100)
   })
 
-  it('computes live estimate minutes from Geocontrol horarioNaOrigem and horarioDoServidor', () => {
-    const serverTime = 1_795_951_800_000
-    const payload: GeocontrolJson = {
-      horarioDoServidor: serverTime,
-      pontoDeOrigemId: 6233,
-      estimativas: [
-        { linhaId: 800, horarioNaOrigem: serverTime + 15 * 60_000 },
-        { linhaId: 506, horarioNaOrigem: serverTime - 20_000 },
-      ],
-    }
-
-    expect(getGeocontrolEstimates(payload)).toEqual([
-      { lineId: '800', minutes: 15 },
-      { lineId: '506', minutes: 0 },
-    ])
-  })
-
-  it('resolves itinerarioId via itineraryIndex, matches 110376 <-> 110376v, and orders arrivals', () => {
-    const serverTime = 1_795_951_800_000
-    const itineraryIndex = new Map([
-      [
-        44,
-        {
-          itineraryId: 44,
-          lineId: '0503',
-          lineCode: '503',
-          lineName: 'T. LARANJEIRAS / T. VILA VELHA',
-          direction: 'T. Vila Velha',
-        },
-      ],
-    ])
-    const estimates = getGeocontrolEstimates(
-      {
-        horarioDoServidor: serverTime,
-        estimativas: [
-          { itinerarioId: 44, veiculoId: 9012, horarioNaOrigem: serverTime + 12 * 60_000 },
-          { linhaId: 500, veiculoId: 9015, horarioNaOrigem: serverTime + 3 * 60_000 },
-        ],
-      },
-      itineraryIndex,
-    )
-    expect(estimates[0]).toMatchObject({ lineId: '503', direction: 'T. Vila Velha', minutes: 12, vehicleId: 9012 })
-    expect(getEstimatesVehicleIds(estimates)).toEqual([9012, 9015])
-
+  it('matches 110376 <-> 110376v and orders lines by active GPS and next scheduled departure', () => {
     expect(
       matchesGeocontrolStop(
         { ...stop, ref: '110376' },
@@ -536,14 +507,27 @@ describe('bus stop detail helpers', () => {
         { id: '0500', ref: '500', name: 'T. Vila Velha / T. Itacibá' },
         { id: '0508', ref: '508', name: 'T. Laranjeiras / T. Itaparica' },
       ],
-      estimates,
-      [{ time: '10:20', lineId: '508', terminalName: 'T. Laranjeiras' }],
+      [
+        {
+          vehicleId: 9012,
+          lineCode: '503',
+          direction: 'T. Vila Velha',
+          lat: -20.315,
+          lon: -40.312,
+          updatedAtMs: 1_795_951_800_000,
+        },
+      ],
+      [
+        { time: '10:05', lineId: '500', terminalName: 'T. Vila Velha' },
+        { time: '10:20', lineId: '508', terminalName: 'T. Laranjeiras' },
+      ],
       new Date(2026, 10, 29, 10, 0),
     )
-    expect(ordered.map((r) => r.lineRef)).toEqual(['500', '503', '508'])
-    expect(ordered[0].isLive).toBe(true)
-    expect(ordered[2].isLive).toBe(false)
-    expect(ordered[2].nextScheduledTime).toBe('10:20')
+    expect(ordered.map((r) => r.lineRef)).toEqual(['503', '500', '508'])
+    expect(ordered[0].hasActiveGps).toBe(true)
+    expect(ordered[0].activeGpsCount).toBe(1)
+    expect(ordered[1].hasActiveGps).toBe(false)
+    expect(ordered[1].nextScheduledTime).toBe('10:05')
   })
 
   it('infers terminal/street metadata fallback and matches Ceturb corridors for unlinked stops', () => {

@@ -25,7 +25,6 @@ export const GEOCONTROL_BASE_URL =
 export const GEOCONTROL_ENDPOINTS = [
   'pesquisarPontosDeParada',
   'listarPontosDeParada',
-  'obterEstimativasPorOrigem',
   'listarItinerarios',
   'getItinerario',
   'obterUltimaPosicaoDoVeiculo',
@@ -647,7 +646,7 @@ export async function handleGeocontrolProxyRequest(
     })
   }
 
-  const noStore = endpoint === 'obterEstimativasPorOrigem' || endpoint === 'obterUltimaPosicaoDoVeiculo'
+  const noStore = endpoint === 'obterUltimaPosicaoDoVeiculo'
   const isCacheableStaticEndpoint = endpoint === 'listarItinerarios' || endpoint === 'getItinerario'
   const headers: Record<string, string> = {
     'Content-Type': 'application/json; charset=utf-8',
@@ -717,8 +716,8 @@ export async function handleGeocontrolProxyRequest(
     const outStatus = upstream.status === 429 ? 429 : upstream.status >= 500 ? upstream.status : 502
     return respond(outStatus, {
       error: upstream.timedOut
-        ? 'Serviço de previsão ao vivo (Geocontrol) demorou para responder.'
-        : 'Serviço de previsão ao vivo (Geocontrol) temporariamente indisponível.',
+        ? 'Serviço de GPS ao vivo (Geocontrol) demorou para responder.'
+        : 'Serviço de GPS ao vivo (Geocontrol) temporariamente indisponível.',
       code: upstream.timedOut
         ? 'GEOCONTROL_TIMEOUT'
         : upstream.status === 429
@@ -739,7 +738,7 @@ export async function handleGeocontrolProxyRequest(
     JSON.parse(trimmed)
   } catch {
     return respond(502, {
-      error: 'Resposta inválida do serviço de previsão ao vivo (Geocontrol).',
+      error: 'Resposta inválida do serviço de GPS ao vivo (Geocontrol).',
       code: 'GEOCONTROL_INVALID_PAYLOAD',
       upstreamStatus: upstream.status,
       retryable: true,

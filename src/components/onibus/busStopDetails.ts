@@ -1,7 +1,7 @@
 import type { BusStop, BusStopLine, BusStopSchedule } from '../../data/types'
 import { findTerminalHubForStop, isPlatformRef, normalizeViaName } from '../../data/gvTerminals'
 import type { GeocontrolJson } from '../../services/ceturbService'
-import type { CeturbLine, CeturbLineScheduleBundle, GeocontrolItineraryInfo } from '../../types/ceturb'
+import type { CeturbLine, CeturbLineScheduleBundle, GeocontrolVehiclePosition } from '../../types/ceturb'
 import { busStopDistanceMeters } from './busStopViewport'
 
 export interface GeocontrolStopCandidate {
@@ -21,16 +21,6 @@ export interface GeocontrolStopDetail extends GeocontrolStopCandidate {
   address: string
   reference: string
   direction: string
-}
-
-export interface GeocontrolEstimate {
-  lineId?: string
-  lineName?: string
-  direction?: string
-  minutes: number
-  itineraryId?: number
-  vehicleId?: number
-  prefix?: string
 }
 
 function isRecord(value: GeocontrolJson): value is Record<string, GeocontrolJson> {
@@ -88,20 +78,6 @@ export function mergeBusStopLines(...groups: BusStopLine[][]): BusStopLine[] {
     const key = `${lineRef}:${normalizeKey(direction)}`
     const current = merged.get(key)
     merged.set(key, current ? { ...current, ...line } : line)
-  }
-  return [...merged.values()]
-}
-
-export function mergeGeocontrolEstimates(
-  ...groups: GeocontrolEstimate[][]
-): GeocontrolEstimate[] {
-  const merged = new Map<string, GeocontrolEstimate>()
-  for (const estimate of groups.flat()) {
-    const line = normalizeLineRef(estimate.lineId || estimate.lineName || '')
-    const direction = normalizeKey(estimate.direction || estimate.lineName || '')
-    const key = `${line}:${direction}`
-    const current = merged.get(key)
-    if (!current || estimate.minutes < current.minutes) merged.set(key, estimate)
   }
   return [...merged.values()]
 }
@@ -286,141 +262,6 @@ export function selectBestGeocontrolStopMatch<T extends GeocontrolStopCandidate>
     }
   }
   return best
-}
-
-function estimateMinutes(value: GeocontrolJson, key: string): number | null {
-  if (typeof value === 'number') {
-    if (/minut|minute|eta/i.test(key)) {
-      return Number.isFinite(value) && value >= 0 ? Math.round(value) : null
-    }
-    if (/previsao|estimativa|tempo/i.test(key) && Number.isFinite(value) && value >= 0 && value <= 300) {
-      return Math.round(value)
-    }
-    return null
-  }
-  if (typeof value !== 'string') return null
-  const text = value.trim()
-  const explicitMinutes = /minut|minute|(^|[^a-z])min([^a-z]|$)/i.test(key)
-  const match = text.match(/(\d+(?:[.,]\d+)?)\s*(?:min(?:uto)?s?|m\b)?/i)
-  if (!match || (!explicitMinutes && !/(?:minut|minute|\d\s*min\b|(^|\s)min(?:\s|$))/i.test(text))) {
-    return null
-  }
-  const minutes = Number(match[1].replace(',', '.'))
-  return Number.isFinite(minutes) && minutes >= 0 ? Math.round(minutes) : null
-}
-
-export function getGeocontrolServerTimestamp(value: GeocontrolJson): number | null {
-  if (!isRecord(value)) return null
-  for (const [key, field] of Object.entries(value)) {
-    if (normalizeKey(key) === 'horariodoservidor' && typeof field === 'number' && Number.isFinite(field) && field > 0) {
-      return field
-    }
-  }
-  return null
-}
-
-/**
- * Extrai estimativas ao vivo em minutos das respostas da Geocontrol.
- * Resolve `itinerarioId` quando disponível em `itineraryIndex` e preserva `vehicleId`
- * para rastreamento ao vivo dos ônibus no mapa.
- */
-export function getGeocontrolEstimates(
-  value: GeocontrolJson,
-  itineraryIndex?: ReadonlyMap<number, GeocontrolItineraryInfo>,
-): GeocontrolEstimate[] {
-  const estimates: GeocontrolEstimate[] = []
-  const rootServerTime = getGeocontrolServerTimestamp(value)
-  const visit = (item: GeocontrolJson, currentServerTime: number | null) => {
-    if (Array.isArray(item)) {
-      item.forEach((child) => visit(child, currentServerTime))
-      return
-    }
-    if (!isRecord(item)) return
-
-    const itemServerTime = getGeocontrolServerTimestamp(item) ?? currentServerTime
-    const minuteKeys = new Set([
-      'minutos',
-      'previsaominutos',
-      'tempominutos',
-      'minutes',
-      'etaminutes',
-      'previsao',
-      'estimativa',
-      'tempoestimado',
-      'tempo',
-      'arrivalestimate',
-    ])
-    let minutes: number | null = null
-    for (const [key, field] of Object.entries(item)) {
-      const normalizedKey = normalizeKey(key)
-      if (!minuteKeys.has(normalizedKey)) continue
-      minutes = estimateMinutes(field, key)
-      if (minutes !== null) break
-    }
-
-    if (minutes === null && itemServerTime !== null) {
-      let originTimestamp: number | null = null
-      for (const [key, field] of Object.entries(item)) {
-        if (normalizeKey(key) === 'horarionaorigem' && typeof field === 'number' && Number.isFinite(field)) {
-          originTimestamp = field
-          break
-        }
-      }
-      if (originTimestamp !== null) {
-        minutes = Math.max(0, Math.round((originTimestamp - itemServerTime) / 60_000))
-      }
-    }
-
-    if (minutes !== null) {
-      const rawItineraryId = Number(scalarField(item, ['itinerarioId', 'idItinerario']))
-      const itineraryId =
-        Number.isSafeInteger(rawItineraryId) && rawItineraryId > 0 ? rawItineraryId : undefined
-      const itinInfo = itineraryId !== undefined ? itineraryIndex?.get(itineraryId) : undefined
-
-      const rawVehicleId = Number(scalarField(item, ['veiculoId', 'idVeiculo', 'veiculo']))
-      const vehicleId =
-        Number.isSafeInteger(rawVehicleId) && rawVehicleId > 0 ? rawVehicleId : undefined
-      const prefix = scalarField(item, ['prefixo', 'numeroOrdem', 'ordem'])
-
-      const rawLineId = scalarField(item, [
-        'codigoLinha',
-        'identificadorLinha',
-        'linha',
-        'lineId',
-        'linhaId',
-        'refLinha',
-      ])
-      const lineId = itinInfo?.lineCode || rawLineId
-      const lineName =
-        itinInfo?.lineName || scalarField(item, ['nomeLinha', 'descricaoLinha', 'lineName'])
-      const direction =
-        scalarField(item, [
-          'sentido',
-          'direcao',
-          'destino',
-          'bandeira',
-          'destination',
-          'terminalName',
-        ]) ||
-        itinInfo?.direction ||
-        itinInfo?.bandeira ||
-        ''
-
-      estimates.push({
-        ...(lineId ? { lineId } : {}),
-        ...(lineName ? { lineName } : {}),
-        ...(direction ? { direction } : {}),
-        ...(itineraryId !== undefined ? { itineraryId } : {}),
-        ...(vehicleId !== undefined ? { vehicleId } : {}),
-        ...(prefix ? { prefix } : {}),
-        minutes,
-      })
-    }
-    Object.values(item).forEach((child) => visit(child, itemServerTime))
-  }
-  visit(value, rootServerTime)
-
-  return mergeGeocontrolEstimates(estimates)
 }
 
 const COLLECTION_KEYS = new Set(['dados', 'data', 'resultado', 'resultados', 'items', 'rows', 'pontos', 'pontosdeparada'])
@@ -688,13 +529,11 @@ export interface UnifiedStopDepartureRow {
   lineName: string
   direction: string
   operator?: string
-  liveMinutes: number | null
-  vehicleId?: number
-  prefix?: string
+  activeGpsCount: number
+  hasActiveGps: boolean
   nextScheduledTime: string | null
   scheduledMinutesUntil: number | null
   scheduledTerminal?: string
-  isLive: boolean
   sortMinutes: number
 }
 
@@ -709,7 +548,7 @@ function parseClockMinutes(time: string): number | null {
 
 export function buildUnifiedStopDepartures(
   lines: BusStopLine[],
-  liveEstimates: GeocontrolEstimate[],
+  activeVehicles: GeocontrolVehiclePosition[],
   schedules: BusStopSchedule[],
   now = new Date(),
   catalogLines: CeturbLine[] = [],
@@ -739,29 +578,15 @@ export function buildUnifiedStopDepartures(
     }
   }
 
-  for (const est of liveEstimates) {
-    const rawRef = (est.lineId || est.lineName || '').trim()
-    const key = normalizeLineRef(rawRef)
-    if (!key) continue
-    const catalogMatch = catalogByRef.get(key)
-    if (!byKey.has(key)) {
-      byKey.set(key, {
-        lineRef: catalogMatch?.code || rawRef,
-        lineName: catalogMatch?.name || est.lineName || `Linha ${rawRef}`,
-        direction: est.direction || '',
-        operator: catalogMatch?.category,
-      })
-    }
-  }
-
   const nowMinutes = now.getHours() * 60 + now.getMinutes()
   const rows: UnifiedStopDepartureRow[] = []
 
   for (const [lineKey, meta] of byKey.entries()) {
-    const matchingEstimates = liveEstimates
-      .filter((est) => normalizeLineRef(est.lineId || est.lineName || '') === lineKey)
-      .sort((a, b) => a.minutes - b.minutes)
-    const bestLive = matchingEstimates[0] ?? null
+    const matchingVehicles = activeVehicles.filter(
+      (v) => normalizeLineRef(v.lineCode || v.lineId || '') === lineKey,
+    )
+    const activeGpsCount = matchingVehicles.length
+    const hasActiveGps = activeGpsCount > 0
 
     const matchingSchedules = schedules
       .filter((s) => normalizeLineRef(s.lineId || '') === lineKey)
@@ -774,31 +599,25 @@ export function buildUnifiedStopDepartures(
       .sort((a, b) => a.diff - b.diff)
 
     const bestSched = matchingSchedules[0] ?? null
-    const isLive = bestLive !== null
-    const sortMinutes = isLive
-      ? bestLive.minutes
-      : bestSched !== null
-        ? bestSched.diff + 10_000
-        : 99_999
+    const baseSchedSort = bestSched !== null ? bestSched.diff : 50_000
+    const sortMinutes = hasActiveGps ? baseSchedSort : baseSchedSort + 100_000
 
     rows.push({
       lineKey,
       lineRef: meta.lineRef,
       lineName: meta.lineName,
       direction:
-        bestLive?.direction ||
         meta.direction ||
+        matchingVehicles.find((v) => v.direction)?.direction ||
         bestSched?.schedule.direction ||
         bestSched?.schedule.terminalName ||
         '',
       operator: meta.operator,
-      liveMinutes: bestLive ? bestLive.minutes : null,
-      vehicleId: bestLive?.vehicleId,
-      prefix: bestLive?.prefix,
+      activeGpsCount,
+      hasActiveGps,
       nextScheduledTime: bestSched ? bestSched.schedule.time : null,
       scheduledMinutesUntil: bestSched ? bestSched.diff : null,
       scheduledTerminal: bestSched?.schedule.terminalName,
-      isLive,
       sortMinutes,
     })
   }
@@ -808,16 +627,6 @@ export function buildUnifiedStopDepartures(
       a.sortMinutes - b.sortMinutes ||
       a.lineRef.localeCompare(b.lineRef, 'pt-BR', { numeric: true }),
   )
-}
-
-export function getEstimatesVehicleIds(estimates: GeocontrolEstimate[]): number[] {
-  return [
-    ...new Set(
-      estimates
-        .map((e) => e.vehicleId)
-        .filter((id): id is number => typeof id === 'number' && Number.isSafeInteger(id) && id > 0),
-    ),
-  ]
 }
 
 export function getNormalizedStreetKey(value: string | null | undefined): string {

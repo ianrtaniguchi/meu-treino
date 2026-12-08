@@ -257,6 +257,7 @@ export interface GeocontrolItineraryInfo {
 export interface GeocontrolVehiclePosition {
   vehicleId: number
   prefix?: string
+  plate?: string
   lineId?: string
   lineCode?: string
   itineraryId?: number

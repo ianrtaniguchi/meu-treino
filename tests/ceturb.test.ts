@@ -12,7 +12,7 @@ import {
   getActiveDayTabForDate,
   getFavoriteLineIds,
   normalizeLineCode,
-  obterEstimativasPorOrigem,
+  obterUltimaPosicaoDoVeiculo,
   parseGeocontrolItineraries,
   parseGeocontrolVehiclePositions,
   toggleFavoriteLineId,
@@ -338,8 +338,8 @@ describe('Ceturb-ES Service & Worker Proxy', () => {
     expect(route.fareSummary?.finalFare).toBe(5.1)
   })
 
-  it('lida com resposta vazia 200 da Geocontrol e faz parse de itinerários e posição de veículos', async () => {
-    const emptyRes = await obterEstimativasPorOrigem(6233, {
+  it('lida com resposta vazia 200 da Geocontrol e faz parse/validação de itinerários e posição de veículos', async () => {
+    const emptyRes = await obterUltimaPosicaoDoVeiculo([], {
       workerBaseUrl: 'https://worker.example',
       fetcher: async () => new Response('', { status: 200 }),
     })
@@ -363,24 +363,76 @@ describe('Ceturb-ES Service & Worker Proxy', () => {
       coordinates: [[-20.34, -40.29]],
     })
 
-    const vehicles = parseGeocontrolVehiclePositions({
-      dados: [
-        {
-          veiculoId: 3012,
-          prefixo: '12345',
-          codigoLinha: '0500',
-          latitude: -20.315,
-          longitude: -40.312,
-          velocidade: 34,
-        },
-      ],
-    })
+    const nowMs = 1_795_951_800_000
+    const itineraryIndex = new Map(itineraries.map((it) => [it.itineraryId, it]))
+    const vehicles = parseGeocontrolVehiclePositions(
+      {
+        dados: [
+          {
+            veiculoId: 3012,
+            prefixo: '12345',
+            placa: 'ABC1D23',
+            codigoLinha: '0500',
+            sentido: 'I',
+            latitude: -20.315,
+            longitude: -40.312,
+            velocidade: 34,
+            dataHora: nowMs - 30_000,
+          },
+          {
+            veiculoId: 3013,
+            itinerarioId: 88,
+            placa: 'XYZ9Z99',
+            latitude: -20.33,
+            longitude: -40.30,
+            dataHora: new Date(nowMs - 60_000).toISOString(),
+          },
+          // Coordenada 0,0 deve ser descartada
+          {
+            veiculoId: 3014,
+            codigoLinha: '0501',
+            latitude: 0,
+            longitude: 0,
+            dataHora: nowMs - 10_000,
+          },
+          // Coordenada fora da Grande Vitória deve ser descartada
+          {
+            veiculoId: 3015,
+            codigoLinha: '0503',
+            latitude: -23.55,
+            longitude: -46.63,
+            dataHora: nowMs - 10_000,
+          },
+          // Posição obsoleta (> 15 min) deve ser descartada
+          {
+            veiculoId: 3016,
+            codigoLinha: '0505',
+            latitude: -20.31,
+            longitude: -40.31,
+            dataHora: nowMs - 20 * 60_000,
+          },
+        ],
+      },
+      { itineraryIndex, nowMs },
+    )
+    expect(vehicles).toHaveLength(2)
     expect(vehicles[0]).toMatchObject({
       vehicleId: 3012,
       prefix: '12345',
+      plate: 'ABC1D23',
       lineCode: '500',
+      direction: 'Ida',
       lat: -20.315,
       lon: -40.312,
+      updatedAtMs: nowMs - 30_000,
+    })
+    expect(vehicles[1]).toMatchObject({
+      vehicleId: 3013,
+      prefix: 'XYZ9Z99',
+      plate: 'XYZ9Z99',
+      lineCode: '500',
+      direction: 'Ida',
+      itineraryId: 88,
     })
   })
 })

@@ -1,11 +1,10 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { BusStop, BusStopLine, BusStopSchedule } from '../../data/types'
-import type { CeturbLine } from '../../types/ceturb'
+import type { CeturbLine, GeocontrolVehiclePosition } from '../../types/ceturb'
 import {
   buildUnifiedStopDepartures,
   normalizeLineRef,
   resolveStopDisplayMetadata,
-  type GeocontrolEstimate,
 } from './busStopDetails'
 
 export type LiveEstimateStatus =
@@ -14,8 +13,6 @@ export type LiveEstimateStatus =
   | 'no-vehicles'
   | 'disabled'
   | 'auth-required'
-  | 'no-match'
-  | 'unavailable'
   | 'offline'
 
 function formatLastUpdated(timestampMs: number): string {
@@ -40,8 +37,8 @@ interface BusStopPanelProps {
   direction: string
   loadingLines: boolean
   enrichmentWarning: string | null
-  estimates: GeocontrolEstimate[]
-  estimatesUpdatedAt?: number | null
+  vehicles: GeocontrolVehiclePosition[]
+  vehiclesUpdatedAt?: number | null
   liveStatus: LiveEstimateStatus
   loadingScheduleLineId: string | null
   scheduleMessage: { lineKey: string; text: string } | null
@@ -73,48 +70,41 @@ function FavoriteStar({ active }: { active: boolean }) {
 
 function liveStatusDescription(
   liveStatus: LiveEstimateStatus,
-  hasEstimates: boolean,
+  activeVehicleCount: number,
 ): { badge: string; tone: 'live' | 'scheduled' | 'warn'; message: string } {
-  if (liveStatus === 'ready' && hasEstimates) {
+  if (liveStatus === 'ready' && activeVehicleCount > 0) {
     return {
-      badge: 'AO VIVO',
+      badge: 'GPS Oficial Ativo',
       tone: 'live',
-      message: 'Estimativas recebidas via GPS dos veículos (atualiza automaticamente).',
+      message: `${activeVehicleCount} ônibus transmitindo GPS oficial nas linhas deste ponto (atualiza a cada 18s).`,
     }
   }
   if (liveStatus === 'ready' || liveStatus === 'no-vehicles') {
     return {
-      badge: 'Programado',
+      badge: 'Horários Ceturb-ES',
       tone: 'scheduled',
-      message: 'Sem ônibus com GPS transmitindo neste ponto no momento; exibindo horários programados da Ceturb-ES.',
+      message: 'Nenhum veículo com GPS oficial ativo nas linhas deste ponto no momento; exibindo próximos horários programados da Ceturb-ES.',
     }
   }
   if (liveStatus === 'loading') {
     return {
       badge: 'Consultando',
       tone: 'scheduled',
-      message: 'Consultando GPS ao vivo dos veículos…',
+      message: 'Consultando GPS oficial dos veículos…',
     }
   }
   if (liveStatus === 'disabled') {
     return {
       badge: 'Programado',
       tone: 'scheduled',
-      message: 'Previsão ao vivo desativada nas Configurações; exibindo horários programados.',
+      message: 'GPS ao vivo desativado nas Configurações; exibindo horários programados da Ceturb-ES.',
     }
   }
   if (liveStatus === 'auth-required') {
     return {
       badge: 'Programado',
       tone: 'warn',
-      message: 'Faça login para consultar a previsão ao vivo neste ponto.',
-    }
-  }
-  if (liveStatus === 'no-match') {
-    return {
-      badge: 'Programado',
-      tone: 'scheduled',
-      message: 'Ponto ainda sem pareamento direto na base ao vivo; exibindo linhas e partidas programadas da Ceturb-ES.',
+      message: 'Faça login para consultar o GPS oficial dos veículos neste ponto.',
     }
   }
   if (liveStatus === 'offline') {
@@ -126,8 +116,8 @@ function liveStatusDescription(
   }
   return {
     badge: 'Programado',
-    tone: 'warn',
-    message: 'Serviço de previsão ao vivo temporariamente indisponível; exibindo horários programados da Ceturb-ES como apoio.',
+    tone: 'scheduled',
+    message: 'Exibindo linhas e horários programados oficiais da Ceturb-ES.',
   }
 }
 
@@ -144,8 +134,8 @@ export default function BusStopPanel({
   direction,
   loadingLines,
   enrichmentWarning,
-  estimates,
-  estimatesUpdatedAt = null,
+  vehicles,
+  vehiclesUpdatedAt = null,
   liveStatus,
   loadingScheduleLineId,
   scheduleMessage,
@@ -183,17 +173,17 @@ export default function BusStopPanel({
     [stop, nickname, address, reference, direction, nearbyStops, lines],
   )
 
-  const effectiveEstimates = useMemo(
-    () => (liveStatus === 'ready' ? estimates : []),
-    [liveStatus, estimates],
+  const effectiveVehicles = useMemo(
+    () => (liveStatus === 'ready' ? vehicles : []),
+    [liveStatus, vehicles],
   )
 
   const unifiedRows = useMemo(
-    () => buildUnifiedStopDepartures(lines, effectiveEstimates, schedules, new Date(), catalogLines),
-    [lines, effectiveEstimates, schedules, catalogLines],
+    () => buildUnifiedStopDepartures(lines, effectiveVehicles, schedules, new Date(), catalogLines),
+    [lines, effectiveVehicles, schedules, catalogLines],
   )
 
-  const statusInfo = liveStatusDescription(liveStatus, effectiveEstimates.length > 0)
+  const statusInfo = liveStatusDescription(liveStatus, effectiveVehicles.length)
 
   return (
     <section className="stack bus-stop-panel" role="region" aria-label="Detalhes do ponto de ônibus">
@@ -294,12 +284,12 @@ export default function BusStopPanel({
               {statusInfo.badge}
             </span>
             {liveStatus === 'ready' &&
-              effectiveEstimates.length > 0 &&
-              estimatesUpdatedAt !== null &&
-              Number.isFinite(estimatesUpdatedAt) &&
-              estimatesUpdatedAt > 0 && (
+              effectiveVehicles.length > 0 &&
+              vehiclesUpdatedAt !== null &&
+              Number.isFinite(vehiclesUpdatedAt) &&
+              vehiclesUpdatedAt > 0 && (
                 <span className="muted small">
-                  Última atualização: {formatLastUpdated(estimatesUpdatedAt)}
+                  Última atualização: {formatLastUpdated(vehiclesUpdatedAt)}
                 </span>
               )}
           </div>
@@ -370,14 +360,7 @@ export default function BusStopPanel({
                         )}
                       </span>
                       <span className="bus-eta-col">
-                        {row.isLive && row.liveMinutes !== null ? (
-                          <>
-                            <span className="bus-eta-time live">
-                              {row.liveMinutes === 0 ? 'Chegando' : `${row.liveMinutes} min`}
-                            </span>
-                            <span className="bus-live-pill mini live">AO VIVO</span>
-                          </>
-                        ) : row.nextScheduledTime ? (
+                        {row.nextScheduledTime ? (
                           <>
                             <span className="bus-eta-time">
                               {row.nextScheduledTime}
@@ -390,8 +373,25 @@ export default function BusStopPanel({
                         ) : (
                           <span className="bus-live-pill mini scheduled">Programado</span>
                         )}
+                        {row.hasActiveGps && (
+                          <span className="bus-live-pill mini live">
+                            GPS Oficial Ativo · {row.activeGpsCount}{' '}
+                            {row.activeGpsCount === 1 ? 'ônibus' : 'ônibus'}
+                          </span>
+                        )}
                       </span>
                     </button>
+
+                    {row.hasActiveGps && (
+                      <button
+                        type="button"
+                        className="small"
+                        onClick={() => onSelectRoute(row.lineRef)}
+                        style={{ minHeight: 36, paddingInline: 10 }}
+                      >
+                        Ver no mapa
+                      </button>
+                    )}
 
                     <button
                       type="button"

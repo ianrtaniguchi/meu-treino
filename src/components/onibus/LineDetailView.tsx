@@ -225,7 +225,7 @@ function LineRouteMap({
       })
       const ageSec = Math.max(0, Math.round((Date.now() - bus.updatedAtMs) / 1000))
       const label = [
-        `Ônibus ${bus.prefix || bus.vehicleId}`,
+        `Ônibus ${bus.prefix || bus.plate || bus.vehicleId}`,
         bus.direction || '',
         ageSec < 120 ? `há ${ageSec}s` : '',
       ]
@@ -255,7 +255,7 @@ function LineRouteMap({
         <div className="row" style={{ gap: 8 }}>
           <b>Mapa da rota ({direction === 'ida' ? 'Ida' : 'Volta'})</b>
           <span className={`bus-live-pill mini ${gpsStatus === 'live' ? 'live' : 'scheduled'}`}>
-            {gpsStatus === 'live' ? `${vehicles.length} AO VIVO` : 'Programado'}
+            {gpsStatus === 'live' ? `GPS Oficial · ${vehicles.length}` : 'Programado'}
           </span>
         </div>
         <span className="muted small">
@@ -374,39 +374,39 @@ export default function LineDetailView({
     let active = true
     let timer: number | undefined
     let matchingItins: GeocontrolItineraryInfo[] = []
-    let trackedVehicleIds: number[] = []
+    let itineraryIndex: Map<number, GeocontrolItineraryInfo> | undefined
     const normCode = normalizeLineRef(line.code || line.id)
 
     const pollVehicles = async () => {
       if (!active || document.visibilityState === 'hidden' || !navigator.onLine) return
       try {
         if (matchingItins.length === 0) {
-          const allItinJson = await listarItinerarios()
-          const parsedItins = parseGeocontrolItineraries(allItinJson)
-          matchingItins = parsedItins.filter(
-            (it) => normalizeLineRef(it.lineCode || it.lineId || '') === normCode,
-          )
-          const firstItin = matchingItins[0]
-          if (firstItin?.itineraryId) {
-            const detailJson = await getItinerario(firstItin.itineraryId).catch(() => null)
-            if (detailJson && active) {
-              const detailed = parseGeocontrolItineraries(detailJson)
-              const withCoords = detailed.find((d) => d.coordinates && d.coordinates.length >= 2)
-              if (withCoords?.coordinates) setGeocontrolTrace(withCoords.coordinates)
+          const allItinJson = await listarItinerarios().catch(() => null)
+          if (allItinJson) {
+            const parsedItins = parseGeocontrolItineraries(allItinJson)
+            itineraryIndex = new Map(parsedItins.map((it) => [it.itineraryId, it]))
+            matchingItins = parsedItins.filter(
+              (it) => normalizeLineRef(it.lineCode || it.lineId || '') === normCode,
+            )
+            const firstItin = matchingItins[0]
+            if (firstItin?.itineraryId) {
+              const detailJson = await getItinerario(firstItin.itineraryId).catch(() => null)
+              if (detailJson && active) {
+                const detailed = parseGeocontrolItineraries(detailJson)
+                const withCoords = detailed.find((d) => d.coordinates && d.coordinates.length >= 2)
+                if (withCoords?.coordinates) setGeocontrolTrace(withCoords.coordinates)
+              }
             }
           }
         }
-        const posJson = await obterUltimaPosicaoDoVeiculo(trackedVehicleIds)
-        const allVehicles = parseGeocontrolVehiclePositions(posJson)
+        const posJson = await obterUltimaPosicaoDoVeiculo([])
+        const allVehicles = parseGeocontrolVehiclePositions(posJson, { itineraryIndex })
         const itinIds = new Set(matchingItins.map((i) => i.itineraryId))
         const filtered = allVehicles.filter(
           (v) =>
             normalizeLineRef(v.lineCode || v.lineId || '') === normCode ||
             (v.itineraryId !== undefined && itinIds.has(v.itineraryId)),
         )
-        if (filtered.length > 0) {
-          trackedVehicleIds = filtered.map((v) => v.vehicleId)
-        }
         if (active) {
           setVehicles(filtered)
           setGpsStatus(filtered.length > 0 ? 'live' : 'scheduled')
