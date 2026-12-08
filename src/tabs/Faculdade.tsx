@@ -6,12 +6,17 @@ import { today } from '../data/stats'
 import { useSetting, useSyncStatus } from '../hooks'
 import {
   clearQAcademicoSessionToken,
+  EMPTY_QACADEMICO_CACHE,
   extractDeadlinesFromTimeline,
   getQAcademicoAttendanceAlerts,
   loginQAcademico,
+  normalizeQAcademicoCache,
+  parseQAcademicoHar,
+  QACADEMICO_CACHE_SETTING_KEY,
   QACADEMICO_SESSION_INVALID_EVENT,
   readQAcademicoCache,
   readQAcademicoSessionToken,
+  saveQAcademicoCache,
   syncQAcademico,
   type DetectedTimelineDeadline,
   type QAcademicoCache,
@@ -195,6 +200,7 @@ export default function Faculdade() {
   const userUid = syncStatus.user?.uid ?? null
   const data = useSetting<FacultyData>(FACULDADE_SETTING_KEY, EMPTY_FACULTY_DATA) ?? EMPTY_FACULTY_DATA
   const savedMoodleCache = useSetting<unknown>(MOODLE_CACHE_SYNC_SETTING_KEY, EMPTY_MOODLE_CACHE)
+  const savedQaCache = useSetting<unknown>(QACADEMICO_CACHE_SETTING_KEY, EMPTY_QACADEMICO_CACHE)
   const { toast } = useUi()
   const photoInput = useRef<HTMLInputElement>(null)
   const cameraInput = useRef<HTMLInputElement>(null)
@@ -228,6 +234,7 @@ export default function Faculdade() {
   const [qaCache, setQaCache] = useState<QAcademicoCache>(() => readQAcademicoCache(userUid))
   const [qaTab, setQaTab] = useState<'faltas' | 'boletim' | 'horario' | 'atalhos'>('faltas')
   const qaSyncRequest = useRef(false)
+  const qaHarRef = useRef<HTMLInputElement>(null)
   const moodleCache = useMemo(
     () => liveMoodleCache ?? normalizeMoodleCache(savedMoodleCache),
     [liveMoodleCache, savedMoodleCache],
@@ -270,6 +277,12 @@ export default function Faculdade() {
       })
   }, [qaCache.schedule])
 
+  const persistQaCache = useCallback(async (nextCache: QAcademicoCache) => {
+    setQaCache(nextCache)
+    saveQAcademicoCache(nextCache, userUid)
+    await setSetting(QACADEMICO_CACHE_SETTING_KEY, nextCache)
+  }, [userUid])
+
   const refreshQAcademicoData = useCallback(async (showToast = false) => {
     if (qaSyncRequest.current) return
     qaSyncRequest.current = true
@@ -277,7 +290,7 @@ export default function Faculdade() {
     setQaError('')
     try {
       const nextCache = await syncQAcademico({ uid: userUid })
-      setQaCache(nextCache)
+      await persistQaCache(nextCache)
       if (showToast) toast('Faltas e dados do Q-Acadêmico atualizados.')
     } catch (error) {
       setQaError(error instanceof Error ? error.message : 'Não foi possível sincronizar o Q-Acadêmico.')
@@ -285,7 +298,36 @@ export default function Faculdade() {
       qaSyncRequest.current = false
       setQaSyncBusy(false)
     }
-  }, [toast, userUid])
+  }, [persistQaCache, toast, userUid])
+
+  const handleImportHar = async (file?: File) => {
+    if (!file) return
+    setQaError('')
+    try {
+      const text = await file.text()
+      const nextCache = parseQAcademicoHar(text)
+      await persistQaCache(nextCache)
+      setQaLoginOpen(false)
+      toast(
+        `Q-Acadêmico importado (${nextCache.disciplines.length} disciplinas) e sincronizado na nuvem.`,
+      )
+    } catch (error) {
+      setQaError(error instanceof Error ? error.message : 'Não foi possível ler o arquivo .har.')
+    } finally {
+      if (qaHarRef.current) qaHarRef.current.value = ''
+    }
+  }
+
+  useEffect(() => {
+    const cloudCache = normalizeQAcademicoCache(savedQaCache)
+    if (!cloudCache.syncedAt) return
+    const localMs = qaCache.syncedAt ? Date.parse(qaCache.syncedAt) : 0
+    const cloudMs = Date.parse(cloudCache.syncedAt)
+    if (Number.isFinite(cloudMs) && cloudMs > (Number.isFinite(localMs) ? localMs : 0)) {
+      setQaCache(cloudCache)
+      saveQAcademicoCache(cloudCache, userUid)
+    }
+  }, [qaCache.syncedAt, savedQaCache, userUid])
 
   useEffect(() => {
     const token = readQAcademicoSessionToken(userUid)
@@ -910,6 +952,13 @@ export default function Faculdade() {
       .sort((a, b) => a.startTime.localeCompare(b.startTime)),
   })).filter((group) => group.classes.length > 0)
 
+  const qaHasData =
+    qaCache.disciplines.length > 0 ||
+    qaCache.boletim.length > 0 ||
+    qaCache.schedule.length > 0 ||
+    qaCache.todayClasses.length > 0 ||
+    qaCache.timeline.length > 0
+
   return (
     <>
       <PromptTitle
@@ -924,7 +973,7 @@ export default function Faculdade() {
       <section className="card stack">
         <div className="row between" style={{ gap: 8, flexWrap: 'wrap' }}>
           <b>Q-Acadêmico (IFES)</b>
-          <div className="row" style={{ gap: 8 }}>
+          <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
             <a
               href={QACADEMICO_DASHBOARD_URL}
               target="_blank"
@@ -933,6 +982,16 @@ export default function Faculdade() {
             >
               abrir portal ↗
             </a>
+            <button type="button" className="small" onClick={() => qaHarRef.current?.click()}>
+              importar .har
+            </button>
+            <input
+              ref={qaHarRef}
+              type="file"
+              accept=".har,application/json"
+              hidden
+              onChange={(event) => void handleImportHar(event.target.files?.[0])}
+            />
             {qaConnected && (
               <button type="button" className="small" onClick={disconnectQAcademico}>
                 reconectar
@@ -940,19 +999,24 @@ export default function Faculdade() {
             )}
           </div>
         </div>
-        {qaConnected ? (
+        {(qaConnected || qaHasData) ? (
           <>
             <div className="row between" style={{ gap: 8, flexWrap: 'wrap' }}>
               <div className="small muted">
-                {qaCache.student ? `${qaCache.student.nome} (${qaCache.student.matricula})` : 'Conectado.'}
-                {' '}Sessão temporária apenas neste aparelho (senha nunca é salva).
+                {qaCache.student ? `${qaCache.student.nome} (${qaCache.student.matricula})` : 'Dados carregados.'}
                 {qaCache.syncedAt
-                  ? ` Última sincronização: ${new Date(qaCache.syncedAt).toLocaleString('pt-BR')}.`
+                  ? ` Atualizado em: ${new Date(qaCache.syncedAt).toLocaleString('pt-BR')}.`
                   : ''}
               </div>
-              <button type="button" className="primary small" disabled={qaSyncBusy} onClick={() => void refreshQAcademicoData(true)}>
-                {qaSyncBusy ? 'atualizando faltas...' : 'Atualizar faltas'}
-              </button>
+              {qaConnected ? (
+                <button type="button" className="primary small" disabled={qaSyncBusy} onClick={() => void refreshQAcademicoData(true)}>
+                  {qaSyncBusy ? 'atualizando faltas...' : 'Atualizar faltas'}
+                </button>
+              ) : (
+                <button type="button" className="small" onClick={() => setQaLoginOpen((v) => !v)}>
+                  {qaLoginOpen ? 'ocultar login' : 'conectar sessão'}
+                </button>
+              )}
             </div>
             {qaError && <div className="small red" role="alert">{qaError}</div>}
 
@@ -1214,17 +1278,19 @@ export default function Faculdade() {
             )}
           </>
         ) : (
-          <>
-            <div className="small muted">
-              Conecte-se ao Q-Acadêmico para ver aulas do dia, frequência e avisos. Sua senha nunca é armazenada em texto puro.
-            </div>
-            {!qaLoginOpen && (
-              <button type="button" className="small" onClick={() => setQaLoginOpen(true)}>
-                conectar ao Q-Acadêmico
-              </button>
-            )}
-            {qaLoginOpen && (
-              <form className="stack" autoComplete="off" onSubmit={(event) => void connectQAcademico(event)}>
+          <div className="small muted">
+            Importe o <code>.har</code> exportado do portal (ou conecte abaixo) para sincronizar faltas, aulas do dia, boletim e horário entre PC e celular.
+          </div>
+        )}
+
+        {!qaConnected && !qaHasData && !qaLoginOpen && (
+          <button type="button" className="small" onClick={() => setQaLoginOpen(true)}>
+            conectar ao Q-Acadêmico
+          </button>
+        )}
+
+        {!qaConnected && qaLoginOpen && (
+          <form className="stack" autoComplete="off" onSubmit={(event) => void connectQAcademico(event)}>
                 <div className="row" style={{ gap: 8 }}>
                   <button
                     type="button"
@@ -1288,8 +1354,6 @@ export default function Faculdade() {
                   {qaBusy ? 'conectando...' : 'conectar'}
                 </button>
               </form>
-            )}
-          </>
         )}
       </section>
 

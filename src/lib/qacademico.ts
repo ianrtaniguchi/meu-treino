@@ -3,6 +3,7 @@ import { getFirebaseAuth } from '../data/sync'
 import type { FacultyEventType } from './faculty'
 
 export const QACADEMICO_SESSION_INVALID_EVENT = 'meu-treino:qacademico-session-invalid'
+export const QACADEMICO_CACHE_SETTING_KEY = 'qacademicoCache'
 const QACADEMICO_REQUEST_TIMEOUT_MS = 20_000
 
 interface StorageLike {
@@ -192,23 +193,26 @@ export function clearQAcademicoSessionToken(uid?: string | null, storage?: Stora
   }
 }
 
+export function normalizeQAcademicoCache(raw: unknown): QAcademicoCache {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return EMPTY_QACADEMICO_CACHE
+  const p = raw as Partial<QAcademicoCache>
+  return {
+    syncedAt: typeof p.syncedAt === 'string' ? p.syncedAt : '',
+    student: p.student && typeof p.student === 'object' ? p.student : null,
+    period: p.period && typeof p.period === 'object' ? p.period : null,
+    disciplines: Array.isArray(p.disciplines) ? p.disciplines : [],
+    todayClasses: Array.isArray(p.todayClasses) ? p.todayClasses : [],
+    schedule: Array.isArray(p.schedule) ? p.schedule : [],
+    timeline: Array.isArray(p.timeline) ? p.timeline : [],
+    boletim: Array.isArray(p.boletim) ? p.boletim : [],
+  }
+}
+
 export function readQAcademicoCache(uid?: string | null, storage?: StorageLike): QAcademicoCache {
   try {
     const raw = getStorage(storage)?.getItem(getQAcademicoCacheKey(uid))
     if (!raw) return EMPTY_QACADEMICO_CACHE
-    const parsed: unknown = JSON.parse(raw)
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return EMPTY_QACADEMICO_CACHE
-    const p = parsed as Partial<QAcademicoCache>
-    return {
-      syncedAt: typeof p.syncedAt === 'string' ? p.syncedAt : '',
-      student: p.student && typeof p.student === 'object' ? p.student : null,
-      period: p.period && typeof p.period === 'object' ? p.period : null,
-      disciplines: Array.isArray(p.disciplines) ? p.disciplines : [],
-      todayClasses: Array.isArray(p.todayClasses) ? p.todayClasses : [],
-      schedule: Array.isArray(p.schedule) ? p.schedule : [],
-      timeline: Array.isArray(p.timeline) ? p.timeline : [],
-      boletim: Array.isArray(p.boletim) ? p.boletim : [],
-    }
+    return normalizeQAcademicoCache(JSON.parse(raw))
   } catch {
     return EMPTY_QACADEMICO_CACHE
   }
@@ -392,4 +396,239 @@ export function extractDeadlinesFromTimeline(
   }
 
   return results
+}
+
+function asNum(v: unknown, fallback = 0): number {
+  return typeof v === 'number' && Number.isFinite(v) ? v : fallback
+}
+
+function asStr(v: unknown, fallback = ''): string {
+  return typeof v === 'string' ? v.trim() : fallback
+}
+
+/**
+ * Extrai faltas, aulas do dia, horário, boletim, timeline e aluno de um arquivo .har
+ * exportado no navegador a partir de https://academico.ifes.edu.br/webapp/.
+ */
+export function parseQAcademicoHar(harText: string): QAcademicoCache {
+  let parsedHar: unknown
+  try {
+    parsedHar = JSON.parse(harText)
+  } catch {
+    throw new QAcademicoError('INVALID_RESPONSE', 'Arquivo .har inválido (JSON malformado).')
+  }
+
+  const entries = (parsedHar as { log?: { entries?: unknown } })?.log?.entries
+  if (!Array.isArray(entries)) {
+    throw new QAcademicoError('INVALID_RESPONSE', 'Arquivo .har inválido (log.entries ausente).')
+  }
+
+  let student: QAcademicoStudent | null = null
+  let period: QAcademicoPeriod | null = null
+  let disciplines: QAcademicoDiscipline[] = []
+  let todayClasses: QAcademicoTodayClass[] = []
+  let schedule: QAcademicoScheduleSlot[] = []
+  let timeline: QAcademicoTimelineMessage[] = []
+  let boletim: QAcademicoBoletimItem[] = []
+  let matchedAny = false
+
+  for (const entry of entries) {
+    if (!entry || typeof entry !== 'object') continue
+    const reqUrl = (entry as { request?: { url?: unknown } }).request?.url
+    const status = (entry as { response?: { status?: unknown } }).response?.status
+    const text = (entry as { response?: { content?: { text?: unknown } } }).response?.content?.text
+    if (typeof reqUrl !== 'string' || status !== 200 || typeof text !== 'string' || !text.trim()) continue
+
+    let pathname = ''
+    try {
+      pathname = new URL(reqUrl).pathname
+    } catch {
+      continue
+    }
+    if (!pathname.startsWith('/webapp/api/')) continue
+
+    let data: unknown
+    try {
+      data = JSON.parse(text)
+    } catch {
+      continue
+    }
+
+    if (pathname === '/webapp/api/autenticacao/usuario-autenticado' && data && typeof data === 'object' && !Array.isArray(data)) {
+      const r = data as Record<string, unknown>
+      const matricula = asStr(r.matricula) || asStr(r.login)
+      const nome = asStr(r.nomePessoa)
+      if (matricula || nome) {
+        student = { matricula, nome, curso: asStr(r.descCurso) }
+        matchedAny = true
+      }
+    } else if (pathname === '/webapp/api/diarios/aluno/periodos' && Array.isArray(data) && data.length > 0) {
+      const first = data[0] as Record<string, unknown>
+      if (typeof first?.anoLetivo === 'number' && typeof first?.periodoLetivo === 'number') {
+        period = { anoLetivo: first.anoLetivo, periodoLetivo: first.periodoLetivo }
+        matchedAny = true
+      }
+    } else if (pathname === '/webapp/api/dashboard/aluno/diarios' && Array.isArray(data)) {
+      disciplines = data.flatMap((item) => {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) return []
+        const r = item as Record<string, unknown>
+        const id = asNum(r.id)
+        const name = asStr(r.disciplina)
+        if (!id || !name) return []
+        const aulasRealizadas = asNum(r.aulasRealizadas)
+        const faltas = asNum(r.faltas)
+        const faltasAbonadas = asNum(r.faltasAbonadas)
+        const faltasRestante = asNum(r.faltasRestante)
+        const maxNFaltas = asNum(r.maxNFaltas)
+        const presencas = Math.max(0, aulasRealizadas - faltas - faltasAbonadas)
+        const percentualPresencaAtual =
+          aulasRealizadas > 0
+            ? Math.max(0, Math.min(100, Number((((aulasRealizadas - faltas) / aulasRealizadas) * 100).toFixed(1))))
+            : 100
+        const overAbsenceLimit = faltasRestante < 0 || (maxNFaltas > 0 && faltas > maxNFaltas)
+        const nearAbsenceLimit = !overAbsenceLimit && maxNFaltas > 0 && faltasRestante <= 2
+        return [{
+          id,
+          name,
+          professors: asStr(r.professores),
+          cargaHoraria: asNum(r.cargaHoraria),
+          percentualPresencaExigida: asNum(r.percentualPresencaExigida, 75),
+          aulasObrigatorias: asNum(r.aulasObrigatorias),
+          aulasPlanejadas: asNum(r.aulasPlanejadas),
+          aulasRealizadas,
+          aulasPendentes: asNum(r.aulasPendentes),
+          aulasFuturas: asNum(r.aulasFuturas),
+          faltas,
+          faltasAbonadas,
+          maxNFaltas,
+          faltasRestante,
+          presencas,
+          percentualPresencaAtual,
+          nearAbsenceLimit,
+          overAbsenceLimit,
+        }]
+      })
+      matchedAny = true
+    } else if (pathname === '/webapp/api/dashboard/comum/horarios' && data && typeof data === 'object' && !Array.isArray(data)) {
+      const aulas = (data as Record<string, unknown>).aulas
+      if (Array.isArray(aulas)) {
+        todayClasses = aulas.flatMap((item) => {
+          if (!item || typeof item !== 'object' || Array.isArray(item)) return []
+          const r = item as Record<string, unknown>
+          const disciplina = asStr(r.descDisciplina)
+          if (!disciplina) return []
+          return [{
+            idAulaMinistrada: asNum(r.idAulaMinistrada),
+            idPauta: asNum(r.idPauta),
+            disciplina,
+            turma: asStr(r.turma),
+            professor: asStr(r.professor),
+            horarioInicio: asStr(r.horarioInicio),
+            horarioFim: asStr(r.horarioFim),
+            sala: asStr(r.descSala),
+            presencial: r.presencial !== false,
+            aulaOnline: r.aulaOnline === true,
+            linkAulaOnline: typeof r.linkAulaOnline === 'string' && r.linkAulaOnline ? r.linkAulaOnline : null,
+            encerrada: r.encerrada === true,
+            aberta: r.aberta === true,
+            vaiAbrir: r.vaiAbrir === true,
+          }]
+        })
+        matchedAny = true
+      }
+    } else if (pathname === '/webapp/api/horario-individual/obter-horario' && data && typeof data === 'object' && !Array.isArray(data)) {
+      const horarios = (data as Record<string, unknown>).horarios
+      if (Array.isArray(horarios)) {
+        schedule = horarios.flatMap((item) => {
+          if (!item || typeof item !== 'object' || Array.isArray(item)) return []
+          const r = item as Record<string, unknown>
+          const descDisciplina = asStr(r.descDisciplina)
+          if (!descDisciplina) return []
+          return [{
+            diaSem: asNum(r.diaSem),
+            descDiaSem: asStr(r.descDiaSem),
+            horaInicio: asStr(r.horaInicio),
+            horaFinal: asStr(r.horaFinal),
+            siglaDisciplina: asStr(r.siglaDisciplina),
+            descDisciplina,
+            nomeProfessor: asStr(r.nomeProfessor),
+            siglaSala: asStr(r.siglaSala),
+            descSala: asStr(r.descSala),
+            localizacaoSala: asStr(r.localizacaoSala),
+            siglaTurma: asStr(r.siglaTurma),
+          }]
+        })
+        matchedAny = true
+      }
+    } else if (pathname === '/webapp/api/timeline/mensagens' && data && typeof data === 'object' && !Array.isArray(data)) {
+      const mensagens = (data as Record<string, unknown>).mensagens
+      if (Array.isArray(mensagens)) {
+        timeline = mensagens.flatMap((item) => {
+          if (!item || typeof item !== 'object' || Array.isArray(item)) return []
+          const r = item as Record<string, unknown>
+          const id = asNum(r.id)
+          const assunto = asStr(r.assunto)
+          const conteudo = asStr(r.conteudo)
+          if (!id || (!assunto && !conteudo)) return []
+          return [{
+            id,
+            dataEnvio: asStr(r.dataEnvio),
+            assunto,
+            conteudo,
+            nomeRemetente: asStr(r.nomeRemetente),
+            mensagemInstitucional: r.mensagemInstitucional === true,
+            lida: r.lida === true,
+          }]
+        })
+        matchedAny = true
+      }
+    } else if (pathname === '/webapp/api/boletim/disciplinas' && Array.isArray(data)) {
+      boletim = data.flatMap((item) => {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) return []
+        const r = item as Record<string, unknown>
+        const idDiario = asNum(r.idDiario)
+        const descricao = asStr(r.descricao)
+        if (!idDiario || !descricao) return []
+        const rawEtapas = Array.isArray(r.etapas) ? r.etapas : []
+        const etapas: QAcademicoBoletimEtapa[] = rawEtapas.flatMap((et) => {
+          if (!et || typeof et !== 'object' || Array.isArray(et)) return []
+          const e = et as Record<string, unknown>
+          return [{
+            sigla: asStr(e.sigla),
+            descricao: asStr(e.descricao),
+            nota: typeof e.nota === 'number' && Number.isFinite(e.nota) ? e.nota : null,
+            tipoMedia: asStr(e.tipoMedia),
+          }]
+        })
+        return [{
+          idDiario,
+          sigla: asStr(r.sigla),
+          descricao,
+          professor: asStr(r.professor),
+          percentualFrequencia: asStr(r.percentualFrequencia),
+          situacaoDisciplina: asStr(r.situacaoDisciplina),
+          etapas,
+        }]
+      })
+      matchedAny = true
+    }
+  }
+
+  if (!matchedAny) {
+    throw new QAcademicoError(
+      'INVALID_RESPONSE',
+      'Nenhum dado do Q-Acadêmico (/webapp/api/) encontrado neste .har. Acesse o dashboard do portal antes de exportar.',
+    )
+  }
+
+  return {
+    syncedAt: new Date().toISOString(),
+    student,
+    period,
+    disciplines,
+    todayClasses,
+    schedule,
+    timeline,
+    boletim,
+  }
 }

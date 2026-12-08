@@ -7,6 +7,7 @@ import {
   getQAcademicoCacheKey,
   getQAcademicoSessionKey,
   loginQAcademico,
+  parseQAcademicoHar,
   QAcademicoError,
   readQAcademicoCache,
   readQAcademicoSessionToken,
@@ -195,5 +196,105 @@ describe('Q-Acadêmico frontend client & helpers', () => {
       syncQAcademico({ uid: 'uid-1', storage, fetcher, getIdToken: async () => 'fb-token', workerUrl: 'https://worker.example' }),
     ).rejects.toBeInstanceOf(QAcademicoError)
     expect(readQAcademicoSessionToken('uid-1', storage)).toBeNull()
+  })
+
+  it('extrai faltas, boletim, horário, aulas de hoje e timeline de um arquivo .har', () => {
+    const har = JSON.stringify({
+      log: {
+        entries: [
+          {
+            request: { url: 'https://academico.ifes.edu.br/webapp/api/autenticacao/usuario-autenticado' },
+            response: {
+              status: 200,
+              content: { text: JSON.stringify({ matricula: '20251GEM0112', nomePessoa: 'Ian Riki', descCurso: 'Engenharia Mecânica' }) },
+            },
+          },
+          {
+            request: { url: 'https://academico.ifes.edu.br/webapp/api/diarios/aluno/periodos' },
+            response: { status: 200, content: { text: JSON.stringify([{ anoLetivo: 2026, periodoLetivo: 2 }]) } },
+          },
+          {
+            request: { url: 'https://academico.ifes.edu.br/webapp/api/dashboard/aluno/diarios?opcao=1' },
+            response: {
+              status: 200,
+              content: {
+                text: JSON.stringify([
+                  {
+                    id: 600921,
+                    disciplina: 'Cálculo II',
+                    aulasRealizadas: 73,
+                    faltas: 21,
+                    faltasAbonadas: 2,
+                    aulasPendentes: 0,
+                    aulasFuturas: 10,
+                    maxNFaltas: 19,
+                    faltasRestante: -2,
+                  },
+                ]),
+              },
+            },
+          },
+          {
+            request: { url: 'https://academico.ifes.edu.br/webapp/api/boletim/disciplinas?anoLetivo=2026&periodoLetivo=2' },
+            response: {
+              status: 200,
+              content: {
+                text: JSON.stringify([
+                  {
+                    idDiario: 600921,
+                    sigla: 'ESA.507',
+                    descricao: 'Cálculo II',
+                    professor: 'Prof. Ygor',
+                    percentualFrequencia: '71,23%',
+                    situacaoDisciplina: 'CURSANDO',
+                    etapas: [{ sigla: 'NS', descricao: 'Nota do Semestre', nota: 7.5, tipoMedia: '' }],
+                  },
+                ]),
+              },
+            },
+          },
+          {
+            request: { url: 'https://academico.ifes.edu.br/webapp/api/horario-individual/obter-horario?anoLet=2026&periodoLet=2' },
+            response: {
+              status: 200,
+              content: {
+                text: JSON.stringify({
+                  horarios: [
+                    {
+                      diaSem: 4,
+                      descDiaSem: 'Quarta',
+                      horaInicio: '15:00',
+                      horaFinal: '15:59',
+                      siglaDisciplina: 'ESA.507',
+                      descDisciplina: 'Cálculo II',
+                      nomeProfessor: 'Ygor',
+                      siglaSala: 'D3',
+                      descSala: 'Sala D3',
+                      localizacaoSala: 'Sup',
+                      siglaTurma: 'ESA.2',
+                    },
+                  ],
+                }),
+              },
+            },
+          },
+        ],
+      },
+    })
+
+    const parsed = parseQAcademicoHar(har)
+    expect(parsed.student?.matricula).toBe('20251GEM0112')
+    expect(parsed.period).toEqual({ anoLetivo: 2026, periodoLetivo: 2 })
+    expect(parsed.disciplines[0]).toMatchObject({
+      name: 'Cálculo II',
+      presencas: 50,
+      faltas: 21,
+      faltasAbonadas: 2,
+      overAbsenceLimit: true,
+    })
+    expect(parsed.boletim[0].etapas[0].nota).toBe(7.5)
+    expect(parsed.schedule[0].descDisciplina).toBe('Cálculo II')
+
+    expect(() => parseQAcademicoHar('{"log":{"entries":[]}}')).toThrow(QAcademicoError)
   })
 })

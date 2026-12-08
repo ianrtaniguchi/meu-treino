@@ -20,7 +20,10 @@ import {
   type FacultyData,
 } from '../lib/faculty'
 import {
+  EMPTY_QACADEMICO_CACHE,
   getQAcademicoAttendanceAlerts,
+  normalizeQAcademicoCache,
+  QACADEMICO_CACHE_SETTING_KEY,
   readQAcademicoCache,
 } from '../lib/qacademico'
 import { getNextRecurringDueDate, formatCents, monthKey, summarizeMonth } from '../lib/expenses'
@@ -129,10 +132,14 @@ export default function Hoje({
   const { config, setEnabled } = useTodayModulesConfig()
   const [modulesConfigOpen, setModulesConfigOpen] = useState(false)
   const facultyData = useSetting<FacultyData>(FACULDADE_SETTING_KEY, EMPTY_FACULTY_DATA) ?? EMPTY_FACULTY_DATA
-  const qacademicoCache = useMemo(
-    () => readQAcademicoCache(syncStatus.user?.uid),
-    [syncStatus.user?.uid],
-  )
+  const savedQaCache = useSetting<unknown>(QACADEMICO_CACHE_SETTING_KEY, EMPTY_QACADEMICO_CACHE)
+  const qacademicoCache = useMemo(() => {
+    const local = readQAcademicoCache(syncStatus.user?.uid)
+    const cloud = normalizeQAcademicoCache(savedQaCache)
+    const localMs = local.syncedAt ? Date.parse(local.syncedAt) : 0
+    const cloudMs = cloud.syncedAt ? Date.parse(cloud.syncedAt) : 0
+    return cloudMs > localMs ? cloud : local
+  }, [savedQaCache, syncStatus.user?.uid])
   const qacademicoAlerts = useMemo(
     () => getQAcademicoAttendanceAlerts(qacademicoCache.disciplines),
     [qacademicoCache.disciplines],
