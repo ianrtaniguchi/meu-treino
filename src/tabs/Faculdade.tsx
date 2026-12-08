@@ -51,6 +51,8 @@ import { cancelFacultyDeadlineReminders, replaceFacultyDeadlineReminders } from 
 const DAY_ORDER = [1, 2, 3, 4, 5, 6, 0]
 const EVENT_TYPES: FacultyEventType[] = ['prova', 'lista', 'trabalho']
 const TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)$/
+const QACADEMICO_DASHBOARD_URL = 'https://academico.ifes.edu.br/webapp/dashboard'
+const QA_AUTO_SYNC_STALE_MS = 15 * 60 * 1000
 
 interface MoodleCache {
   courses: MoodleCourse[]
@@ -233,7 +235,7 @@ export default function Faculdade() {
     [qaCache.timeline],
   )
 
-  const refreshQAcademicoData = useCallback(async () => {
+  const refreshQAcademicoData = useCallback(async (showToast = false) => {
     if (qaSyncRequest.current) return
     qaSyncRequest.current = true
     setQaSyncBusy(true)
@@ -241,19 +243,30 @@ export default function Faculdade() {
     try {
       const nextCache = await syncQAcademico({ uid: userUid })
       setQaCache(nextCache)
+      if (showToast) toast('Faltas e dados do Q-Acadêmico atualizados.')
     } catch (error) {
       setQaError(error instanceof Error ? error.message : 'Não foi possível sincronizar o Q-Acadêmico.')
     } finally {
       qaSyncRequest.current = false
       setQaSyncBusy(false)
     }
-  }, [userUid])
+  }, [toast, userUid])
 
   useEffect(() => {
     const token = readQAcademicoSessionToken(userUid)
-    setQaConnected(Boolean(token))
+    const connected = Boolean(token)
+    const cached = readQAcademicoCache(userUid)
+    setQaConnected(connected)
     setQaLoginOpen(!token)
-    setQaCache(readQAcademicoCache(userUid))
+    setQaCache(cached)
+
+    if (connected) {
+      const syncedMs = cached.syncedAt ? Date.parse(cached.syncedAt) : Number.NaN
+      const isStale = !Number.isFinite(syncedMs) || Date.now() - syncedMs > QA_AUTO_SYNC_STALE_MS
+      if (isStale) {
+        void refreshQAcademicoData(false)
+      }
+    }
 
     const handleInvalidSession = () => {
       setQaConnected(false)
@@ -264,7 +277,7 @@ export default function Faculdade() {
     }
     window.addEventListener(QACADEMICO_SESSION_INVALID_EVENT, handleInvalidSession)
     return () => window.removeEventListener(QACADEMICO_SESSION_INVALID_EVENT, handleInvalidSession)
-  }, [userUid])
+  }, [refreshQAcademicoData, userUid])
 
   async function connectQAcademico(event: FormEvent) {
     event.preventDefault()
@@ -859,7 +872,7 @@ export default function Faculdade() {
   })).filter((group) => group.classes.length > 0)
 
   return (
-    <div className="scroll">
+    <>
       <PromptTitle
         path="~/faculdade"
         rightSlot={
@@ -870,17 +883,27 @@ export default function Faculdade() {
       />
 
       <section className="card stack">
-        <div className="row between">
+        <div className="row between" style={{ gap: 8, flexWrap: 'wrap' }}>
           <b>Q-Acadêmico (IFES)</b>
-          {qaConnected && (
-            <button type="button" className="small" onClick={disconnectQAcademico}>
-              reconectar
-            </button>
-          )}
+          <div className="row" style={{ gap: 8 }}>
+            <a
+              href={QACADEMICO_DASHBOARD_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="btn small"
+            >
+              abrir portal ↗
+            </a>
+            {qaConnected && (
+              <button type="button" className="small" onClick={disconnectQAcademico}>
+                reconectar
+              </button>
+            )}
+          </div>
         </div>
         {qaConnected ? (
           <>
-            <div className="row between">
+            <div className="row between" style={{ gap: 8, flexWrap: 'wrap' }}>
               <div className="small muted">
                 {qaCache.student ? `${qaCache.student.nome} (${qaCache.student.matricula})` : 'Conectado.'}
                 {' '}Sessão temporária apenas neste aparelho (senha nunca é salva).
@@ -888,8 +911,8 @@ export default function Faculdade() {
                   ? ` Última sincronização: ${new Date(qaCache.syncedAt).toLocaleString('pt-BR')}.`
                   : ''}
               </div>
-              <button type="button" className="small" disabled={qaSyncBusy} onClick={() => void refreshQAcademicoData()}>
-                {qaSyncBusy ? 'sincronizando...' : 'Sincronizar Q-Acadêmico'}
+              <button type="button" className="primary small" disabled={qaSyncBusy} onClick={() => void refreshQAcademicoData(true)}>
+                {qaSyncBusy ? 'atualizando faltas...' : 'Atualizar faltas'}
               </button>
             </div>
             {qaError && <div className="small red" role="alert">{qaError}</div>}
@@ -918,48 +941,77 @@ export default function Faculdade() {
               ))
             )}
 
-            <b>Frequência por disciplina</b>
+            <div className="row between" style={{ gap: 8, flexWrap: 'wrap' }}>
+              <b>Frequência e faltas por disciplina</b>
+              <div className="row small muted" style={{ gap: 10, flexWrap: 'wrap' }}>
+                <span><i style={{ display: 'inline-block', width: 8, height: 8, borderRadius: 2, background: 'var(--green, #3fb950)', marginRight: 4 }} />Presença</span>
+                <span><i style={{ display: 'inline-block', width: 8, height: 8, borderRadius: 2, background: 'var(--red, #e5534b)', marginRight: 4 }} />Faltas</span>
+                <span><i style={{ display: 'inline-block', width: 8, height: 8, borderRadius: 2, background: 'var(--accent, #b89b5e)', marginRight: 4 }} />Abonadas</span>
+                <span><i style={{ display: 'inline-block', width: 8, height: 8, borderRadius: 2, background: 'var(--yellow, #d29922)', marginRight: 4 }} />Pendentes</span>
+                <span><i style={{ display: 'inline-block', width: 8, height: 8, borderRadius: 2, background: 'var(--muted-dim, #555)', marginRight: 4 }} />Futuras</span>
+              </div>
+            </div>
             {qaCache.disciplines.length === 0 ? (
-              <div className="small muted">Sincronize para carregar suas disciplinas e frequência.</div>
+              <div className="small muted">Clique em "Atualizar faltas" para carregar suas disciplinas e frequência.</div>
             ) : (
-              qaCache.disciplines.map((disc) => (
-                <div key={disc.id} className="faculty-item">
-                  <div className="grow stack" style={{ gap: 4 }}>
-                    <div className="row between">
-                      <b>{disc.name}</b>
-                      <span className={`small ${disc.overAbsenceLimit ? 'red' : disc.nearAbsenceLimit ? 'yellow' : 'muted'}`}>
-                        {disc.percentualPresencaAtual.toFixed(1)}% · {disc.faltas}/{disc.maxNFaltas} faltas
-                        {disc.overAbsenceLimit
-                          ? ' (limite excedido)'
-                          : disc.nearAbsenceLimit
-                            ? ` (restam ${disc.faltasRestante})`
+              qaCache.disciplines.map((disc) => {
+                const totalSeg = Math.max(
+                  1,
+                  disc.presencas + disc.faltas + disc.faltasAbonadas + disc.aulasPendentes + disc.aulasFuturas,
+                )
+                const segs = [
+                  { key: 'presencas', value: disc.presencas, color: 'var(--green, #3fb950)', label: 'presenças' },
+                  { key: 'faltas', value: disc.faltas, color: 'var(--red, #e5534b)', label: 'faltas' },
+                  { key: 'abonadas', value: disc.faltasAbonadas, color: 'var(--accent, #b89b5e)', label: 'abonadas' },
+                  { key: 'pendentes', value: disc.aulasPendentes, color: 'var(--yellow, #d29922)', label: 'pendentes' },
+                  { key: 'futuras', value: disc.aulasFuturas, color: 'var(--muted-dim, #555)', label: 'futuras' },
+                ]
+                return (
+                  <div key={disc.id} className="faculty-item">
+                    <div className="grow stack" style={{ gap: 5 }}>
+                      <div className="row between" style={{ gap: 8, flexWrap: 'wrap' }}>
+                        <b>{disc.name}</b>
+                        <span className={`small ${disc.overAbsenceLimit ? 'red' : disc.nearAbsenceLimit ? 'yellow' : 'muted'}`}>
+                          {disc.percentualPresencaAtual.toFixed(1)}% · {disc.faltas}/{disc.maxNFaltas} faltas
+                          {disc.overAbsenceLimit
+                            ? ' (limite excedido)'
                             : ` (restam ${disc.faltasRestante})`}
-                      </span>
-                    </div>
-                    <div
-                      aria-label={`Frequência ${disc.percentualPresencaAtual}%`}
-                      style={{
-                        height: 6,
-                        borderRadius: 4,
-                        background: 'var(--bg-2, #222)',
-                        overflow: 'hidden',
-                      }}
-                    >
+                        </span>
+                      </div>
                       <div
+                        aria-label={`Frequência ${disc.percentualPresencaAtual.toFixed(1)}%, ${disc.presencas} presenças, ${disc.faltas} faltas, ${disc.faltasAbonadas} abonadas, ${disc.aulasPendentes} pendentes, ${disc.aulasFuturas} futuras`}
                         style={{
-                          width: `${Math.min(100, Math.max(0, disc.percentualPresencaAtual))}%`,
-                          height: '100%',
-                          background: disc.overAbsenceLimit
-                            ? 'var(--red, #e5534b)'
-                            : disc.nearAbsenceLimit
-                              ? 'var(--yellow, #d29922)'
-                              : 'var(--green, #3fb950)',
+                          display: 'flex',
+                          height: 7,
+                          borderRadius: 4,
+                          background: 'var(--bg-2, #222)',
+                          overflow: 'hidden',
+                          gap: 1,
                         }}
-                      />
+                      >
+                        {segs.filter((s) => s.value > 0).map((s) => (
+                          <div
+                            key={s.key}
+                            title={`${s.value} ${s.label}`}
+                            style={{
+                              width: `${(s.value / totalSeg) * 100}%`,
+                              height: '100%',
+                              background: s.color,
+                            }}
+                          />
+                        ))}
+                      </div>
+                      <div className="row small muted" style={{ gap: 10, flexWrap: 'wrap' }}>
+                        <span>{disc.presencas} pres.</span>
+                        <span>{disc.faltas} faltas</span>
+                        {disc.faltasAbonadas > 0 && <span>{disc.faltasAbonadas} abon.</span>}
+                        {disc.aulasPendentes > 0 && <span>{disc.aulasPendentes} pend.</span>}
+                        {disc.aulasFuturas > 0 && <span>{disc.aulasFuturas} fut.</span>}
+                      </div>
                     </div>
                   </div>
-                </div>
-              ))
+                )
+              })
             )}
 
             <b>Timeline dos professores</b>
@@ -1507,6 +1559,6 @@ export default function Faculdade() {
           </div>
         </Sheet>
       )}
-    </div>
+    </>
   )
 }

@@ -77,14 +77,14 @@ export default function Gastos({
   }
   if (!lockConfig.enabled) {
     return (
-      <div className="scroll">
+      <>
         <PromptTitle path="~/gastos" />
         <div className="card stack">
           <b>Gastos exige proteção biométrica.</b>
           <div className="muted small">Ative a trava com Face ID em Configurações para abrir este módulo.</div>
           <button className="primary" onClick={onOpenConfig}>Configurar proteção</button>
         </div>
-      </div>
+      </>
     )
   }
   return <GastosUnlock lockConfig={lockConfig} globalLocked={globalLocked} onUnlocked={onUnlocked} />
@@ -370,7 +370,7 @@ function GastosDashboard() {
   const maximumCategoryTotal = summary.byCategory[0]?.totalCents ?? 0
 
   return (
-    <div className="scroll">
+    <>
       <PromptTitle path="~/gastos" />
 
       <section className="card stack">
@@ -585,6 +585,6 @@ function GastosDashboard() {
           <button className="small" onClick={() => void runAction('Não foi possível adicionar a categoria', addCategory)}>Adicionar</button>
         </div>
       </section>
-    </div>
+    </>
   )
 }

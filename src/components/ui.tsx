@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useRef, useState, type InputHTMLAttributes, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type InputHTMLAttributes, type ReactNode } from 'react'
 
 // ---------- Toast (com "Desfazer") e confirmação ----------
 interface ToastState { msg: string; action?: { label: string; run: () => void } }
@@ -49,8 +49,12 @@ export function UiProvider({ children }: { children: ReactNode }) {
         </div>
       )}
       {conf && (
-        <div className="overlay" style={{ zIndex: 90, alignItems: 'center' }}>
-          <div className="sheet center stack" style={{ padding: 18 }}>
+        <div
+          className="overlay"
+          style={{ zIndex: 92, alignItems: 'center' }}
+          onKeyDown={(e) => { if (e.key === 'Escape') close(false) }}
+        >
+          <div className="sheet center stack" role="alertdialog" aria-modal="true" aria-label="Confirmação" style={{ padding: 18 }}>
             <div>{conf.msg}</div>
             <div className="grid2">
               <button onClick={() => close(false)}>cancelar</button>
@@ -66,13 +70,22 @@ export function UiProvider({ children }: { children: ReactNode }) {
 }
 
 // ---------- Componentes básicos ----------
-export function Sheet({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+export function Sheet({ title, onClose, children }: { title: string; onClose?: () => void; children: ReactNode }) {
+  useEffect(() => {
+    if (!onClose) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onClose])
+
   return (
-    <div className="overlay" onClick={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="sheet" role="dialog" aria-label={title}>
+    <div className="overlay" onClick={(e) => onClose && e.target === e.currentTarget && onClose()}>
+      <div className="sheet" role="dialog" aria-modal="true" aria-label={title}>
         <div className="sheet-head">
           <h3>{title}</h3>
-          <button className="ghost" onClick={onClose}>fechar</button>
+          {onClose && <button className="ghost" onClick={onClose}>fechar</button>}
         </div>
         {children}
       </div>

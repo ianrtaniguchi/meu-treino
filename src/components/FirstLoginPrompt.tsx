@@ -43,7 +43,6 @@ export default function FirstLoginPrompt({
   return (
     <Sheet
       title={hasLocalConflict ? 'Primeiro login neste aparelho' : 'Boas-vindas'}
-      onClose={() => {}}
     >
       <div className="stack">
         {askName && (
