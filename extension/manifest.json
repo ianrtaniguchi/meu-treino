@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Meu Treino — Q-Acadêmico Sync",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Sincroniza faltas, aulas, boletim e horário do Q-Acadêmico (IFES) com a sua conta do Meu Treino.",
   "permissions": ["storage", "activeTab"],
   "host_permissions": [

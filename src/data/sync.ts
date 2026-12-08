@@ -117,11 +117,21 @@ export function isSyncableRecord(table: TableName, row: any): boolean {
   return true
 }
 
+function stripUndefined<T>(val: T): T {
+  if (val === null || val === undefined || typeof val !== 'object') return val
+  if (Array.isArray(val)) return val.map((item) => stripUndefined(item)) as unknown as T
+  const out: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+    if (v !== undefined) out[k] = stripUndefined(v)
+  }
+  return out as T
+}
+
 export function toCloudRecord(table: TableName, row: any): CloudRecord {
   const pk = String(row[pkOf(table)])
   const updatedAt = typeof row.updatedAt === 'number' ? row.updatedAt : Date.now()
   const deleted = row.deleted === true
-  const payload = { ...row, updatedAt, deleted }
+  const payload = stripUndefined({ ...row, updatedAt, deleted })
   return {
     id: recordDocId(table, pk),
     table,
@@ -362,7 +372,7 @@ export async function mergeRemoteRecords(remoteRecords: CloudRecord[], enqueueLo
   await runApplyingRemote(async () => {
     await db.transaction('rw', [...TABLE_NAMES.map((t) => db.table(t)), db.outbox], async () => {
       for (const r of remoteRecords) {
-        if (!TABLE_NAMES.includes(r.table)) continue
+        if (!TABLE_NAMES.includes(r.table) || !r.payload || typeof r.payload !== 'object') continue
         const table = db.table(r.table)
         const local = await table.get(r.pk)
         const winner = resolveLWW(local, r)
@@ -606,8 +616,9 @@ export async function triggerBackgroundSync(pushOnly = false): Promise<void> {
       await syncNow(u.uid)
     }
     setStatus({ syncing: false, error: null })
-  } catch {
-    setStatus({ syncing: false, error: 'Falha ao sincronizar (tentando novamente quando houver conexão).' })
+  } catch (err) {
+    const detail = err instanceof Error && err.message ? err.message : 'erro de conexão'
+    setStatus({ syncing: false, error: `Falha ao sincronizar (${detail}). Tentando novamente…` })
     if (typeof window !== 'undefined') {
       window.clearTimeout(retryTimer)
       retryTimer = window.setTimeout(() => void triggerBackgroundSync(pushOnly), 15_000)

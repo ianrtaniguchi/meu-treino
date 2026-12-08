@@ -227,16 +227,19 @@ async function uploadToFirestore(bundle) {
   }
 
   const normalized = normalizeBundle(bundle)
+  const now = Date.now()
   const cloudRecord = {
     id: 'settings:qacademicoCache',
     table: 'settings',
     pk: 'qacademicoCache',
-    data: {
+    updatedAt: now,
+    deleted: false,
+    payload: {
       key: 'qacademicoCache',
       value: normalized,
+      updatedAt: now,
+      deleted: false,
     },
-    updatedAt: Date.now(),
-    deleted: false,
   }
 
   const docUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(auth.projectId)}/databases/(default)/documents/users/${encodeURIComponent(auth.uid)}/records/settings:qacademicoCache`
