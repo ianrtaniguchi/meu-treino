@@ -1,4 +1,7 @@
 const AUTH_KEY = 'meuTreinoFirebaseAuth'
+const STORAGE_KEY = 'meuTreinoQAcademicoBundle'
+const FIREBASE_API_KEY = 'AIzaSyBjEDSa778wMBEEpWeiEZLQPngJu_RFuDI'
+const FIREBASE_PROJECT_ID = 'meu-treino-2007'
 
 function toFirestoreValue(val) {
   if (val === null || val === undefined) return { nullValue: null }
@@ -254,11 +257,60 @@ async function uploadToFirestore(bundle) {
   return { uploaded: true }
 }
 
+async function signInWithEmail(email, password) {
+  const res = await fetch(
+    `https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${encodeURIComponent(FIREBASE_API_KEY)}`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: String(email || '').trim(),
+        password: String(password || ''),
+        returnSecureToken: true,
+      }),
+    },
+  )
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok || !data?.localId || !data?.refreshToken) {
+    const code = data?.error?.message || `HTTP_${res.status}`
+    throw new Error(
+      code.includes('INVALID_LOGIN_CREDENTIALS') || code.includes('INVALID_PASSWORD') || code.includes('EMAIL_NOT_FOUND')
+        ? 'E-mail ou senha inválidos.'
+        : `Falha no login (${code}).`,
+    )
+  }
+
+  const auth = {
+    uid: data.localId,
+    email: data.email || String(email || '').trim(),
+    refreshToken: data.refreshToken,
+    apiKey: FIREBASE_API_KEY,
+    projectId: FIREBASE_PROJECT_ID,
+  }
+  await chrome.storage.local.set({ [AUTH_KEY]: auth })
+
+  // Se já houver dados coletados do Q-Acadêmico, envia imediatamente para a nuvem
+  const existing = await chrome.storage.local.get(STORAGE_KEY)
+  let uploaded = false
+  if (existing?.[STORAGE_KEY]) {
+    const up = await uploadToFirestore(existing[STORAGE_KEY])
+    uploaded = Boolean(up?.uploaded)
+  }
+
+  return { ok: true, email: auth.email, uid: auth.uid, uploaded }
+}
+
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg && msg.type === 'QACADEMICO_UPLOAD_CLOUD' && msg.payload) {
     uploadToFirestore(msg.payload)
       .then(sendResponse)
       .catch((err) => sendResponse({ uploaded: false, reason: String(err && err.message ? err.message : err) }))
+    return true
+  }
+  if (msg && msg.type === 'QACADEMICO_FIREBASE_SIGNIN') {
+    signInWithEmail(msg.email, msg.password)
+      .then(sendResponse)
+      .catch((err) => sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) }))
     return true
   }
   return false

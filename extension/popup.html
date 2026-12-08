@@ -7,7 +7,7 @@
       body {
         margin: 0;
         padding: 14px;
-        width: 280px;
+        width: 290px;
         background: #0d0e11;
         color: #f2f1ec;
         font-family: system-ui, -apple-system, sans-serif;
@@ -32,12 +32,23 @@
       }
       .err {
         color: #ff7b72;
-        margin-top: 6px;
+        margin-top: 8px;
         font-size: 12px;
       }
       .ok {
         color: #56d364;
+        margin-top: 8px;
+        font-size: 12px;
+      }
+      input {
+        width: 100%;
+        box-sizing: border-box;
+        padding: 8px 10px;
         margin-top: 6px;
+        border-radius: 6px;
+        border: 1px solid #30333d;
+        background: #0d0e11;
+        color: #f2f1ec;
         font-size: 12px;
       }
       button, a.btn {
@@ -61,9 +72,16 @@
         background: rgba(184, 155, 94, 0.18);
         color: #e6cf98;
       }
+      button.small {
+        padding: 6px 10px;
+        font-size: 12px;
+      }
       button:disabled {
         opacity: 0.5;
         cursor: not-allowed;
+      }
+      [hidden] {
+        display: none !important;
       }
     </style>
   </head>
@@ -73,6 +91,20 @@
 
     <div class="status" id="statusBox">
       <div id="statusText" class="muted">Verificando cache...</div>
+    </div>
+
+    <div class="status" id="authBox">
+      <div id="authLinked" hidden>
+        <div class="muted" id="authLinkedText">Conta vinculada.</div>
+        <button id="unlinkBtn" class="small" type="button">Desvincular conta</button>
+      </div>
+      <form id="loginForm" hidden>
+        <div style="font-weight: 600; margin-bottom: 4px;">Entrar no Meu Treino</div>
+        <div class="muted">Para enviar direto à sua conta (ou abra o app 1x se usar login Google).</div>
+        <input id="emailInput" type="email" placeholder="E-mail do Meu Treino" required />
+        <input id="passInput" type="password" placeholder="Senha" required />
+        <button id="loginBtn" class="primary small" type="submit">Vincular conta</button>
+      </form>
     </div>
 
     <button id="syncBtn" class="primary" type="button">Sincronizar agora</button>

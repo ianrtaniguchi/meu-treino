@@ -1,11 +1,31 @@
 const STORAGE_KEY = 'meuTreinoQAcademicoBundle'
+const AUTH_KEY = 'meuTreinoFirebaseAuth'
+
 const statusText = document.getElementById('statusText')
 const syncBtn = document.getElementById('syncBtn')
 const feedback = document.getElementById('feedback')
+const authLinked = document.getElementById('authLinked')
+const authLinkedText = document.getElementById('authLinkedText')
+const unlinkBtn = document.getElementById('unlinkBtn')
+const loginForm = document.getElementById('loginForm')
+const emailInput = document.getElementById('emailInput')
+const passInput = document.getElementById('passInput')
+const loginBtn = document.getElementById('loginBtn')
 
 async function renderStatus() {
-  const res = await chrome.storage.local.get(STORAGE_KEY)
+  const res = await chrome.storage.local.get([STORAGE_KEY, AUTH_KEY])
   const bundle = res?.[STORAGE_KEY]
+  const auth = res?.[AUTH_KEY]
+
+  if (auth?.uid && auth?.refreshToken) {
+    authLinked.hidden = false
+    loginForm.hidden = true
+    authLinkedText.textContent = `Conta vinculada: ${auth.email || auth.uid}`
+  } else {
+    authLinked.hidden = true
+    loginForm.hidden = false
+  }
+
   if (!bundle || !bundle.syncedAt) {
     statusText.textContent = 'Nenhum dado capturado ainda. Abra o Q-Acadêmico logado e clique em Sincronizar.'
     return
@@ -18,6 +38,43 @@ async function renderStatus() {
   b.textContent = nome
   statusText.append(b, document.createElement('br'), `${count} disciplinas · ${when}`)
 }
+
+loginForm.addEventListener('submit', async (e) => {
+  e.preventDefault()
+  feedback.className = ''
+  feedback.textContent = ''
+  loginBtn.disabled = true
+  loginBtn.textContent = 'Entrando...'
+  try {
+    const resp = await chrome.runtime.sendMessage({
+      type: 'QACADEMICO_FIREBASE_SIGNIN',
+      email: emailInput.value,
+      password: passInput.value,
+    })
+    if (!resp?.ok) {
+      throw new Error(resp?.error || 'Não foi possível entrar.')
+    }
+    passInput.value = ''
+    feedback.className = 'ok'
+    feedback.textContent = resp.uploaded
+      ? 'Conta vinculada e dados enviados para a nuvem!'
+      : 'Conta vinculada! Agora clique em Sincronizar agora no Q-Acadêmico.'
+    await renderStatus()
+  } catch (err) {
+    feedback.className = 'err'
+    feedback.textContent = err instanceof Error ? err.message : String(err)
+  } finally {
+    loginBtn.disabled = false
+    loginBtn.textContent = 'Vincular conta'
+  }
+})
+
+unlinkBtn.addEventListener('click', async () => {
+  await chrome.storage.local.remove(AUTH_KEY)
+  feedback.className = 'muted'
+  feedback.textContent = 'Conta desvinculada.'
+  await renderStatus()
+})
 
 syncBtn.addEventListener('click', async () => {
   feedback.className = ''
@@ -36,7 +93,7 @@ syncBtn.addEventListener('click', async () => {
     feedback.className = 'ok'
     feedback.textContent = resp.cloudUploaded
       ? `Enviado direto para a nuvem (${resp.disciplinesCount} disciplinas)!`
-      : `Sincronizado (${resp.disciplinesCount} disciplinas). Abra o Meu Treino 1x para vincular sua conta na nuvem.`
+      : `Sincronizado (${resp.disciplinesCount} disciplinas). Entre acima ou abra o Meu Treino 1x para enviar à nuvem.`
     await renderStatus()
   } catch (err) {
     feedback.className = 'err'
