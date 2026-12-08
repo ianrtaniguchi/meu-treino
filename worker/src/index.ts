@@ -78,6 +78,12 @@ export interface Env {
   GOOGLE_REFRESH_TOKEN?: string
   /** JSON completo da Service Account do Firebase (usado no cron de notícias do Ifes e no envio de Web Push via FCM HTTP v1) */
   FCM_SERVICE_ACCOUNT?: string
+  /** Chave da API do ElevenLabs para síntese de voz (TTS) do assistente */
+  ELEVENLABS_API_KEY?: string
+  /** ID da voz no ElevenLabs (padrão: "onwK4e9ZLuTAKqWW03F9" - Daniel, tom britânico estilo JARVIS) */
+  ELEVENLABS_VOICE_ID?: string
+  /** Modelo do ElevenLabs (padrão: "eleven_multilingual_v2") */
+  ELEVENLABS_MODEL_ID?: string
 }
 
 export const GOOGLE_JWKS_URL =
@@ -85,6 +91,10 @@ export const GOOGLE_JWKS_URL =
 export const GROQ_CHAT_URL = 'https://api.groq.com/openai/v1/chat/completions'
 export const GROQ_TRANSCRIBE_URL = 'https://api.groq.com/openai/v1/audio/transcriptions'
 export const DEFAULT_TRANSCRIBE_MODEL = 'whisper-large-v3-turbo'
+export const ELEVENLABS_TTS_BASE_URL = 'https://api.elevenlabs.io/v1/text-to-speech'
+export const DEFAULT_ELEVENLABS_VOICE_ID = 'onwK4e9ZLuTAKqWW03F9'
+export const DEFAULT_ELEVENLABS_MODEL_ID = 'eleven_multilingual_v2'
+export const MAX_TTS_CHARS = 2_500
 export const MAX_AUDIO_BODY_BYTES = 10 * 1024 * 1024 // 10 MB
 export const MIN_AUDIO_FILE_BYTES = 256
 export const GOOGLE_OAUTH_TOKEN_URL = 'https://oauth2.googleapis.com/token'
@@ -2006,6 +2016,7 @@ export async function handleRequest(
   const isAnalyzeAssistantPhoto = url.pathname === '/analyze-assistant-photo'
   const isSuggestions = url.pathname === '/suggestions'
   const isTranscribe = url.pathname === '/transcribe'
+  const isTts = url.pathname === '/tts'
   const isIfesStatus = url.pathname === '/ifes/status'
   const isPushTest = url.pathname === '/push-test'
   const isMoodleToken = url.pathname === '/moodle/token'
@@ -2019,6 +2030,7 @@ export async function handleRequest(
     !isAnalyzeAssistantPhoto &&
     !isSuggestions &&
     !isTranscribe &&
+    !isTts &&
     !isIfesStatus &&
     !isPushTest &&
     !isMoodleToken &&
@@ -2161,6 +2173,110 @@ export async function handleRequest(
     const filename = normalizeAudioFilename(rawName, audioBlob.type)
     const out = await transcribeAudioWithGroq(audioBlob, filename, groqKey, fetcher)
     return jsonResponse(out.status, out.body, origin)
+  }
+
+  if (isTts) {
+    const contentLength = request.headers.get('Content-Length')
+    if (contentLength && Number.parseInt(contentLength, 10) > MAX_BODY_BYTES) {
+      return jsonResponse(413, { error: 'error: corpo da requisição excede 64 KB.' }, origin)
+    }
+
+    const rawBuffer = await request.arrayBuffer()
+    if (rawBuffer.byteLength > MAX_BODY_BYTES) {
+      return jsonResponse(413, { error: 'error: corpo da requisição excede 64 KB.' }, origin)
+    }
+
+    let ttsPayload: unknown
+    try {
+      ttsPayload = JSON.parse(new TextDecoder().decode(rawBuffer))
+    } catch {
+      return jsonResponse(400, { error: 'error: JSON inválido na requisição de voz.' }, origin)
+    }
+
+    if (!ttsPayload || typeof ttsPayload !== 'object' || Array.isArray(ttsPayload)) {
+      return jsonResponse(400, { error: 'error: corpo da requisição de voz deve ser um objeto JSON.' }, origin)
+    }
+
+    const rawText = (ttsPayload as { text?: unknown }).text
+    if (typeof rawText !== 'string' || !rawText.trim()) {
+      return jsonResponse(400, { error: 'error: campo "text" obrigatório para síntese de voz.' }, origin)
+    }
+
+    const text = rawText.trim().slice(0, MAX_TTS_CHARS)
+    const customVoiceId = (ttsPayload as { voiceId?: unknown }).voiceId
+    const voiceId =
+      typeof customVoiceId === 'string' && customVoiceId.trim()
+        ? customVoiceId.trim()
+        : (env.ELEVENLABS_VOICE_ID?.trim() || DEFAULT_ELEVENLABS_VOICE_ID)
+
+    if (!/^[A-Za-z0-9_-]{8,64}$/.test(voiceId)) {
+      return jsonResponse(400, { error: 'error: voiceId inválido.' }, origin)
+    }
+
+    const elevenKey = env.ELEVENLABS_API_KEY?.trim()
+    if (!elevenKey) {
+      return jsonResponse(
+        503,
+        { error: 'error: chave do ElevenLabs (ELEVENLABS_API_KEY) não configurada no Worker.' },
+        origin,
+      )
+    }
+
+    const modelId = env.ELEVENLABS_MODEL_ID?.trim() || DEFAULT_ELEVENLABS_MODEL_ID
+    try {
+      const upstreamRes = await fetcher(`${ELEVENLABS_TTS_BASE_URL}/${encodeURIComponent(voiceId)}`, {
+        method: 'POST',
+        headers: {
+          Accept: 'audio/mpeg',
+          'Content-Type': 'application/json',
+          'xi-api-key': elevenKey,
+        },
+        body: JSON.stringify({
+          text,
+          model_id: modelId,
+          voice_settings: {
+            stability: 0.88,
+            similarity_boost: 0.78,
+            style: 0.0,
+            use_speaker_boost: true,
+          },
+        }),
+      })
+
+      if (!upstreamRes.ok) {
+        if (upstreamRes.status === 401 || upstreamRes.status === 403) {
+          return jsonResponse(
+            502,
+            { error: 'error: falha de autenticação na API do ElevenLabs.' },
+            origin,
+          )
+        }
+        if (upstreamRes.status === 429) {
+          return jsonResponse(
+            429,
+            { error: 'error: limite de uso da API do ElevenLabs atingido (429).' },
+            origin,
+          )
+        }
+        return jsonResponse(
+          502,
+          { error: `error: serviço de voz ElevenLabs indisponível (${upstreamRes.status}).` },
+          origin,
+        )
+      }
+
+      const audioBuffer = await upstreamRes.arrayBuffer()
+      return new Response(audioBuffer, {
+        status: 200,
+        headers: {
+          ...buildCorsHeaders(origin),
+          'Content-Type': upstreamRes.headers.get('Content-Type') || 'audio/mpeg',
+          'Cache-Control': 'no-store',
+        },
+      })
+    } catch {
+      return jsonResponse(502, { error: 'error: falha de comunicação com o ElevenLabs.' }, origin)
+    }
   }
 
   // Limite de 64 KB para o corpo do chat (a foto do prato tem um limite próprio, maior)

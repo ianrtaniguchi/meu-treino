@@ -46,6 +46,19 @@ const P: Record<string, ReactNode> = {
     </>
   ),
   theme: <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />,
+  volume: (
+    <>
+      <path d="M11 5 6 9H3v6h3l5 4V5z" />
+      <path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12" />
+    </>
+  ),
+  volumeOff: (
+    <>
+      <path d="M11 5 6 9H3v6h3l5 4V5z" />
+      <path d="m22 9-6 6M16 9l6 6" />
+    </>
+  ),
+  stop: <rect x="6" y="6" width="12" height="12" rx="2" />,
 }
 
 export type IconName =
@@ -69,6 +82,9 @@ export type IconName =
   | 'close'
   | 'video'
   | 'theme'
+  | 'volume'
+  | 'volumeOff'
+  | 'stop'
 
 export default function Icon({ name }: { name: IconName }) {
   return (

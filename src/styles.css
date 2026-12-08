@@ -1961,6 +1961,36 @@ html[data-theme] .assistant-composer-wrap > input.assistant-file-input[hidden] {
   color: var(--text);
 }
 .assistant-icon-button svg { width: 20px; height: 20px; }
+.assistant-icon-button.is-active {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.assistant-tts-row {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 6px;
+}
+.assistant-tts-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  cursor: pointer;
+}
+.assistant-tts-button svg {
+  width: 13px;
+  height: 13px;
+}
+.assistant-tts-button.is-active {
+  color: var(--accent);
+  border-color: var(--accent);
+}
 
 @media (max-width: 420px) {
   .assistant-bubble { max-width: 88%; }

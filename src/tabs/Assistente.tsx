@@ -35,6 +35,13 @@ import {
   transcribeAudioClip,
   type ActiveAudioRecorder,
 } from '../lib/audioRecorder'
+import {
+  clearAssistantTtsCache,
+  isAutoTtsEnabled,
+  setAutoTtsEnabled,
+  speakAssistantMessage,
+  stopAssistantSpeech,
+} from '../lib/assistantTts'
 
 const MEAL_LABELS: Record<string, string> = {
   cafe: 'café da manhã',
@@ -105,6 +112,9 @@ export default function Assistente() {
   )
   const [voiceState, setVoiceState] = useState<'idle' | 'recording' | 'transcribing'>('idle')
   const [recordSec, setRecordSec] = useState(0)
+  const [autoTts, setAutoTts] = useState<boolean>(() => isAutoTtsEnabled())
+  const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null)
+  const [speakingStatus, setSpeakingStatus] = useState<'idle' | 'loading' | 'playing'>('idle')
   const recorderRef = useRef<ActiveAudioRecorder | null>(null)
   const photoInputRef = useRef<HTMLInputElement | null>(null)
   const galleryInputRef = useRef<HTMLInputElement | null>(null)
@@ -122,6 +132,52 @@ export default function Assistente() {
         window.scrollTo({ top: docEl.scrollHeight, behavior })
       }
     })
+  }
+
+  useEffect(() => {
+    return () => {
+      stopAssistantSpeech()
+    }
+  }, [])
+
+  const handleSpeakMessage = (msgId: string, content: string) => {
+    if (speakingMsgId === msgId && speakingStatus !== 'idle') {
+      stopAssistantSpeech()
+      setSpeakingMsgId(null)
+      setSpeakingStatus('idle')
+      return
+    }
+    void speakAssistantMessage(msgId, content, {
+      onLoading: () => {
+        setSpeakingMsgId(msgId)
+        setSpeakingStatus('loading')
+      },
+      onStart: () => {
+        setSpeakingMsgId(msgId)
+        setSpeakingStatus('playing')
+      },
+      onEnd: () => {
+        setSpeakingMsgId(null)
+        setSpeakingStatus('idle')
+      },
+      onError: (msg) => {
+        setSpeakingMsgId(null)
+        setSpeakingStatus('idle')
+        setErr(msg)
+      },
+    })
+  }
+
+  const handleToggleAutoTts = () => {
+    const next = !autoTts
+    setAutoTts(next)
+    setAutoTtsEnabled(next)
+    if (!next && speakingStatus !== 'idle') {
+      stopAssistantSpeech()
+      setSpeakingMsgId(null)
+      setSpeakingStatus('idle')
+    }
+    toast(next ? 'Voz JARVIS automática ativada' : 'Voz JARVIS automática desativada')
   }
 
   // Auto-scroll ao montar a aba, ao enviar mensagem, ao receber resposta da IA e ao abrir teclado mobile
@@ -332,6 +388,9 @@ export default function Assistente() {
         drafts: draft ? [draft] : undefined,
       }
       await saveAssistantHistory([...history, userMessage, assistantMessage], activeUid)
+      if (autoTts && assistantMessage.content.trim()) {
+        handleSpeakMessage(assistantMessage.id, assistantMessage.content)
+      }
       setInput('')
       setSelectedPhoto(null)
       setPhotoPreview(null)
@@ -400,6 +459,9 @@ export default function Assistente() {
         dataSent: ['3–5 frames do vídeo processados temporariamente'],
       }
       await saveAssistantHistory([...history, userMessage, assistantMessage], activeUid)
+      if (autoTts && assistantMessage.content.trim()) {
+        handleSpeakMessage(assistantMessage.id, assistantMessage.content)
+      }
       setInput('')
       setSelectedVideo(null)
       setVideoPreview(null)
@@ -446,6 +508,9 @@ export default function Assistente() {
     try {
       const reply = await sendAssistantTurn(text, history, { userUid: activeUid })
       await saveAssistantHistory([...nextHistory, reply])
+      if (autoTts && reply.content.trim()) {
+        handleSpeakMessage(reply.id, reply.content)
+      }
     } catch (e) {
       const msg = (e as Error)?.message || 'error: falha ao consultar o assistente.'
       setErr(msg.startsWith('error:') ? msg : `error: ${msg}`)
@@ -457,6 +522,10 @@ export default function Assistente() {
   const handleClear = async () => {
     if (history.length === 0) return
     if (!(await confirm('Limpar todo o histórico local de conversa com o assistente?', 'limpar', false))) return
+    stopAssistantSpeech()
+    clearAssistantTtsCache()
+    setSpeakingMsgId(null)
+    setSpeakingStatus('idle')
     await clearAssistantHistory()
     setErr('')
     toast('Histórico do assistente limpo')
@@ -632,6 +701,16 @@ export default function Assistente() {
             )}
             <button
               type="button"
+              className={`assistant-icon-button${autoTts ? ' is-active' : ''}`}
+              onClick={handleToggleAutoTts}
+              aria-label={autoTts ? 'Desativar voz automática JARVIS' : 'Ativar voz automática JARVIS'}
+              aria-pressed={autoTts}
+              title={autoTts ? 'Voz JARVIS automática: ligada' : 'Voz JARVIS automática: desligada'}
+            >
+              <Icon name={autoTts ? 'volume' : 'volumeOff'} />
+            </button>
+            <button
+              type="button"
               className="assistant-icon-button"
               onClick={() => applyTheme(theme === 'dark' ? 'light' : theme === 'light' ? 'baby' : 'dark')}
               aria-label="Alterar tema"
@@ -660,7 +739,32 @@ export default function Assistente() {
             <div key={m.id} className={`assistant-message-row ${m.role}`}>
               <div className={`assistant-bubble ${m.role}`}>
                 {m.role === 'assistant' ? (
-                  <AssistantMarkdown content={m.content} />
+                  <>
+                    <AssistantMarkdown content={m.content} />
+                    {m.content.trim() && (
+                      <div className="assistant-tts-row">
+                        <button
+                          type="button"
+                          className={`assistant-tts-button${speakingMsgId === m.id && speakingStatus !== 'idle' ? ' is-active' : ''}`}
+                          onClick={() => handleSpeakMessage(m.id, m.content)}
+                          aria-label={
+                            speakingMsgId === m.id && speakingStatus === 'playing'
+                              ? 'Parar voz JARVIS'
+                              : 'Ouvir resposta com voz JARVIS'
+                          }
+                        >
+                          <Icon name={speakingMsgId === m.id && speakingStatus !== 'idle' ? 'stop' : 'volume'} />
+                          <span>
+                            {speakingMsgId === m.id && speakingStatus === 'loading'
+                              ? 'Gerando...'
+                              : speakingMsgId === m.id && speakingStatus === 'playing'
+                                ? 'Parar'
+                                : 'Ouvir'}
+                          </span>
+                        </button>
+                      </div>
+                    )}
+                  </>
                 ) : (
                   <div>{m.content}</div>
                 )}

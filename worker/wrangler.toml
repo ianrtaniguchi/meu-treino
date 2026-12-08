@@ -35,6 +35,9 @@ new_sqlite_classes = ["MoodleAttemptLimiter"]
 # Secrets obrigatórios no Worker:
 #   npx wrangler secret put GROQ_API_KEY
 #   npx wrangler secret put FCM_SERVICE_ACCOUNT
+# Para habilitar a voz estilo JARVIS (ElevenLabs TTS) no Assistente:
+#   npx wrangler secret put ELEVENLABS_API_KEY
+#   (opcional) ELEVENLABS_VOICE_ID = "onwK4e9ZLuTAKqWW03F9"
 # Para habilitar a agenda (Google Calendar, exclusiva do OWNER_UID):
 #   npx wrangler secret put GOOGLE_CLIENT_ID
 #   npx wrangler secret put GOOGLE_CLIENT_SECRET

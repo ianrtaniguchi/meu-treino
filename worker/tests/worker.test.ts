@@ -9,6 +9,8 @@ import {
   GOOGLE_OAUTH_TOKEN_URL,
   GROQ_CHAT_URL,
   GROQ_TRANSCRIBE_URL,
+  ELEVENLABS_TTS_BASE_URL,
+  DEFAULT_ELEVENLABS_VOICE_ID,
   handleRequest,
   isValidGroqApiKey,
   listar_eventos,
@@ -1641,5 +1643,86 @@ describe('Cloudflare Worker Proxy (/chat)', () => {
     })
     const resTiny = await handleRequest(reqTiny, env, { fetcher: transcribeFetcher, nowMs })
     expect(resTiny.status).toBe(400)
+  })
+
+  it('/tts: sintetiza voz via ElevenLabs com voice_settings robótico (JARVIS) e valida text / ELEVENLABS_API_KEY', async () => {
+    const token = await signTestJwt({
+      iss: `https://securetoken.google.com/${PROJECT_ID}`,
+      aud: PROJECT_ID,
+      sub: MY_UID,
+      iat: nowSec - 10,
+      exp: nowSec + 3600,
+    })
+
+    // 1. Sem ELEVENLABS_API_KEY -> 503
+    const envNoKey = makeBaseEnv()
+    const baseFetcher = createMockFetcher()
+    const reqNoKey = new Request('https://worker.example.com/tts', {
+      method: 'POST',
+      headers: {
+        Origin: ALLOWED_ORIGIN,
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ text: 'Sistemas online, senhor.' }),
+    })
+    const resNoKey = await handleRequest(reqNoKey, envNoKey, { fetcher: baseFetcher, nowMs })
+    expect(resNoKey.status).toBe(503)
+
+    // 2. Com ELEVENLABS_API_KEY -> chama ElevenLabs e retorna audio/mpeg
+    const envWithKey: Env = {
+      ...makeBaseEnv(),
+      ELEVENLABS_API_KEY: 'xi_test_key_123456',
+    }
+    let capturedUrl = ''
+    let capturedXiKey = ''
+    let capturedBody: Record<string, any> = {}
+
+    const ttsFetcher: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url.startsWith(ELEVENLABS_TTS_BASE_URL)) {
+        capturedUrl = url
+        capturedXiKey = new Headers(init?.headers).get('xi-api-key') ?? ''
+        capturedBody = JSON.parse(String(init?.body ?? '{}'))
+        return new Response(new Uint8Array([0x49, 0x44, 0x33, 0x03]), {
+          status: 200,
+          headers: { 'Content-Type': 'audio/mpeg' },
+        })
+      }
+      return baseFetcher(input, init)
+    }
+
+    const reqOk = new Request('https://worker.example.com/tts', {
+      method: 'POST',
+      headers: {
+        Origin: ALLOWED_ORIGIN,
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ text: 'Todos os sistemas operacionais.' }),
+    })
+    const resOk = await handleRequest(reqOk, envWithKey, { fetcher: ttsFetcher, nowMs })
+    expect(resOk.status).toBe(200)
+    expect(resOk.headers.get('Content-Type')).toBe('audio/mpeg')
+    expect(capturedUrl).toBe(`${ELEVENLABS_TTS_BASE_URL}/${DEFAULT_ELEVENLABS_VOICE_ID}`)
+    expect(capturedXiKey).toBe('xi_test_key_123456')
+    expect(capturedBody.model_id).toBe('eleven_multilingual_v2')
+    expect(capturedBody.voice_settings?.stability).toBe(0.88)
+    expect(capturedBody.voice_settings?.style).toBe(0)
+    const audioOut = new Uint8Array(await resOk.arrayBuffer())
+    expect(Array.from(audioOut)).toEqual([0x49, 0x44, 0x33, 0x03])
+
+    // 3. Texto vazio -> 400
+    const reqEmpty = new Request('https://worker.example.com/tts', {
+      method: 'POST',
+      headers: {
+        Origin: ALLOWED_ORIGIN,
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ text: '   ' }),
+    })
+    const resEmpty = await handleRequest(reqEmpty, envWithKey, { fetcher: ttsFetcher, nowMs })
+    expect(resEmpty.status).toBe(400)
   })
 })
