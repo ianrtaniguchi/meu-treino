@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import {
+  calculateIntegratedFare,
   calculateRoute,
   fetchFares,
   fetchItinerary,
@@ -11,6 +12,9 @@ import {
   getActiveDayTabForDate,
   getFavoriteLineIds,
   normalizeLineCode,
+  obterEstimativasPorOrigem,
+  parseGeocontrolItineraries,
+  parseGeocontrolVehiclePositions,
   toggleFavoriteLineId,
 } from '../src/services/ceturbService'
 import { handleRequest, resetWorkerCachesForTest, type Env } from '../worker/src/index'
@@ -256,5 +260,127 @@ describe('Ceturb-ES Service & Worker Proxy', () => {
     const body2 = (await res2.json()) as { lines: unknown[]; cached: boolean }
     expect(body2.cached).toBe(true)
     expect(upstreamCalls).toBe(1)
+  })
+
+  it('calcula tarifas Ceturb-ES 2026 e isenção de integração sem cobrança dupla', async () => {
+    const failFetcher: typeof fetch = async () => new Response('err', { status: 500 })
+    const fares = await fetchFares({ fetcher: failFetcher })
+    expect(fares.modals.find((m) => m.id === 'transcol-util')?.price).toBe(5.1)
+    expect(fares.modals.find((m) => m.id === 'transcol-domingo')?.price).toBe(4.5)
+    expect(fares.modals.find((m) => m.id === 'bikegv')?.price).toBe(2.55)
+
+    // Integração física via terminal (Alimentadora + Troncal) = apenas R$ 5,10
+    const terminalFare = calculateIntegratedFare(
+      [
+        { category: 'alimentadora', lineCode: '800' },
+        { category: 'transcol', lineCode: '500', viaTerminal: true },
+      ],
+      { dayType: 'uteis', paymentMethod: 'cartao-gv' },
+    )
+    expect(terminalFare.baseFare).toBe(10.2)
+    expect(terminalFare.integrationDiscount).toBe(5.1)
+    expect(terminalFare.finalFare).toBe(5.1)
+    expect(terminalFare.integrationApplied).toBe(true)
+    expect(terminalFare.integrationType).toBe('terminal')
+
+    // Integração temporal + modal (Municipal + Aquaviário + Transcol com Cartão GV em 90 min)
+    const multiModal = calculateIntegratedFare(
+      [
+        { category: 'municipal', lineCode: '103' },
+        { category: 'aquaviario', lineCode: '401', minutesSinceFirstBoarding: 25 },
+        { category: 'transcol', lineCode: '508', minutesSinceFirstBoarding: 65 },
+      ],
+      { dayType: 'uteis', paymentMethod: 'cartao-gv' },
+    )
+    expect(multiModal.baseFare).toBe(15.3)
+    expect(multiModal.integrationDiscount).toBe(10.2)
+    expect(multiModal.finalFare).toBe(5.1)
+    expect(multiModal.integrationType).toBe('modal-aquaviario')
+
+    // Domingo com Cartão GV Cidadão = R$ 4,50 integrado
+    const sunday = calculateIntegratedFare(
+      [
+        { category: 'transcol', lineCode: '501' },
+        { category: 'transcol', lineCode: '503', viaTerminal: true },
+      ],
+      { dayType: 'domingo', paymentMethod: 'cartao-gv' },
+    )
+    expect(sunday.finalFare).toBe(4.5)
+    expect(sunday.integrationDiscount).toBe(4.5)
+
+    // Estudante dia útil = R$ 2,55 integrado
+    const student = calculateIntegratedFare(
+      [
+        { category: 'municipal', lineCode: '112' },
+        { category: 'transcol', lineCode: '500', minutesSinceFirstBoarding: 30 },
+      ],
+      { dayType: 'uteis', paymentMethod: 'estudante' },
+    )
+    expect(student.finalFare).toBe(2.55)
+
+    // Fora de terminal com NFC/QR avulso não aplica integração temporal
+    const avulso = calculateIntegratedFare(
+      [
+        { category: 'transcol', lineCode: '500' },
+        { category: 'transcol', lineCode: '508', viaTerminal: false, minutesSinceFirstBoarding: 30 },
+      ],
+      { dayType: 'uteis', paymentMethod: 'cartao-nfc-qr' },
+    )
+    expect(avulso.finalFare).toBe(10.2)
+    expect(avulso.integrationApplied).toBe(false)
+
+    // calculateRoute retorna opções comparadas já com tarifa exata
+    const route = await calculateRoute('T. Laranjeiras', 'T. Itaparica', {
+      dayType: 'uteis',
+      paymentMethod: 'cartao-gv',
+    })
+    expect(route.routeOptions && route.routeOptions.length > 0).toBe(true)
+    expect(route.fareSummary?.finalFare).toBe(5.1)
+  })
+
+  it('lida com resposta vazia 200 da Geocontrol e faz parse de itinerários e posição de veículos', async () => {
+    const emptyRes = await obterEstimativasPorOrigem(6233, {
+      workerBaseUrl: 'https://worker.example',
+      fetcher: async () => new Response('', { status: 200 }),
+    })
+    expect(emptyRes).toEqual([])
+
+    const itineraries = parseGeocontrolItineraries({
+      dados: [
+        {
+          idItinerario: 88,
+          identificadorLinha: '0500',
+          descricaoLinha: 'T. VILA VELHA / T. ITACIBÁ',
+          sentido: 'Ida',
+          coordenadas: [{ lat: -20.34, lon: -40.29 }],
+        },
+      ],
+    })
+    expect(itineraries[0]).toMatchObject({
+      itineraryId: 88,
+      lineCode: '500',
+      direction: 'Ida',
+      coordinates: [[-20.34, -40.29]],
+    })
+
+    const vehicles = parseGeocontrolVehiclePositions({
+      dados: [
+        {
+          veiculoId: 3012,
+          prefixo: '12345',
+          codigoLinha: '0500',
+          latitude: -20.315,
+          longitude: -40.312,
+          velocidade: 34,
+        },
+      ],
+    })
+    expect(vehicles[0]).toMatchObject({
+      vehicleId: 3012,
+      prefix: '12345',
+      lineCode: '500',
+      lat: -20.315,
+      lon: -40.312,
+    })
   })
 })

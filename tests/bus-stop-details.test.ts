@@ -8,9 +8,11 @@ import { parseBusStopsAsset } from '../src/data/busStops'
 import type { BusStop } from '../src/data/types'
 import BusStopPanel from '../src/components/onibus/BusStopPanel'
 import {
+  buildUnifiedStopDepartures,
   extractGeocontrolStopIds,
   extractGeocontrolStops,
   getClosestGeocontrolStopDistance,
+  getEstimatesVehicleIds,
   getGeocontrolEstimates,
   getGeocontrolBusStopLines,
   getGeocontrolBusStopLinesForStops,
@@ -20,9 +22,10 @@ import {
   mergeBusStopLines,
   mergeGeocontrolEstimates,
   matchesGeocontrolStop,
+  resolveStopDisplayMetadata,
   selectBestGeocontrolStopMatch,
 } from '../src/components/onibus/busStopDetails'
-import { normalizeScheduleBundle } from '../src/services/ceturbService'
+import { findCorridorLinesForStop, normalizeScheduleBundle } from '../src/services/ceturbService'
 import type { GeocontrolJson } from '../src/services/ceturbService'
 
 const stop: BusStop = {
@@ -249,19 +252,19 @@ describe('bus stop detail helpers', () => {
     ])
   })
 
-  it('clarifies terminal departure times and renders accessible favorite control in BusStopPanel', () => {
+  it('clarifies scheduled fallback context and renders accessible favorite control in BusStopPanel', () => {
     const html = renderToStaticMarkup(
       createElement(BusStopPanel, {
         stop,
         isFavorite: false,
         nickname: '',
         lines: [{ id: '0500', name: 'Terminal A / Terminal B', ref: '500' }],
-        schedules: [],
+        schedules: [{ time: '19:30', lineId: '500', terminalName: 'Terminal A' }],
         direction: 'Centro',
         loadingLines: false,
         enrichmentWarning: null,
         estimates: [],
-        liveStatus: 'ready',
+        liveStatus: 'no-vehicles',
         loadingScheduleLineId: null,
         scheduleMessage: null,
         favoriteError: null,
@@ -275,18 +278,20 @@ describe('bus stop detail helpers', () => {
     )
 
     expect(html).toContain('bus-stop-favorite-button')
-    expect(html).toContain('partidas do terminal, não horário de passagem neste ponto')
+    expect(html).toContain('Sem ônibus com GPS transmitindo')
+    expect(html).toContain('Programado')
+    expect(html).toContain('19:30')
   })
 
-  it('shows the specific reason when live estimates cannot be shown and hides stale estimates', () => {
+  it('shows the contextual reason when live estimates cannot be shown and hides stale estimates', () => {
     expect(SYNCABLE_SETTINGS.has('geocontrolLiveEnabled')).toBe(true)
 
     const cases = [
-      { liveStatus: 'disabled', expected: 'Previsão desligada nas configurações' },
+      { liveStatus: 'disabled', expected: 'Previsão ao vivo desativada nas Configurações' },
       { liveStatus: 'auth-required', expected: 'Faça login' },
-      { liveStatus: 'no-match', expected: 'Sem correspondência para este ponto' },
-      { liveStatus: 'unavailable', expected: 'Serviço não respondeu' },
-      { liveStatus: 'offline', expected: 'Serviço não respondeu' },
+      { liveStatus: 'no-match', expected: 'sem pareamento direto na base ao vivo' },
+      { liveStatus: 'unavailable', expected: 'temporariamente indisponível' },
+      { liveStatus: 'offline', expected: 'Sem conexão com a internet' },
     ] as const
 
     for (const { liveStatus, expected } of cases) {
@@ -319,10 +324,11 @@ describe('bus stop detail helpers', () => {
       expect(html).not.toContain('7 min')
       expect(html).not.toContain('Última atualização:')
       expect(html).not.toContain('role="alert"')
+      expect(html).not.toContain('Serviço não respondeu')
     }
   })
 
-  it('shows last updated timestamp when live estimate data is ready', () => {
+  it('shows AO VIVO badge, countdown in minutes, and last updated timestamp when ready', () => {
     const html = renderToStaticMarkup(
       createElement(BusStopPanel, {
         stop,
@@ -348,12 +354,14 @@ describe('bus stop detail helpers', () => {
       }),
     )
 
-    expect(html).toContain('500: 7 min')
+    expect(html).toContain('500')
+    expect(html).toContain('7 min')
+    expect(html).toContain('AO VIVO')
     expect(html).toContain('Última atualização:')
     expect(html).toContain('29/11')
   })
 
-  it('preserves OSM routeRefs from bus-stops.json and reports honestly when a stop has no linked lines', () => {
+  it('preserves OSM routeRefs from bus-stops.json and guides the user without dead-end copy', () => {
     const rawAsset = JSON.parse(
       readFileSync(resolve(process.cwd(), 'public', 'data', 'bus-stops.json'), 'utf8'),
     )
@@ -392,7 +400,7 @@ describe('bus stop detail helpers', () => {
         loadingLines: false,
         enrichmentWarning: null,
         estimates: [],
-        liveStatus: 'ready',
+        liveStatus: 'unavailable',
         loadingScheduleLineId: null,
         scheduleMessage: null,
         favoriteError: null,
@@ -402,10 +410,12 @@ describe('bus stop detail helpers', () => {
         onSaveNickname: () => {},
         onSelectRoute: () => {},
         onLoadSchedules: () => {},
+        onBrowseMunicipalityLines: () => {},
       }),
     )
 
-    expect(unlinkedHtml).toContain('Nenhuma linha vinculada a este ponto no OpenStreetMap ou no serviço.')
+    expect(unlinkedHtml).toContain('Explorar linhas de Vitória')
+    expect(unlinkedHtml).not.toContain('Nenhuma linha vinculada a este ponto no OpenStreetMap ou no serviço.')
   })
 
   it('extracts numeric stop IDs and identificador/logradouro details from Geocontrol payloads', () => {
@@ -484,5 +494,85 @@ describe('bus stop detail helpers', () => {
       { lineId: '800', minutes: 15 },
       { lineId: '506', minutes: 0 },
     ])
+  })
+
+  it('resolves itinerarioId via itineraryIndex, matches 110376 <-> 110376v, and orders arrivals', () => {
+    const serverTime = 1_795_951_800_000
+    const itineraryIndex = new Map([
+      [
+        44,
+        {
+          itineraryId: 44,
+          lineId: '0503',
+          lineCode: '503',
+          lineName: 'T. LARANJEIRAS / T. VILA VELHA',
+          direction: 'T. Vila Velha',
+        },
+      ],
+    ])
+    const estimates = getGeocontrolEstimates(
+      {
+        horarioDoServidor: serverTime,
+        estimativas: [
+          { itinerarioId: 44, veiculoId: 9012, horarioNaOrigem: serverTime + 12 * 60_000 },
+          { linhaId: 500, veiculoId: 9015, horarioNaOrigem: serverTime + 3 * 60_000 },
+        ],
+      },
+      itineraryIndex,
+    )
+    expect(estimates[0]).toMatchObject({ lineId: '503', direction: 'T. Vila Velha', minutes: 12, vehicleId: 9012 })
+    expect(getEstimatesVehicleIds(estimates)).toEqual([9012, 9015])
+
+    expect(
+      matchesGeocontrolStop(
+        { ...stop, ref: '110376' },
+        { id: 6233, ref: '110376v' },
+      ),
+    ).toBe(true)
+
+    const ordered = buildUnifiedStopDepartures(
+      [
+        { id: '0503', ref: '503', name: 'T. Laranjeiras / T. Vila Velha' },
+        { id: '0500', ref: '500', name: 'T. Vila Velha / T. Itacibá' },
+        { id: '0508', ref: '508', name: 'T. Laranjeiras / T. Itaparica' },
+      ],
+      estimates,
+      [{ time: '10:20', lineId: '508', terminalName: 'T. Laranjeiras' }],
+      new Date(2026, 10, 29, 10, 0),
+    )
+    expect(ordered.map((r) => r.lineRef)).toEqual(['500', '503', '508'])
+    expect(ordered[0].isLive).toBe(true)
+    expect(ordered[2].isLive).toBe(false)
+    expect(ordered[2].nextScheduledTime).toBe('10:20')
+  })
+
+  it('infers terminal/street metadata fallback and matches Ceturb corridors for unlinked stops', () => {
+    const laranjeirasPlatform: BusStop = {
+      id: 'node/999',
+      lat: -20.19345,
+      lon: -40.25553,
+      municipality: 'Serra',
+      name: null,
+      ref: '12',
+      operator: null,
+      shelter: true,
+      direction: null,
+      routeRefs: [],
+      street: null,
+    }
+
+    const meta = resolveStopDisplayMetadata(laranjeirasPlatform)
+    expect(meta.isTerminal).toBe(true)
+    expect(meta.title).toContain('T. Laranjeiras')
+    expect(meta.title).toContain('Plataforma 12')
+    expect(meta.address).toContain('Terminal Laranjeiras')
+    expect(meta.direction).toContain('T. Laranjeiras')
+
+    const lines = findCorridorLinesForStop(
+      { ...laranjeirasPlatform, lat: -20.31, lon: -40.31, street: 'Avenida Vitória', name: null },
+      [{ id: '0500', code: '500', name: 'T. VILA VELHA / T. ITACIBÁ', category: 'transcol' }],
+      { 'AVENIDA VITORIA': ['500'] },
+    )
+    expect(lines.map((l) => l.code)).toEqual(['500'])
   })
 })

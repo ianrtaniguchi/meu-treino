@@ -1,3 +1,4 @@
+import { findTerminalHubForStop } from '../../data/gvTerminals'
 import type { BusStop, BusStopFavorite } from '../../data/types'
 
 export function normalizeBusStopSearchText(value: string): string {
@@ -24,6 +25,7 @@ export function searchBusStops(
   return stops
     .map((stop, index) => {
       const favorite = favoriteByStopId.get(stop.id)
+      const hub = findTerminalHubForStop(stop)
       const fields = [
         stop.name || '',
         stop.ref || '',
@@ -32,13 +34,16 @@ export function searchBusStops(
         stop.municipality,
         favorite?.nickname || '',
         cachedAddresses.get(stop.id) || '',
+        hub?.name || '',
+        hub?.shortName || '',
       ].map(normalizeBusStopSearchText)
       const matchingField = fields.find((field) => field.includes(needle))
       if (!matchingField) return null
 
       const exactReference =
         normalizeBusStopSearchText(stop.ref || '') === needle ||
-        normalizeBusStopSearchText(favorite?.nickname || '') === needle
+        normalizeBusStopSearchText(favorite?.nickname || '') === needle ||
+        normalizeBusStopSearchText(hub?.shortName || '') === needle
       const rank = exactReference ? 0 : matchingField.startsWith(needle) ? 1 : 2
       return { stop, rank, index, favorite: Boolean(favorite) }
     })

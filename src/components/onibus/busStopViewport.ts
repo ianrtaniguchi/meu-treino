@@ -1,3 +1,4 @@
+import { findTerminalHubForStop, type GvTerminalHub } from '../../data/gvTerminals'
 import type { BusStop } from '../../data/types'
 
 export interface GeographicBounds {
@@ -17,6 +18,7 @@ export interface BusStopCluster {
   stops: BusStop[]
   x: number
   y: number
+  terminalHub?: GvTerminalHub
 }
 
 export interface Coordinates {
@@ -79,21 +81,132 @@ export function getVisibleBusStops(stops: BusStop[], bounds: GeographicBounds): 
   )
 }
 
+export function getClusterRadiusPxForZoom(zoom: number): number {
+  if (zoom <= 12) return 72
+  if (zoom <= 14) return 58
+  if (zoom <= 16) return 46
+  if (zoom === 17) return 34
+  return 28
+}
+
+/**
+ * Clusterização espacial por raio euclidiano em pixels (sem artefatos de grade),
+ * seguida de passo de fusão para evitar bolhas coladas/sobrepostas em terminais e avenidas.
+ */
 export function clusterProjectedBusStops(
   points: ProjectedBusStop[],
-  cellSizePx: number,
+  radiusPx: number,
 ): BusStopCluster[] {
-  const cells = new Map<string, ProjectedBusStop[]>()
-  for (const point of points) {
-    const key = `${Math.floor(point.x / cellSizePx)}:${Math.floor(point.y / cellSizePx)}`
-    const cell = cells.get(key)
-    if (cell) cell.push(point)
-    else cells.set(key, [point])
+  if (points.length === 0) return []
+  const radiusSq = radiusPx * radiusPx
+
+  interface MutableCluster {
+    stops: BusStop[]
+    sumX: number
+    sumY: number
+    x: number
+    y: number
   }
 
-  return [...cells.values()].map((cell) => ({
-    stops: cell.map(({ stop }) => stop),
-    x: cell.reduce((sum, point) => sum + point.x, 0) / cell.length,
-    y: cell.reduce((sum, point) => sum + point.y, 0) / cell.length,
-  }))
+  const clusters: MutableCluster[] = []
+  for (const point of points) {
+    let bestCluster: MutableCluster | null = null
+    let bestDistSq = Number.POSITIVE_INFINITY
+    for (const cluster of clusters) {
+      const dx = point.x - cluster.x
+      const dy = point.y - cluster.y
+      const distSq = dx * dx + dy * dy
+      if (distSq <= radiusSq && distSq < bestDistSq) {
+        bestCluster = cluster
+        bestDistSq = distSq
+      }
+    }
+    if (bestCluster) {
+      bestCluster.stops.push(point.stop)
+      bestCluster.sumX += point.x
+      bestCluster.sumY += point.y
+      bestCluster.x = bestCluster.sumX / bestCluster.stops.length
+      bestCluster.y = bestCluster.sumY / bestCluster.stops.length
+    } else {
+      clusters.push({
+        stops: [point.stop],
+        sumX: point.x,
+        sumY: point.y,
+        x: point.x,
+        y: point.y,
+      })
+    }
+  }
+
+  // Passo secundário para fundir clusters cujos centróides ainda ficaram próximos demais
+  const minSeparation = radiusPx * 0.72
+  const minSepSq = minSeparation * minSeparation
+  const merged: MutableCluster[] = []
+  for (const cluster of clusters) {
+    const target = merged.find((existing) => {
+      const dx = existing.x - cluster.x
+      const dy = existing.y - cluster.y
+      return dx * dx + dy * dy <= minSepSq
+    })
+    if (target) {
+      target.stops.push(...cluster.stops)
+      target.sumX += cluster.sumX
+      target.sumY += cluster.sumY
+      target.x = target.sumX / target.stops.length
+      target.y = target.sumY / target.stops.length
+    } else {
+      merged.push(cluster)
+    }
+  }
+
+  return merged.map(({ stops, x, y }) => ({ stops, x, y }))
+}
+
+export interface TerminalAwareClusterResult {
+  terminalHubs: Array<{ hub: GvTerminalHub; stops: BusStop[] }>
+  clusters: BusStopCluster[]
+}
+
+/**
+ * Em zoom <= 16, consolida todas as plataformas dentro de cada Terminal Urbano / Estação
+ * em um único marcador limpo do terminal. Em zoom >= 17, separa as plataformas respeitando
+ * distância mínima em tela para não sobrepor círculos.
+ */
+export function buildTerminalAwareClusters(
+  stops: BusStop[],
+  zoom: number,
+  project: (stop: BusStop) => { x: number; y: number },
+  selectedStopId?: string,
+): TerminalAwareClusterResult {
+  const terminalBuckets = new Map<string, { hub: GvTerminalHub; stops: BusStop[] }>()
+  const streetPoints: ProjectedBusStop[] = []
+  const collapseTerminals = zoom < 17
+
+  for (const stop of stops) {
+    if (collapseTerminals && stop.id !== selectedStopId) {
+      const hub = findTerminalHubForStop(stop)
+      if (hub) {
+        const bucket = terminalBuckets.get(hub.id)
+        if (bucket) bucket.stops.push(stop)
+        else terminalBuckets.set(hub.id, { hub, stops: [stop] })
+        continue
+      }
+    }
+    const pt = project(stop)
+    streetPoints.push({ stop, x: pt.x, y: pt.y })
+  }
+
+  const radiusPx = getClusterRadiusPxForZoom(zoom)
+  const clusters = clusterProjectedBusStops(streetPoints, radiusPx).map((cluster) => {
+    if (cluster.stops.length > 1) {
+      const hub = findTerminalHubForStop(cluster.stops[0])
+      if (hub) return { ...cluster, terminalHub: hub }
+    }
+    return cluster
+  })
+
+  return {
+    terminalHubs: [...terminalBuckets.values()],
+    clusters,
+  }
 }

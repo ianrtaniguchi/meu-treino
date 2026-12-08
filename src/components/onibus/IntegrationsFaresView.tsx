@@ -1,11 +1,23 @@
 import { useEffect, useMemo, useState } from 'react'
 import {
+  calculateIntegratedFare,
   FALLBACK_FARES,
   FALLBACK_TEMPORAL_INTEGRATIONS,
   fetchFares,
   fetchTemporalIntegration,
+  getActiveDayTabForDate,
 } from '../../services/ceturbService'
-import type { CeturbFareBundle, IntegracaoTemporalPITGrid } from '../../types/ceturb'
+import type {
+  CeturbDayTab,
+  CeturbFareBundle,
+  CeturbModalCategory,
+  FarePaymentMethod,
+  IntegracaoTemporalPITGrid,
+} from '../../types/ceturb'
+
+function formatBRL(val: number): string {
+  return val.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })
+}
 
 export default function IntegrationsFaresView() {
   const [integrations, setIntegrations] = useState<IntegracaoTemporalPITGrid[]>(
@@ -14,6 +26,12 @@ export default function IntegrationsFaresView() {
   const [fares, setFares] = useState<CeturbFareBundle>(FALLBACK_FARES)
   const [search, setSearch] = useState<string>('')
   const [loading, setLoading] = useState<boolean>(false)
+
+  // Simulador rápido de integração (Terminal vs Temporal vs Aquaviário)
+  const [simDay, setSimDay] = useState<CeturbDayTab>(() => getActiveDayTabForDate(new Date()))
+  const [simPay, setSimPay] = useState<FarePaymentMethod>('cartao-gv')
+  const [simMode, setSimMode] = useState<'terminal' | 'temporal' | 'aquaviario' | 'municipal-transcol'>('terminal')
+  const [simLegsCount, setSimLegsCount] = useState<2 | 3>(2)
 
   useEffect(() => {
     let active = true
@@ -31,6 +49,23 @@ export default function IntegrationsFaresView() {
       active = false
     }
   }, [])
+
+  const simBreakdown = useMemo(() => {
+    const legTemplate = (idx: number): { category: CeturbModalCategory; viaTerminal?: boolean; minutesSinceFirstBoarding?: number } => {
+      if (simMode === 'terminal') {
+        return { category: idx === 0 ? 'alimentadora' : 'transcol', viaTerminal: idx > 0 }
+      }
+      if (simMode === 'aquaviario') {
+        return { category: idx === 1 ? 'aquaviario' : 'transcol', viaTerminal: false, minutesSinceFirstBoarding: idx * 30 }
+      }
+      if (simMode === 'municipal-transcol') {
+        return { category: idx === 0 ? 'municipal' : 'transcol', viaTerminal: false, minutesSinceFirstBoarding: idx * 25 }
+      }
+      return { category: 'transcol', viaTerminal: false, minutesSinceFirstBoarding: idx * 35 }
+    }
+    const legs = Array.from({ length: simLegsCount }, (_, idx) => legTemplate(idx))
+    return calculateIntegratedFare(legs, { dayType: simDay, paymentMethod: simPay })
+  }, [simDay, simPay, simMode, simLegsCount])
 
   const filteredIntegrations = useMemo(() => {
     const q = search.trim().toLowerCase()
@@ -52,43 +87,42 @@ export default function IntegrationsFaresView() {
     })
   }, [integrations, search])
 
-  const formatBRL = (val: number) =>
-    val === 0
-      ? 'Grátis (Integrado)'
-      : val.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })
-
   return (
     <div className="stack">
-      {/* Quadro Tarifário Atualizado */}
-      <div className="card stack">
+      {/* Quadro Tarifário Atualizado 2026 */}
+      <div className="card bus-glass-card stack">
         <div className="row between">
-          <b>Quadro Tarifário • Cartão GV</b>
-          <span className="chip">atualizado: {fares.updatedAt}</span>
+          <div>
+            <b>Quadro Tarifário · Ceturb-ES / Cartão GV</b>
+            <div className="muted small">Valores vigentes (jan/2026) · Serviço Seletivo extinto</div>
+          </div>
+          <span className="chip">{fares.updatedAt}</span>
         </div>
 
         <div className="grid2">
           {fares.modals.map((m) => (
             <div
               key={m.id}
-              className="card"
-              style={{ marginBottom: 0, background: 'var(--bg)' }}
+              className="bus-fare-tile"
             >
               <div className="row between" style={{ marginBottom: 4 }}>
                 <span className="chip">{m.category}</span>
-                <span className="tag-pr">{m.integrationWindowMinutes} min</span>
+                {m.integrationWindowMinutes > 0 && (
+                  <span className="tag-pr">{m.integrationWindowMinutes} min</span>
+                )}
               </div>
-              <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 6 }}>{m.modal}</div>
-              <div className="row between">
-                <div>
-                  <div className="big green" style={{ fontSize: 21 }}>
-                    {formatBRL(m.price)}
-                  </div>
-                  <div className="muted small">
-                    Estudante: <b>{formatBRL(m.studentPrice)}</b>
-                  </div>
-                </div>
+              <div className="bus-fare-title">{m.modal}</div>
+              <div className="big green bus-fare-price">
+                {m.price === 0 ? 'Grátis' : formatBRL(m.price)}
               </div>
-              <div className="muted small" style={{ marginTop: 6 }}>
+              <div className="muted small" style={{ marginTop: 4 }}>
+                {m.studentPrice !== null ? (
+                  <>Estudante: <b>{formatBRL(m.studentPrice)}</b></>
+                ) : (
+                  <span>{m.studentNote || 'Cartão Escolar indisponível aos domingos'}</span>
+                )}
+              </div>
+              <div className="muted small" style={{ marginTop: 6, lineHeight: 1.4 }}>
                 {m.notes}
               </div>
             </div>
@@ -96,11 +130,125 @@ export default function IntegrationsFaresView() {
         </div>
       </div>
 
-      {/* Regras do Cartão GV & Integração Temporal */}
+      {/* Simulador de Integração sem cobrança dupla */}
+      <div className="card bus-glass-card stack">
+        <div className="row between">
+          <b>Simulador de Integração (Sem Cobrança Dupla)</b>
+          <span className="tag-pr">
+            {simBreakdown.integrationApplied
+              ? `Economia ${formatBRL(simBreakdown.integrationDiscount)}`
+              : 'Tarifa direta'}
+          </span>
+        </div>
+
+        <div className="bus-seg-row" role="group" aria-label="Cenário de integração">
+          {(
+            [
+              ['terminal', 'Via Terminal'],
+              ['temporal', 'Temporal 90m'],
+              ['aquaviario', 'Aquaviário'],
+              ['municipal-transcol', 'Municipal + Transcol'],
+            ] as const
+          ).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              className={`small ${simMode === key ? 'on' : ''}`}
+              onClick={() => setSimMode(key)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        <div className="row between" style={{ gap: 8 }}>
+          <div className="chips">
+            <button
+              type="button"
+              className={`small ${simDay === 'uteis' ? 'on' : ''}`}
+              onClick={() => setSimDay('uteis')}
+            >
+              Seg–Sáb
+            </button>
+            <button
+              type="button"
+              className={`small ${simDay === 'domingo' ? 'on' : ''}`}
+              onClick={() => setSimDay('domingo')}
+            >
+              Domingo
+            </button>
+          </div>
+          <div className="chips">
+            <button
+              type="button"
+              className={`small ${simPay === 'cartao-gv' ? 'on' : ''}`}
+              onClick={() => setSimPay('cartao-gv')}
+            >
+              Cartão GV
+            </button>
+            <button
+              type="button"
+              className={`small ${simPay === 'estudante' ? 'on' : ''}`}
+              onClick={() => setSimPay('estudante')}
+            >
+              Estudante
+            </button>
+            <button
+              type="button"
+              className={`small ${simPay === 'cartao-nfc-qr' ? 'on' : ''}`}
+              onClick={() => setSimPay('cartao-nfc-qr')}
+            >
+              NFC/QR
+            </button>
+          </div>
+        </div>
+
+        <div className="row" style={{ gap: 8 }}>
+          <span className="muted small">Embarques na viagem:</span>
+          <button
+            type="button"
+            className={`small ${simLegsCount === 2 ? 'on' : ''}`}
+            onClick={() => setSimLegsCount(2)}
+          >
+            2 trechos (1 integração)
+          </button>
+          <button
+            type="button"
+            className={`small ${simLegsCount === 3 ? 'on' : ''}`}
+            onClick={() => setSimLegsCount(3)}
+          >
+            3 trechos (2 integrações)
+          </button>
+        </div>
+
+        <div className="bus-fare-breakdown">
+          <div className="bus-fare-row">
+            <span className="muted small">Tarifa base ({simLegsCount} embarques sem integração)</span>
+            <span>{formatBRL(simBreakdown.baseFare)}</span>
+          </div>
+          <div className="bus-fare-row">
+            <span className="muted small">Desconto / isenção de integração</span>
+            <span className="green">
+              {simBreakdown.integrationDiscount > 0
+                ? `- ${formatBRL(simBreakdown.integrationDiscount)}`
+                : formatBRL(0)}
+            </span>
+          </div>
+          <div className="bus-fare-row total">
+            <b>Total final</b>
+            <b className="big green" style={{ fontSize: 22 }}>{formatBRL(simBreakdown.finalFare)}</b>
+          </div>
+          <div className="muted small" style={{ marginTop: 4 }}>
+            {simBreakdown.explanation}
+          </div>
+        </div>
+      </div>
+
+      {/* Regras do Cartão GV & Integração */}
       <div className="card stack">
-        <b>Regras de Integração Temporal (Fora dos Terminais)</b>
+        <b>Regras Oficiais Ceturb-ES & Cartão GV</b>
         {fares.rulesSummary.map((rule, idx) => (
-          <div key={idx} className="small muted" style={{ lineHeight: 1.45 }}>
+          <div key={idx} className="small muted" style={{ lineHeight: 1.48 }}>
             • {rule}
           </div>
         ))}
@@ -123,8 +271,8 @@ export default function IntegrationsFaresView() {
 
         {filteredIntegrations.length === 0 ? (
           <div className="muted small">
-            Nenhuma conexão encontrada para "{search}". Lembre-se de que nos 10 terminais urbanos a
-            integração física também é gratuita.
+            Nenhuma conexão encontrada para "{search}". Nos 10 terminais urbanos a integração física
+            também é gratuita entre todas as linhas.
           </div>
         ) : (
           filteredIntegrations.map((item) => (

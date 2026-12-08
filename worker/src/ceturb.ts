@@ -41,6 +41,9 @@ const LINES_CACHE_TTL_MS = 6 * 60 * 60_000 // 6 horas
 const SCHEDULES_CACHE_TTL_MS = 60 * 60_000 // 1 hora
 const ITINERARY_CACHE_TTL_MS = 6 * 60 * 60_000 // 6 horas
 const INTEGRATIONS_CACHE_TTL_MS = 12 * 60 * 60_000 // 12 horas
+const GEOCONTROL_STATIC_CACHE_TTL_MS = 6 * 60 * 60_000 // 6 horas (itinerários)
+const UPSTREAM_TIMEOUT_MS = 10_000
+const RETRY_DELAY_MS = 180
 
 interface CacheEntry<T> {
   data: T
@@ -48,9 +51,13 @@ interface CacheEntry<T> {
 }
 
 const ceturbMemoryCache = new Map<string, CacheEntry<unknown>>()
+const ceturbStaleCache = new Map<string, unknown>()
+const geocontrolStaticCache = new Map<string, CacheEntry<string>>()
 
 export function resetCeturbCachesForTest(): void {
   ceturbMemoryCache.clear()
+  ceturbStaleCache.clear()
+  geocontrolStaticCache.clear()
 }
 
 function getCached<T>(key: string, nowMs: number): T | null {
@@ -63,12 +70,21 @@ function getCached<T>(key: string, nowMs: number): T | null {
   return entry.data as T
 }
 
+function getStaleCached<T>(key: string): T | null {
+  return (ceturbStaleCache.get(key) as T | undefined) ?? null
+}
+
 function setCached<T>(key: string, data: T, ttlMs: number, nowMs: number): void {
   if (ceturbMemoryCache.size > 400) {
     const oldestKey = ceturbMemoryCache.keys().next().value
     if (oldestKey) ceturbMemoryCache.delete(oldestKey)
   }
+  if (ceturbStaleCache.size > 400) {
+    const oldestStaleKey = ceturbStaleCache.keys().next().value
+    if (oldestStaleKey) ceturbStaleCache.delete(oldestStaleKey)
+  }
   ceturbMemoryCache.set(key, { data, expiresAt: nowMs + ttlMs })
+  ceturbStaleCache.set(key, data)
 }
 
 export function normalizeCeturbLineParam(raw: string | null): {
@@ -212,73 +228,151 @@ export const DEFAULT_CETURB_FARES = {
   updatedAt: '2026-01-12',
   currency: 'BRL',
   rulesSummary: [
-    'Integração temporal com Cartão GV (Comum, Vale-Transporte ou Estudante): permite embarcar em outro ônibus ou modal fora dos terminais sem pagar nova passagem dentro da janela de até 90 minutos (ou até 120 min em conexões metropolitanas longas), desde que não seja na mesma linha nem em sentido oposto imediato.',
-    'O pagamento no Sistema Transcol e Aquaviário é 100% eletrônico (Cartão GV, QR Code App Kim+, Cartão de Débito/Crédito por aproximação NFC).',
-    'Aos domingos e feriados nacionais/estaduais, o Cartão GV aplica tarifa reduzida promocional no Sistema Transcol.',
+    'Tarifa vigente Ceturb-ES (jan/2026): R$ 5,10 de segunda a sábado e R$ 4,50 aos domingos e feriados com Cartão GV Cidadão/Pré-pago. O antigo Serviço Seletivo foi descontinuado e unificado ao Sistema Transcol.',
+    'Integração física gratuita nos 10 Terminais Urbanos (Laranjeiras, Carapina, Jacaraípe, Vila Velha, Itaparica, Ibes, São Torquato, Jardim América, Itacibá e Campo Grande) sem cobrança de segunda passagem.',
+    'Integração temporal e modal com Cartão GV (Integra GV / Aquaviário GV / linhas municipais integradas de Vitória): permite até 2 integrações (3 embarques) dentro de 90 minutos pagando apenas uma tarifa.',
+    'Estudante (Cartão Transcol Escolar): paga meia-passagem (R$ 2,55) em dias úteis e sábados; bloqueado aos domingos comuns (salvo portarias especiais como Enem).',
   ],
   modals: [
     {
       id: 'transcol-util',
-      modal: 'Sistema Transcol (Dias Úteis e Sábados)',
+      modal: 'Transcol & Municipais Integradas (Seg–Sáb)',
       category: 'Transcol',
-      price: 4.7,
-      studentPrice: 2.35,
+      price: 5.1,
+      studentPrice: 2.55,
       integrationWindowMinutes: 90,
       paymentMethods: ['Cartão GV', 'Kim+ QR Code', 'NFC Crédito/Débito'],
-      notes: 'Tarifa única integrada nos 10 terminais urbanos e integração temporal via Cartão GV.',
+      notes: 'Tarifa única com integração nos 10 terminais urbanos e integração temporal via Cartão GV (até 2 integrações em 90 min).',
     },
     {
       id: 'transcol-domingo',
-      modal: 'Sistema Transcol (Domingos e Feriados)',
+      modal: 'Transcol (Domingos e Feriados)',
       category: 'Transcol',
-      price: 4.1,
-      studentPrice: 2.05,
+      price: 4.5,
+      studentPrice: null as number | null,
+      studentNote: 'Cartão Escolar indisponível aos domingos comuns (salvo Enem); use Cartão GV Cidadão (R$ 4,50).',
       integrationWindowMinutes: 90,
-      paymentMethods: ['Cartão GV', 'Kim+ QR Code'],
-      notes: 'Tarifa reduzida aos domingos e feriados com Cartão GV.',
+      paymentMethods: ['Cartão GV Cidadão', 'Kim+ QR Code'],
+      notes: 'Tarifa promocional reduzida aos domingos e feriados exclusiva para pagamento eletrônico com Cartão GV.',
     },
     {
       id: 'aquaviario',
-      modal: 'Sistema Aquaviário GV (Lanchas)',
+      modal: 'Sistema Aquaviário GV (Linhas 401, 402, 403)',
       category: 'Aquaviário',
-      price: 4.7,
-      studentPrice: 2.35,
+      price: 5.1,
+      studentPrice: 2.55,
       integrationWindowMinutes: 90,
       paymentMethods: ['Cartão GV'],
-      notes: 'Mesma tarifa do Transcol e integração temporal gratuita de até 90 min com os ônibus Transcol.',
+      notes: 'Mesma tarifa do Transcol (R$ 4,50 aos domingos com Cartão GV) com até 2 integrações gratuitas em até 90 min com os ônibus Transcol.',
     },
     {
       id: 'bikegv',
-      modal: 'Bike GV (Integrado ao Cartão GV)',
+      modal: 'Bike GV (Linha 0400 · Terceira Ponte)',
       category: 'Bike GV',
-      price: 0,
-      studentPrice: 0,
-      integrationWindowMinutes: 60,
-      paymentMethods: ['App Bike GV + Cartão GV'],
-      notes: 'Viagens de até 60 minutos integradas ao Cartão GV para conexão com paradas e terminais.',
+      price: 2.55,
+      studentPrice: 2.55,
+      studentNote: 'Tarifa única equivalente a 50% da tarifa do Transcol (R$ 2,55 por embarque).',
+      integrationWindowMinutes: 0,
+      paymentMethods: ['Cartão GV'],
+      notes: 'Transporte de ciclistas e bicicletas entre Vila Velha e Vitória via Terceira Ponte.',
     },
   ],
+}
+
+function isRetryableStatus(status: number): boolean {
+  return status === 408 || status === 429 || status === 502 || status === 503 || status === 504
+}
+
+async function sleep(ms: number): Promise<void> {
+  if (ms <= 0) return
+  await new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+async function fetchTextWithTimeoutAndRetry(
+  url: string,
+  init: RequestInit,
+  fetcher: typeof fetch,
+  options: { timeoutMs?: number; retryDelayMs?: number; maxAttempts?: number } = {},
+): Promise<{ ok: boolean; status: number; text: string; contentType: string | null; timedOut: boolean }> {
+  const timeoutMs = options.timeoutMs ?? UPSTREAM_TIMEOUT_MS
+  const retryDelayMs = options.retryDelayMs ?? RETRY_DELAY_MS
+  const maxAttempts = options.maxAttempts ?? 2
+
+  let lastStatus = 502
+  let lastText = ''
+  let lastContentType: string | null = null
+  let lastTimedOut = false
+
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const controller = typeof AbortController !== 'undefined' && timeoutMs > 0 ? new AbortController() : null
+    const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null
+    try {
+      const res = await fetcher(url, {
+        ...init,
+        ...(controller ? { signal: controller.signal } : {}),
+      })
+      const text = await res.text()
+      const contentType = res.headers.get('Content-Type')
+      lastStatus = res.status
+      lastText = text
+      lastContentType = contentType
+      lastTimedOut = false
+
+      const shouldRetryEmpty = res.ok && text.trim().length === 0 && res.status !== 204
+      if ((res.ok && !shouldRetryEmpty) || (!isRetryableStatus(res.status) && !shouldRetryEmpty)) {
+        return { ok: res.ok, status: res.status, text, contentType, timedOut: false }
+      }
+      if (attempt + 1 < maxAttempts) {
+        await sleep(retryDelayMs * (attempt + 1))
+        continue
+      }
+      return { ok: res.ok, status: res.status, text, contentType, timedOut: false }
+    } catch (error) {
+      lastTimedOut = error instanceof Error && error.name === 'AbortError'
+      lastStatus = lastTimedOut ? 504 : 502
+      lastText = ''
+      lastContentType = null
+      if (attempt + 1 < maxAttempts) {
+        await sleep(retryDelayMs * (attempt + 1))
+        continue
+      }
+    } finally {
+      if (timer !== null) clearTimeout(timer)
+    }
+  }
+
+  return { ok: false, status: lastStatus, text: lastText, contentType: lastContentType, timedOut: lastTimedOut }
 }
 
 async function fetchJsonSafe(
   url: string,
   fetcher: typeof fetch,
   headers: Record<string, string> = {},
+  options: { timeoutMs?: number; retryDelayMs?: number } = {},
 ): Promise<{ ok: boolean; status: number; data: unknown }> {
-  try {
-    const res = await fetcher(url, {
+  const upstream = await fetchTextWithTimeoutAndRetry(
+    url,
+    {
       method: 'GET',
       headers: {
         Accept: 'application/json',
         'User-Agent': 'MeuTreinoPWA-CeturbProxy/1.0',
         ...headers,
       },
-    })
-    if (!res.ok) {
-      return { ok: false, status: res.status, data: null }
-    }
-    const data = await res.json()
-    return { ok: true, status: res.status, data }
+    },
+    fetcher,
+    options,
+  )
+  if (!upstream.ok) {
+    return { ok: false, status: upstream.status, data: null }
+  }
+  const trimmed = upstream.text.trim()
+  if (!trimmed) {
+    return { ok: false, status: 502, data: null }
+  }
+  try {
+    const data = JSON.parse(trimmed) as unknown
+    return { ok: true, status: upstream.status, data }
   } catch {
     return { ok: false, status: 502, data: null }
   }
@@ -288,10 +382,11 @@ export async function handleCeturbProxyRequest(
   url: URL,
   request: Request,
   corsHeaders: Record<string, string>,
-  deps: { fetcher?: typeof fetch; nowMs?: number } = {},
+  deps: { fetcher?: typeof fetch; nowMs?: number; timeoutMs?: number; retryDelayMs?: number } = {},
 ): Promise<Response> {
   const fetcher = deps.fetcher ?? fetch
   const nowMs = deps.nowMs ?? Date.now()
+  const fetchOpts = { timeoutMs: deps.timeoutMs, retryDelayMs: deps.retryDelayMs }
 
   if (request.method !== 'GET') {
     return new Response(
@@ -329,8 +424,14 @@ export async function handleCeturbProxyRequest(
     const upstream = await fetchJsonSafe(
       `${CETURB_ONIBUS_BASE_URL}/api/ConsultaLinha?Tipo_Linha=${encodeURIComponent(tipo)}`,
       fetcher,
+      {},
+      fetchOpts,
     )
     if (!upstream.ok || !Array.isArray(upstream.data)) {
+      const stale = getStaleCached<unknown[]>(cacheKey)
+      if (stale) {
+        return respond(200, { lines: stale, cached: true, stale: true, source: 'ceturb-api-stale' }, 300)
+      }
       return respond(
         502,
         { error: 'error: falha ao consultar linhas na API da Ceturb-ES.' },
@@ -372,8 +473,8 @@ export async function handleCeturbProxyRequest(
       : `${CETURB_ONIBUS_BASE_URL}/api/BuscaHorarioObse?Linha=${encodeURIComponent(norm.padded)}`
 
     const [schedRes, obseRes] = await Promise.all([
-      fetchJsonSafe(schedUrl, fetcher),
-      fetchJsonSafe(obseUrl, fetcher),
+      fetchJsonSafe(schedUrl, fetcher, {}, fetchOpts),
+      fetchJsonSafe(obseUrl, fetcher, {}, fetchOpts),
     ])
 
     let schedules = Array.isArray(schedRes.data) ? schedRes.data : []
@@ -382,6 +483,8 @@ export async function handleCeturbProxyRequest(
       const altRes = await fetchJsonSafe(
         `${CETURB_ONIBUS_BASE_URL}/api/BuscaHorarios?Linha=${encodeURIComponent(norm.padded)}`,
         fetcher,
+        {},
+        fetchOpts,
       )
       if (Array.isArray(altRes.data) && altRes.data.length > 0) {
         schedules = altRes.data
@@ -389,6 +492,20 @@ export async function handleCeturbProxyRequest(
     }
 
     if (!schedRes.ok && schedules.length === 0) {
+      const stale = getStaleCached<{ schedules: unknown[]; observations: unknown[] }>(cacheKey)
+      if (stale) {
+        return respond(
+          200,
+          {
+            line: norm.padded,
+            schedules: stale.schedules,
+            observations: stale.observations,
+            cached: true,
+            stale: true,
+          },
+          300,
+        )
+      }
       return respond(
         502,
         { error: `error: falha ao consultar horários da linha ${norm.padded} na Ceturb-ES.` },
@@ -429,13 +546,15 @@ export async function handleCeturbProxyRequest(
       ? `${CETURB_ONIBUS_BASE_URL}/api/BuscaItinerarios/${encodeURIComponent(norm.pathSegment)}`
       : `${CETURB_ONIBUS_BASE_URL}/api/BuscaItinerarios?Linha=${encodeURIComponent(norm.padded)}`
 
-    const itinRes = await fetchJsonSafe(itinUrl, fetcher)
+    const itinRes = await fetchJsonSafe(itinUrl, fetcher, {}, fetchOpts)
     let itinerary = Array.isArray(itinRes.data) ? itinRes.data : []
 
     if (itinerary.length === 0 && norm.isNumeric) {
       const altRes = await fetchJsonSafe(
         `${CETURB_ONIBUS_BASE_URL}/api/BuscaItinerarios?Linha=${encodeURIComponent(norm.padded)}`,
         fetcher,
+        {},
+        fetchOpts,
       )
       if (Array.isArray(altRes.data) && altRes.data.length > 0) {
         itinerary = altRes.data
@@ -443,6 +562,10 @@ export async function handleCeturbProxyRequest(
     }
 
     if (!itinRes.ok && itinerary.length === 0) {
+      const stale = getStaleCached<unknown[]>(cacheKey)
+      if (stale) {
+        return respond(200, { line: norm.padded, itinerary: stale, cached: true, stale: true }, 300)
+      }
       return respond(
         502,
         { error: `error: falha ao consultar itinerário da linha ${norm.padded} na Ceturb-ES.` },
@@ -465,6 +588,8 @@ export async function handleCeturbProxyRequest(
     const upstream = await fetchJsonSafe(
       `${CETURB_PARTIDAS_BASE_URL}/api/transcolintegracaotemporal/ObterTodasAsIntegracoesTemporais`,
       fetcher,
+      {},
+      fetchOpts,
     )
     const rawList =
       upstream.ok &&
@@ -502,7 +627,7 @@ export async function handleGeocontrolProxyRequest(
   url: URL,
   request: Request,
   corsHeaders: Record<string, string>,
-  deps: { fetcher?: typeof fetch } = {},
+  deps: { fetcher?: typeof fetch; nowMs?: number; timeoutMs?: number; retryDelayMs?: number } = {},
 ): Promise<Response> {
   const rawEndpoint = url.pathname.match(/^\/geocontrol\/([^/]+)$/)?.[1]
   if (!rawEndpoint) {
@@ -523,6 +648,7 @@ export async function handleGeocontrolProxyRequest(
   }
 
   const noStore = endpoint === 'obterEstimativasPorOrigem' || endpoint === 'obterUltimaPosicaoDoVeiculo'
+  const isCacheableStaticEndpoint = endpoint === 'listarItinerarios' || endpoint === 'getItinerario'
   const headers: Record<string, string> = {
     'Content-Type': 'application/json; charset=utf-8',
     'Access-Control-Allow-Methods': 'POST, OPTIONS',
@@ -554,28 +680,89 @@ export async function handleGeocontrolProxyRequest(
     return respond(400, { error: 'O corpo da requisição deve ser um JSON válido.' })
   }
 
-  try {
-    const upstream = await (deps.fetcher ?? fetch)(
-      `${GEOCONTROL_BASE_URL}/${encodeURIComponent(endpoint)}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body,
-      },
-    )
-    const responseBody = await upstream.text()
-    const bodyForResponse =
-      upstream.status === 204 || upstream.status === 205 || upstream.status === 304
-        ? null
-        : responseBody || null
-    return new Response(bodyForResponse, {
-      status: upstream.status,
-      headers: {
-        ...headers,
-        'Content-Type': upstream.headers.get('Content-Type') ?? 'application/json; charset=utf-8',
-      },
-    })
-  } catch {
-    return respond(502, { error: 'Falha ao consultar o serviço Geocontrol.' })
+  const nowMs = deps.nowMs ?? Date.now()
+  const staticCacheKey = isCacheableStaticEndpoint ? `${endpoint}:${body}` : null
+  if (staticCacheKey) {
+    const cachedEntry = geocontrolStaticCache.get(staticCacheKey)
+    if (cachedEntry && nowMs < cachedEntry.expiresAt) {
+      return new Response(cachedEntry.data, {
+        status: 200,
+        headers: {
+          ...headers,
+          'Cache-Control': 'public, max-age=3600, s-maxage=3600',
+        },
+      })
+    }
   }
+
+  const upstream = await fetchTextWithTimeoutAndRetry(
+    `${GEOCONTROL_BASE_URL}/${encodeURIComponent(endpoint)}`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/plain, */*',
+        'User-Agent': 'MeuTreinoPWA-CeturbProxy/1.0',
+        'X-Requested-With': 'XMLHttpRequest',
+      },
+      body,
+    },
+    deps.fetcher ?? fetch,
+    { timeoutMs: deps.timeoutMs, retryDelayMs: deps.retryDelayMs },
+  )
+
+  const trimmed = upstream.text.trim()
+
+  if (!upstream.ok) {
+    const outStatus = upstream.status === 429 ? 429 : upstream.status >= 500 ? upstream.status : 502
+    return respond(outStatus, {
+      error: upstream.timedOut
+        ? 'Serviço de previsão ao vivo (Geocontrol) demorou para responder.'
+        : 'Serviço de previsão ao vivo (Geocontrol) temporariamente indisponível.',
+      code: upstream.timedOut
+        ? 'GEOCONTROL_TIMEOUT'
+        : upstream.status === 429
+          ? 'GEOCONTROL_RATE_LIMIT'
+          : 'GEOCONTROL_UNAVAILABLE',
+      upstreamStatus: upstream.status,
+      retryable: isRetryableStatus(upstream.status) || upstream.timedOut,
+      endpoint,
+    })
+  }
+
+  // HTTP 204/205/304 ou resposta 200 vazia -> normaliza como array JSON vazio para não quebrar o cliente
+  if (upstream.status === 204 || upstream.status === 205 || upstream.status === 304 || trimmed.length === 0) {
+    return respond(200, [])
+  }
+
+  try {
+    JSON.parse(trimmed)
+  } catch {
+    return respond(502, {
+      error: 'Resposta inválida do serviço de previsão ao vivo (Geocontrol).',
+      code: 'GEOCONTROL_INVALID_PAYLOAD',
+      upstreamStatus: upstream.status,
+      retryable: true,
+      endpoint,
+    })
+  }
+
+  if (staticCacheKey) {
+    if (geocontrolStaticCache.size > 200) {
+      const oldestKey = geocontrolStaticCache.keys().next().value
+      if (oldestKey) geocontrolStaticCache.delete(oldestKey)
+    }
+    geocontrolStaticCache.set(staticCacheKey, {
+      data: trimmed,
+      expiresAt: nowMs + GEOCONTROL_STATIC_CACHE_TTL_MS,
+    })
+  }
+
+  return new Response(trimmed, {
+    status: upstream.status,
+    headers: {
+      ...headers,
+      'Content-Type': 'application/json; charset=utf-8',
+    },
+  })
 }

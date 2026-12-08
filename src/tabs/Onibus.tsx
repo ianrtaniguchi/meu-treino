@@ -12,10 +12,10 @@ import {
 } from '../services/ceturbService'
 import type { CeturbLine } from '../types/ceturb'
 
-type OnibusSubTab = 'horarios' | 'integracoes' | 'rota'
+type OnibusSubTab = 'mapa' | 'linhas' | 'rota' | 'tarifas'
 
 export default function Onibus() {
-  const [subTab, setSubTab] = useState<OnibusSubTab>('horarios')
+  const [subTab, setSubTab] = useState<OnibusSubTab>('mapa')
   const [lines, setLines] = useState<CeturbLine[]>(() =>
     FALLBACK_CETURB_LINES_RAW.map(mapRawLineToCeturbLine),
   )
@@ -23,6 +23,8 @@ export default function Onibus() {
   const [error, setError] = useState<string | null>(null)
   const [favoriteIds, setFavoriteIds] = useState<string[]>(() => getFavoriteLineIds())
   const [selectedLine, setSelectedLine] = useState<CeturbLine | null>(null)
+  const [lineSearchPrefill, setLineSearchPrefill] = useState<string>('')
+  const [routeDestPrefill, setRouteDestPrefill] = useState<string>('')
 
   const loadLines = async (forceRefresh = false) => {
     setLoading(true)
@@ -46,47 +48,44 @@ export default function Onibus() {
     setFavoriteIds(updated)
   }
 
-  const handleOpenLineFromRoute = (line: CeturbLine) => {
+  const handleOpenLine = (line: CeturbLine) => {
     setSelectedLine(line)
-    setSubTab('horarios')
+    setSubTab('linhas')
   }
 
   return (
-    <div>
-      <PromptTitle path="~/onibus" />
-
-      <div className="statusline">
-        <div className="statusline-seg">
-          <span className="muted">Ceturb-ES · Transcol</span>
-          <span className="sep">·</span>
-          <span className="muted">{lines.length} linhas</span>
-        </div>
-        <div className="statusline-seg">
+    <div className="bus-page-root">
+      <PromptTitle
+        path="~/onibus"
+        rightSlot={
           <span className="sync-pill">
-            {favoriteIds.length} {favoriteIds.length === 1 ? 'favorita' : 'favoritas'}
+            {lines.length} linhas · {favoriteIds.length} fav
           </span>
-        </div>
-      </div>
+        }
+      />
 
-      {/* 3 Sub-abas internas da seção de Transporte Público */}
-      <div className="tabs" role="tablist" aria-label="Seções de Transporte Público">
+      {/* Seletor segmentado único em Liquid Glass */}
+      <div className="bus-nav-seg" role="tablist" aria-label="Seções de Transporte Público">
         <button
           type="button"
           role="tab"
-          aria-selected={subTab === 'horarios'}
-          className={subTab === 'horarios' ? 'on' : ''}
-          onClick={() => setSubTab('horarios')}
+          aria-selected={subTab === 'mapa'}
+          className={subTab === 'mapa' ? 'on' : ''}
+          onClick={() => {
+            setSelectedLine(null)
+            setSubTab('mapa')
+          }}
         >
-          Horários & Linhas
+          Mapa
         </button>
         <button
           type="button"
           role="tab"
-          aria-selected={subTab === 'integracoes'}
-          className={subTab === 'integracoes' ? 'on' : ''}
-          onClick={() => setSubTab('integracoes')}
+          aria-selected={subTab === 'linhas'}
+          className={subTab === 'linhas' ? 'on' : ''}
+          onClick={() => setSubTab('linhas')}
         >
-          Integrações & Tarifas
+          Linhas
         </button>
         <button
           type="button"
@@ -95,11 +94,20 @@ export default function Onibus() {
           className={subTab === 'rota' ? 'on' : ''}
           onClick={() => setSubTab('rota')}
         >
-          Calcular Rota
+          Rotas
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={subTab === 'tarifas'}
+          className={subTab === 'tarifas' ? 'on' : ''}
+          onClick={() => setSubTab('tarifas')}
+        >
+          Tarifas
         </button>
       </div>
 
-      {subTab === 'horarios' && (
+      {(subTab === 'mapa' || subTab === 'linhas') && (
         <LinesSchedulesView
           lines={lines}
           loading={loading}
@@ -108,15 +116,33 @@ export default function Onibus() {
           onToggleFavorite={handleToggleFavorite}
           onRefreshLines={() => void loadLines(true)}
           selectedLine={selectedLine}
-          onSelectLine={setSelectedLine}
+          onSelectLine={(line) => {
+            setSelectedLine(line)
+            if (line) setSubTab('linhas')
+          }}
+          mode={subTab}
+          initialLineQuery={lineSearchPrefill}
+          onOpenRoutePlanner={(dest) => {
+            setRouteDestPrefill(dest ?? '')
+            setSubTab('rota')
+          }}
+          onSwitchMode={(nextMode, prefill) => {
+            if (prefill !== undefined) setLineSearchPrefill(prefill)
+            setSelectedLine(null)
+            setSubTab(nextMode)
+          }}
         />
       )}
 
-      {subTab === 'integracoes' && <IntegrationsFaresView />}
-
       {subTab === 'rota' && (
-        <RouteCalculatorView lines={lines} onOpenLine={handleOpenLineFromRoute} />
+        <RouteCalculatorView
+          lines={lines}
+          onOpenLine={handleOpenLine}
+          initialDestination={routeDestPrefill}
+        />
       )}
+
+      {subTab === 'tarifas' && <IntegrationsFaresView />}
     </div>
   )
 }

@@ -1,35 +1,291 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import L from 'leaflet'
+import 'leaflet/dist/leaflet.css'
+import { findTerminalHubForStop, GV_TERMINAL_HUBS, normalizeViaName } from '../../data/gvTerminals'
+import type { BusStop } from '../../data/types'
+import { useSetting } from '../../hooks'
 import {
   fetchItinerary,
   fetchSchedules,
   findNextDeparture,
   getActiveDayTabForDate,
+  getItinerario,
+  listarItinerarios,
+  obterUltimaPosicaoDoVeiculo,
+  parseGeocontrolItineraries,
+  parseGeocontrolVehiclePositions,
 } from '../../services/ceturbService'
 import type {
   CeturbDayTab,
   CeturbLine,
   CeturbLineItineraryBundle,
   CeturbLineScheduleBundle,
+  GeocontrolItineraryInfo,
+  GeocontrolVehiclePosition,
 } from '../../types/ceturb'
+import { normalizeLineRef } from './busStopDetails'
 
 interface LineDetailViewProps {
   line: CeturbLine
   isFavorite: boolean
   onToggleFavorite: (lineId: string) => void
   onBack: () => void
+  busStops?: BusStop[]
+  onSelectStop?: (stop: BusStop) => void
 }
 
 const DAY_TABS: Array<{ key: CeturbDayTab; label: string }> = [
-  { key: 'uteis', label: 'Dias Úteis' },
-  { key: 'sabado', label: 'Sábados' },
-  { key: 'domingo', label: 'Domingos/Feriados' },
+  { key: 'uteis', label: 'Útil' },
+  { key: 'sabado', label: 'Sábado' },
+  { key: 'domingo', label: 'Domingo' },
 ]
+
+const VEHICLE_POLL_INTERVAL_MS = 18_000
+
+function orderRouteCoordinates(
+  points: Array<{ lat: number; lon: number; label: string }>,
+  startAnchor?: { lat: number; lon: number },
+): Array<[number, number]> {
+  if (points.length <= 2) return points.map((p) => [p.lat, p.lon])
+  const remaining = [...points]
+  let current = startAnchor ?? remaining[0]
+  if (!startAnchor) {
+    // Escolhe o ponto mais distante da média como ponta inicial aproximada
+    const meanLat = remaining.reduce((s, p) => s + p.lat, 0) / remaining.length
+    const meanLon = remaining.reduce((s, p) => s + p.lon, 0) / remaining.length
+    let maxIdx = 0
+    let maxDist = -1
+    for (let i = 0; i < remaining.length; i++) {
+      const d = (remaining[i].lat - meanLat) ** 2 + (remaining[i].lon - meanLon) ** 2
+      if (d > maxDist) {
+        maxDist = d
+        maxIdx = i
+      }
+    }
+    current = remaining.splice(maxIdx, 1)[0]
+  }
+  const ordered: Array<[number, number]> = [[current.lat, current.lon]]
+  while (remaining.length > 0) {
+    let bestIdx = 0
+    let bestDist = Number.POSITIVE_INFINITY
+    for (let i = 0; i < remaining.length; i++) {
+      const d = (remaining[i].lat - current.lat) ** 2 + (remaining[i].lon - current.lon) ** 2
+      if (d < bestDist) {
+        bestDist = d
+        bestIdx = i
+      }
+    }
+    const next = remaining.splice(bestIdx, 1)[0]
+    ordered.push([next.lat, next.lon])
+    current = next
+  }
+  return ordered
+}
+
+function LineRouteMap({
+  line,
+  direction,
+  busStops,
+  itineraryBundle,
+  geocontrolTrace,
+  vehicles,
+  gpsStatus,
+  onSelectStop,
+}: {
+  line: CeturbLine
+  direction: 'ida' | 'volta'
+  busStops: BusStop[]
+  itineraryBundle: CeturbLineItineraryBundle | null
+  geocontrolTrace: Array<[number, number]>
+  vehicles: GeocontrolVehiclePosition[]
+  gpsStatus: 'live' | 'scheduled' | 'loading' | 'disabled' | 'offline'
+  onSelectStop?: (stop: BusStop) => void
+}) {
+  const containerRef = useRef<HTMLDivElement | null>(null)
+  const mapRef = useRef<L.Map | null>(null)
+  const overlayRef = useRef<L.LayerGroup | null>(null)
+  const fittedLineRef = useRef<string>('')
+
+  const lineRefNorm = normalizeLineRef(line.code || line.id)
+
+  const matchedStops = useMemo(() => {
+    const directOsm = busStops.filter((s) =>
+      s.routeRefs.some((r) => normalizeLineRef(r) === lineRefNorm),
+    )
+    if (directOsm.length > 0) return directOsm
+    if (!itineraryBundle) return []
+    const vias = (direction === 'ida' ? itineraryBundle.ida : itineraryBundle.volta)
+      .map((s) => normalizeViaName(s.street))
+      .filter((v) => v.length >= 6)
+    const viaSet = new Set(vias)
+    return busStops.filter((s) => {
+      const ns = normalizeViaName(s.street)
+      if (ns && viaSet.has(ns)) return true
+      const hub = findTerminalHubForStop(s)
+      if (hub && hub.lineTokens.some((tok) => normalizeViaName(line.name).includes(tok))) {
+        return true
+      }
+      return false
+    })
+  }, [busStops, direction, itineraryBundle, line.name, lineRefNorm])
+
+  const terminalAnchors = useMemo(() => {
+    const lineNorm = normalizeViaName(line.name)
+    return GV_TERMINAL_HUBS.filter((hub) =>
+      hub.lineTokens.some((tok) => lineNorm.includes(tok)),
+    )
+  }, [line.name])
+
+  const polylinePoints = useMemo<Array<[number, number]>>(() => {
+    if (geocontrolTrace.length >= 2) return geocontrolTrace
+    const rawPts: Array<{ lat: number; lon: number; label: string }> = [
+      ...terminalAnchors.map((h) => ({ lat: h.lat, lon: h.lon, label: h.shortName })),
+      ...matchedStops.slice(0, 80).map((s) => ({
+        lat: s.lat,
+        lon: s.lon,
+        label: s.name || s.street || s.ref || 'Parada',
+      })),
+    ]
+    if (rawPts.length < 2) return []
+    const anchor =
+      direction === 'volta' && terminalAnchors.length > 1
+        ? terminalAnchors[terminalAnchors.length - 1]
+        : terminalAnchors[0]
+    return orderRouteCoordinates(rawPts, anchor)
+  }, [direction, geocontrolTrace, matchedStops, terminalAnchors])
+
+  useEffect(() => {
+    const node = containerRef.current
+    if (!node) return
+    const map = L.map(node, {
+      center: [-20.3155, -40.3128],
+      zoom: 12,
+      scrollWheelZoom: false,
+      attributionControl: false,
+    })
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19,
+      updateWhenIdle: true,
+    }).addTo(map)
+    mapRef.current = map
+    overlayRef.current = L.layerGroup().addTo(map)
+    window.setTimeout(() => map.invalidateSize(), 0)
+    return () => {
+      map.remove()
+      mapRef.current = null
+      overlayRef.current = null
+      fittedLineRef.current = ''
+    }
+  }, [])
+
+  useEffect(() => {
+    const map = mapRef.current
+    const layer = overlayRef.current
+    if (!map || !layer) return
+    layer.clearLayers()
+
+    if (polylinePoints.length >= 2) {
+      L.polyline(polylinePoints, {
+        color: '#b89b5e',
+        weight: 4,
+        opacity: 0.85,
+        dashArray: geocontrolTrace.length >= 2 ? undefined : '7 6',
+      }).addTo(layer)
+    }
+
+    for (const hub of terminalAnchors) {
+      const icon = L.divIcon({
+        className: 'bus-terminal-hub-pin',
+        html: `<span>${hub.shortName}</span>`,
+        iconSize: [110, 26],
+        iconAnchor: [55, 13],
+      })
+      L.marker([hub.lat, hub.lon], { icon, title: hub.name }).addTo(layer)
+    }
+
+    for (const stop of matchedStops.slice(0, 60)) {
+      const marker = L.circleMarker([stop.lat, stop.lon], {
+        radius: 5,
+        color: '#0b0d11',
+        weight: 1.5,
+        fillColor: '#d4bc8b',
+        fillOpacity: 0.9,
+      })
+      if (onSelectStop) marker.on('click', () => onSelectStop(stop))
+      marker.bindTooltip(stop.name || stop.street || `Ponto #${stop.ref || ''}`)
+      marker.addTo(layer)
+    }
+
+    for (const bus of vehicles) {
+      const icon = L.divIcon({
+        className: 'bus-live-vehicle-pin',
+        html: `<span>🚌 ${bus.lineCode || line.code}</span>`,
+        iconSize: [68, 26],
+        iconAnchor: [34, 13],
+      })
+      const ageSec = Math.max(0, Math.round((Date.now() - bus.updatedAtMs) / 1000))
+      const label = [
+        `Ônibus ${bus.prefix || bus.vehicleId}`,
+        bus.direction || '',
+        ageSec < 120 ? `há ${ageSec}s` : '',
+      ]
+        .filter(Boolean)
+        .join(' · ')
+      L.marker([bus.lat, bus.lon], { icon, zIndexOffset: 1200, title: label })
+        .bindTooltip(label)
+        .addTo(layer)
+    }
+
+    const fitKey = `${line.id}:${direction}`
+    if (fittedLineRef.current !== fitKey) {
+      const pts: Array<[number, number]> = [
+        ...polylinePoints,
+        ...vehicles.map((v): [number, number] => [v.lat, v.lon]),
+      ]
+      if (pts.length > 0) {
+        map.fitBounds(L.latLngBounds(pts), { padding: [24, 24], maxZoom: 14 })
+        fittedLineRef.current = fitKey
+      }
+    }
+  }, [geocontrolTrace.length, line.code, line.id, direction, matchedStops, onSelectStop, polylinePoints, terminalAnchors, vehicles])
+
+  return (
+    <div className="card bus-glass-card stack" style={{ padding: 12, gap: 10 }}>
+      <div className="row between">
+        <div className="row" style={{ gap: 8 }}>
+          <b>Mapa da rota ({direction === 'ida' ? 'Ida' : 'Volta'})</b>
+          <span className={`bus-live-pill mini ${gpsStatus === 'live' ? 'live' : 'scheduled'}`}>
+            {gpsStatus === 'live' ? `${vehicles.length} AO VIVO` : 'Programado'}
+          </span>
+        </div>
+        <span className="muted small">
+          {matchedStops.length} parada(s)
+        </span>
+      </div>
+      <div
+        ref={containerRef}
+        className="bus-stops-map bus-line-map"
+        role="application"
+        aria-label={`Mapa da linha ${line.code}`}
+      />
+      <div className="muted small">
+        {gpsStatus === 'live'
+          ? 'Posição dos ônibus atualizada automaticamente a cada 18s (pausa quando em segundo plano).'
+          : gpsStatus === 'loading'
+            ? 'Consultando rastreamento GPS ao vivo para esta linha…'
+            : 'Traçado baseado nos terminais e paradas mapeadas; sem transmissão GPS ao vivo disponível no momento.'}
+      </div>
+    </div>
+  )
+}
 
 export default function LineDetailView({
   line,
   isFavorite,
   onToggleFavorite,
   onBack,
+  busStops = [],
+  onSelectStop,
 }: LineDetailViewProps) {
   const [now, setNow] = useState<Date>(() => new Date())
   const [dayTab, setDayTab] = useState<CeturbDayTab>(() => getActiveDayTabForDate(new Date()))
@@ -46,13 +302,18 @@ export default function LineDetailView({
   const [itinLoading, setItinLoading] = useState<boolean>(false)
   const [itinError, setItinError] = useState<string | null>(null)
 
-  // Atualiza o relógio a cada 30 segundos para manter o destaque da próxima partida em tempo real
+  const geocontrolLiveSetting = useSetting<boolean>('geocontrolLiveEnabled', true)
+  const [vehicles, setVehicles] = useState<GeocontrolVehiclePosition[]>([])
+  const [geocontrolTrace, setGeocontrolTrace] = useState<Array<[number, number]>>([])
+  const [gpsStatus, setGpsStatus] = useState<'live' | 'scheduled' | 'loading' | 'disabled' | 'offline'>('loading')
+
+  // Atualiza relógio a cada 30s
   useEffect(() => {
     const id = window.setInterval(() => setNow(new Date()), 30_000)
     return () => window.clearInterval(id)
   }, [])
 
-  const loadSchedules = async (force = false) => {
+  const loadSchedules = useCallback(async (force = false) => {
     setSchedLoading(true)
     setSchedError(null)
     try {
@@ -64,9 +325,9 @@ export default function LineDetailView({
     } finally {
       setSchedLoading(false)
     }
-  }
+  }, [line.id, line.name])
 
-  const loadItinerary = async (force = false) => {
+  const loadItinerary = useCallback(async (force = false) => {
     setItinLoading(true)
     setItinError(null)
     try {
@@ -77,20 +338,106 @@ export default function LineDetailView({
     } finally {
       setItinLoading(false)
     }
-  }
+  }, [line.id, line.name])
 
   useEffect(() => {
     setDayTab(getActiveDayTabForDate(new Date()))
     setSectionView('horarios')
     setItineraryBundle(null)
     void loadSchedules(false)
-  }, [line.id])
+    void loadItinerary(false)
+  }, [line.id, loadItinerary, loadSchedules])
 
-  useEffect(() => {
-    if (sectionView === 'itinerario' && !itineraryBundle && !itinLoading) {
-      void loadItinerary(false)
+  // Sincroniza alternância rápida Ida/Volta com o terminal de saída quando houver 2 terminais
+  const handleToggleDirection = (dir: 'ida' | 'volta') => {
+    setItineraryDir(dir)
+    const terms = scheduleBundle?.days[dayTab]?.terminals ?? []
+    if (terms.length > 1) {
+      setTerminalIdx(dir === 'ida' ? 0 : 1)
     }
-  }, [sectionView, line.id])
+  }
+
+  // Rastreamento ao vivo de veículos (obterUltimaPosicaoDoVeiculo + listarItinerarios) com pausa em background
+  useEffect(() => {
+    if (geocontrolLiveSetting === false) {
+      setGpsStatus('disabled')
+      setVehicles([])
+      return
+    }
+    if (!navigator.onLine) {
+      setGpsStatus('offline')
+      setVehicles([])
+      return
+    }
+    if (geocontrolLiveSetting === undefined) return
+
+    let active = true
+    let timer: number | undefined
+    let matchingItins: GeocontrolItineraryInfo[] = []
+    let trackedVehicleIds: number[] = []
+    const normCode = normalizeLineRef(line.code || line.id)
+
+    const pollVehicles = async () => {
+      if (!active || document.visibilityState === 'hidden' || !navigator.onLine) return
+      try {
+        if (matchingItins.length === 0) {
+          const allItinJson = await listarItinerarios()
+          const parsedItins = parseGeocontrolItineraries(allItinJson)
+          matchingItins = parsedItins.filter(
+            (it) => normalizeLineRef(it.lineCode || it.lineId || '') === normCode,
+          )
+          const firstItin = matchingItins[0]
+          if (firstItin?.itineraryId) {
+            const detailJson = await getItinerario(firstItin.itineraryId).catch(() => null)
+            if (detailJson && active) {
+              const detailed = parseGeocontrolItineraries(detailJson)
+              const withCoords = detailed.find((d) => d.coordinates && d.coordinates.length >= 2)
+              if (withCoords?.coordinates) setGeocontrolTrace(withCoords.coordinates)
+            }
+          }
+        }
+        const posJson = await obterUltimaPosicaoDoVeiculo(trackedVehicleIds)
+        const allVehicles = parseGeocontrolVehiclePositions(posJson)
+        const itinIds = new Set(matchingItins.map((i) => i.itineraryId))
+        const filtered = allVehicles.filter(
+          (v) =>
+            normalizeLineRef(v.lineCode || v.lineId || '') === normCode ||
+            (v.itineraryId !== undefined && itinIds.has(v.itineraryId)),
+        )
+        if (filtered.length > 0) {
+          trackedVehicleIds = filtered.map((v) => v.vehicleId)
+        }
+        if (active) {
+          setVehicles(filtered)
+          setGpsStatus(filtered.length > 0 ? 'live' : 'scheduled')
+        }
+      } catch {
+        if (active) {
+          setVehicles([])
+          setGpsStatus(navigator.onLine ? 'scheduled' : 'offline')
+        }
+      }
+    }
+
+    setGpsStatus('loading')
+    void pollVehicles()
+    timer = window.setInterval(() => {
+      void pollVehicles()
+    }, VEHICLE_POLL_INTERVAL_MS)
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void pollVehicles()
+      }
+    }
+    document.addEventListener('visibilitychange', onVisibility)
+
+    return () => {
+      active = false
+      if (timer !== undefined) window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
+  }, [geocontrolLiveSetting, line.code, line.id])
 
   const dayGroup = scheduleBundle?.days[dayTab]
   const terminals = dayGroup?.terminals ?? []
@@ -123,19 +470,20 @@ export default function LineDetailView({
 
   return (
     <div className="stack">
-      {/* Cabeçalho da Linha selecionada */}
-      <div className="card stack">
-        <div className="row between" style={{ alignItems: 'flex-start' }}>
+      {/* Cabeçalho da Linha */}
+      <div className="card bus-glass-card stack">
+        <div className="row between" style={{ alignItems: 'center' }}>
           <button type="button" className="small" onClick={onBack}>
-            ← linhas
+            ← voltar
           </button>
           <div className="row" style={{ gap: 6 }}>
             <button
               type="button"
               className="small"
-              onClick={() =>
-                sectionView === 'horarios' ? void loadSchedules(true) : void loadItinerary(true)
-              }
+              onClick={() => {
+                void loadSchedules(true)
+                void loadItinerary(true)
+              }}
               disabled={schedLoading || itinLoading}
               title="Atualizar dados da Ceturb-ES"
             >
@@ -146,49 +494,91 @@ export default function LineDetailView({
               className={`small ${isFavorite ? 'on' : ''}`}
               onClick={() => onToggleFavorite(line.id)}
               aria-label={isFavorite ? 'Remover dos favoritos' : 'Fixar nos favoritos'}
-              title={isFavorite ? 'Linha favorita' : 'Favoritar linha'}
             >
-              {isFavorite ? 'Fixada' : 'Fixar'}
+              {isFavorite ? '★ Fixada' : '☆ Fixar'}
             </button>
           </div>
         </div>
 
         <div>
-          <div className="row" style={{ gap: 8, marginBottom: 4 }}>
+          <div className="row" style={{ gap: 8, marginBottom: 6 }}>
             <span className="bus-badge">{line.code}</span>
+            <span className="chip">
+              {line.category === 'aquaviario'
+                ? 'Aquaviário GV'
+                : line.category === 'bikegv'
+                  ? 'Bike GV'
+                  : line.category === 'municipal'
+                    ? 'Municipal Integrada'
+                    : line.category === 'transcol'
+                      ? 'Troncal Transcol'
+                      : 'Alimentadora Transcol'}
+            </span>
             {scheduleBundle?.effectiveDate && (
               <span className="chip">vigência: {scheduleBundle.effectiveDate}</span>
             )}
-            {scheduleBundle?.fromCache && <span className="chip">cache local</span>}
           </div>
-          <h3 style={{ fontSize: 15, lineHeight: 1.35 }}>
+          <h3 style={{ fontSize: 16, lineHeight: 1.35 }}>
             {scheduleBundle?.lineName || line.name}
           </h3>
         </div>
 
-        {/* Alternador Horários vs Itinerário */}
-        <div className="row" style={{ gap: 8 }}>
+        {/* Alternância rápida Ida / Volta */}
+        <div className="fitness-seg" role="group" aria-label="Sentido da linha" style={{ gridTemplateColumns: 'repeat(2, minmax(0, 1fr))' }}>
           <button
             type="button"
-            className={`small grow ${sectionView === 'horarios' ? 'on' : ''}`}
-            onClick={() => setSectionView('horarios')}
+            className={itineraryDir === 'ida' ? 'on' : ''}
+            onClick={() => handleToggleDirection('ida')}
           >
-            Horários ({departures.length})
+            Sentido Ida {itineraryBundle ? `(${itineraryBundle.ida.length})` : ''}
           </button>
           <button
             type="button"
-            className={`small grow ${sectionView === 'itinerario' ? 'on' : ''}`}
-            onClick={() => setSectionView('itinerario')}
+            className={itineraryDir === 'volta' ? 'on' : ''}
+            onClick={() => handleToggleDirection('volta')}
           >
-            Itinerário (Ida / Volta)
+            Sentido Volta {itineraryBundle ? `(${itineraryBundle.volta.length})` : ''}
           </button>
         </div>
       </div>
 
+      {/* Mapa da Rota + Ônibus ao Vivo */}
+      <LineRouteMap
+        line={line}
+        direction={itineraryDir}
+        busStops={busStops}
+        itineraryBundle={itineraryBundle}
+        geocontrolTrace={geocontrolTrace}
+        vehicles={vehicles}
+        gpsStatus={gpsStatus}
+        onSelectStop={onSelectStop}
+      />
+
+      {/* Alternador Grade de Horários vs Lista Rua a Rua */}
+      <div className="tabs" role="tablist" aria-label="Detalhes da linha">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={sectionView === 'horarios'}
+          className={sectionView === 'horarios' ? 'on' : ''}
+          onClick={() => setSectionView('horarios')}
+        >
+          Horários ({departures.length})
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={sectionView === 'itinerario'}
+          className={sectionView === 'itinerario' ? 'on' : ''}
+          onClick={() => setSectionView('itinerario')}
+        >
+          Ruas do Itinerário ({filteredStreets.length})
+        </button>
+      </div>
+
       {sectionView === 'horarios' && (
         <>
-          {/* Seletor de Dia: Dias Úteis, Sábados, Domingos/Feriados */}
-          <div className="tabs" role="tablist" aria-label="Tipo de dia">
+          <div className="fitness-seg" role="tablist" aria-label="Tipo de dia">
             {DAY_TABS.map((t) => {
               const count =
                 scheduleBundle?.days[t.key]?.terminals?.reduce(
@@ -215,13 +605,13 @@ export default function LineDetailView({
 
           {schedLoading && (
             <div className="card muted small">
-              Consultando horários oficiais da linha {line.code} na Ceturb-ES...
+              Consultando horários oficiais da linha {line.code} na Ceturb-ES…
             </div>
           )}
 
           {schedError && !schedLoading && (
             <div className="card stack">
-              <div className="red small">{schedError}</div>
+              <div className="amber small">{schedError}</div>
               <button type="button" className="small" onClick={() => void loadSchedules(true)}>
                 tentar novamente
               </button>
@@ -230,10 +620,9 @@ export default function LineDetailView({
 
           {!schedLoading && !schedError && scheduleBundle && (
             <>
-              {/* Seletor de Terminal de Saída (quando a linha possui partidas de 2 terminais) */}
               {terminals.length > 1 && (
                 <div className="card stack">
-                  <div className="muted small">Terminal de saída:</div>
+                  <div className="muted small">Terminal de partida:</div>
                   <div className="chips">
                     {terminals.map((term, idx) => (
                       <button
@@ -249,13 +638,12 @@ export default function LineDetailView({
                 </div>
               )}
 
-              {/* Card em destaque da Próxima Saída com base no horário atual */}
               {activeTerminal && nextDeparture && (
-                <div className="card bus-next-card">
+                <div className="card bus-next-card bus-glass-card">
                   <div className="row between">
                     <div>
                       <div className="muted small">
-                        Próxima saída • {activeTerminal.terminalName}
+                        Próxima saída programada · {activeTerminal.terminalName}
                       </div>
                       <div className="row" style={{ gap: 10, marginTop: 4 }}>
                         <span className="big green">{nextDeparture.slot.time}</span>
@@ -285,29 +673,21 @@ export default function LineDetailView({
                                 : `em ${Math.floor(nextDeparture.minutesUntil / 60)}h ${nextDeparture.minutesUntil % 60}min`}
                       </span>
                       <div className="muted small" style={{ marginTop: 4 }}>
-                        agora:{' '}
-                        {now.toLocaleTimeString('pt-BR', {
-                          hour: '2-digit',
-                          minute: '2-digit',
-                        })}
+                        agora: {now.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}
                       </div>
                     </div>
                   </div>
-                  {nextDeparture.slot.noteCode &&
-                    observationsMap.has(nextDeparture.slot.noteCode) && (
-                      <div className="muted small" style={{ marginTop: 8 }}>
-                        [{nextDeparture.slot.noteCode}]{' '}
-                        {observationsMap.get(nextDeparture.slot.noteCode)}
-                      </div>
-                    )}
+                  {nextDeparture.slot.noteCode && observationsMap.has(nextDeparture.slot.noteCode) && (
+                    <div className="muted small" style={{ marginTop: 8 }}>
+                      [{nextDeparture.slot.noteCode}] {observationsMap.get(nextDeparture.slot.noteCode)}
+                    </div>
+                  )}
                 </div>
               )}
 
-              {/* Grade de Horários */}
               {!activeTerminal || departures.length === 0 ? (
                 <div className="card muted small">
-                  Nenhuma partida cadastrada para {DAY_TABS.find((d) => d.key === dayTab)?.label}{' '}
-                  nesta linha.
+                  Nenhuma partida cadastrada para {DAY_TABS.find((d) => d.key === dayTab)?.label} nesta linha.
                 </div>
               ) : (
                 <div className="card stack">
@@ -342,7 +722,6 @@ export default function LineDetailView({
                 </div>
               )}
 
-              {/* Legenda / Observações da Linha (/api/BuscaHorarioObse) */}
               {scheduleBundle.observations.length > 0 && (
                 <div className="card stack">
                   <b>Observações de partida</b>
@@ -362,25 +741,9 @@ export default function LineDetailView({
       {sectionView === 'itinerario' && (
         <>
           <div className="card stack">
-            <div className="row" style={{ gap: 8 }}>
-              <button
-                type="button"
-                className={`small grow ${itineraryDir === 'ida' ? 'on' : ''}`}
-                onClick={() => setItineraryDir('ida')}
-              >
-                Sentido Ida ({itineraryBundle?.ida.length ?? 0})
-              </button>
-              <button
-                type="button"
-                className={`small grow ${itineraryDir === 'volta' ? 'on' : ''}`}
-                onClick={() => setItineraryDir('volta')}
-              >
-                Sentido Volta ({itineraryBundle?.volta.length ?? 0})
-              </button>
-            </div>
             <input
               type="search"
-              placeholder="Filtrar rua, avenida ou bairro no trajeto..."
+              placeholder="Filtrar rua, avenida ou bairro no trajeto…"
               value={streetFilter}
               onChange={(e) => setStreetFilter(e.target.value)}
               aria-label="Filtrar rua no itinerário"
@@ -389,13 +752,13 @@ export default function LineDetailView({
 
           {itinLoading && (
             <div className="card muted small">
-              Carregando itinerário da linha {line.code} na Ceturb-ES...
+              Carregando itinerário da linha {line.code} na Ceturb-ES…
             </div>
           )}
 
           {itinError && !itinLoading && (
             <div className="card stack">
-              <div className="red small">{itinError}</div>
+              <div className="amber small">{itinError}</div>
               <button type="button" className="small" onClick={() => void loadItinerary(true)}>
                 tentar novamente
               </button>

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  buildTerminalAwareClusters,
   busStopDistanceMeters,
   clusterProjectedBusStops,
   findNearbyBusStops,
@@ -63,7 +64,7 @@ describe('bus stop viewport rendering helpers', () => {
     ).toEqual([visible])
   })
 
-  it('groups dense projected points into viewport clusters', () => {
+  it('groups dense projected points into viewport clusters without grid-edge collisions', () => {
     const first = stop('first', -20.3, -40.3)
     const second = stop('second', -20.31, -40.31)
     const far = stop('far', -20.4, -40.4)
@@ -79,5 +80,45 @@ describe('bus stop viewport rendering helpers', () => {
 
     expect(clusters.map((cluster) => cluster.stops)).toEqual([[first, second], [far]])
     expect(clusters[0]).toMatchObject({ x: 22.5, y: 32.5 })
+
+    // Pontos em lados opostos de uma linha 64px (x=63 e x=65) devem fundir sem colidir
+    const left = stop('left', -20.3, -40.3)
+    const right = stop('right', -20.3, -40.3001)
+    const mergedAcrossBoundary = clusterProjectedBusStops(
+      [
+        { stop: left, x: 63, y: 63 },
+        { stop: right, x: 65, y: 65 },
+      ],
+      40,
+    )
+    expect(mergedAcrossBoundary).toHaveLength(1)
+  })
+
+  it('consolidates dense terminal platforms into a single terminal hub at zoom < 17 and expands at zoom >= 17', () => {
+    // 10 plataformas dentro do Terminal Laranjeiras (-20.19345, -40.25553)
+    const platforms = Array.from({ length: 10 }, (_, idx) => ({
+      ...stop(`plat-${idx + 1}`, -20.19345 + idx * 0.00005, -40.25553 + idx * 0.00005),
+      municipality: 'Serra',
+      ref: String(idx + 1),
+    }))
+    const streetStop = stop('street-1', -20.3155, -40.3128)
+
+    const lowZoom = buildTerminalAwareClusters(
+      [...platforms, streetStop],
+      14,
+      (s) => ({ x: s.lon * 10_000, y: s.lat * 10_000 }),
+    )
+    expect(lowZoom.terminalHubs).toHaveLength(1)
+    expect(lowZoom.terminalHubs[0].hub.id).toBe('t-laranjeiras')
+    expect(lowZoom.terminalHubs[0].stops).toHaveLength(10)
+    expect(lowZoom.clusters).toHaveLength(1)
+
+    const highZoom = buildTerminalAwareClusters(
+      platforms,
+      18,
+      (s, idx = Number(s.ref) - 1) => ({ x: idx * 45, y: 0 }),
+    )
+    expect(highZoom.terminalHubs).toHaveLength(0)
+    expect(highZoom.clusters).toHaveLength(10)
   })
 })

@@ -90,7 +90,13 @@ export interface IntegracaoTemporalPITGrid {
 
 // ---------- Modelos Normalizados para a UI do PWA ----------
 
-export type CeturbModalCategory = 'transcol' | 'aquaviario' | 'bikegv' | 'alimentadora'
+export type CeturbModalCategory =
+  | 'transcol'
+  | 'aquaviario'
+  | 'bikegv'
+  | 'alimentadora'
+  | 'municipal'
+  | 'seletivo'
 
 export interface CeturbLine {
   /** Código original com 4 caracteres (ex.: "0500") */
@@ -160,9 +166,10 @@ export interface CeturbLineItineraryBundle {
 export interface CeturbFareModal {
   id: string
   modal: string
-  category: 'Transcol' | 'Aquaviário' | 'Bike GV' | 'SITRIP'
+  category: 'Transcol' | 'Aquaviário' | 'Bike GV' | 'SITRIP' | 'Municipal'
   price: number
-  studentPrice: number
+  studentPrice: number | null
+  studentNote?: string
   integrationWindowMinutes: number
   paymentMethods: string[]
   notes: string
@@ -175,9 +182,54 @@ export interface CeturbFareBundle {
   modals: CeturbFareModal[]
 }
 
+export type FarePaymentMethod = 'cartao-gv' | 'estudante' | 'cartao-nfc-qr'
+
+export interface FareLegInput {
+  category: CeturbModalCategory
+  viaTerminal?: boolean
+  minutesSinceFirstBoarding?: number
+  customFare?: number
+  lineCode?: string
+  isSameLineReturn?: boolean
+}
+
+export interface FareLegBreakdown {
+  order: number
+  category: CeturbModalCategory
+  lineCode?: string
+  basePrice: number
+  chargedPrice: number
+  discountApplied: number
+  reason: string
+}
+
+export interface FareBreakdown {
+  baseFare: number
+  integrationDiscount: number
+  finalFare: number
+  integrationApplied: boolean
+  integrationType: 'direto' | 'terminal' | 'temporal' | 'modal-aquaviario' | 'misto' | 'sem-integracao'
+  dayType: CeturbDayTab
+  paymentMethod: FarePaymentMethod
+  explanation: string
+  legs: FareLegBreakdown[]
+}
+
 export interface RouteCalculationSuggestion {
   line: CeturbLine
   matchReason: string
+}
+
+export interface RouteOption {
+  id: string
+  type: 'direto' | 'terminal' | 'temporal' | 'aquaviario'
+  title: string
+  lines: CeturbLine[]
+  transferHub?: string
+  integrationWindowMinutes: number
+  estimatedMinutes: number
+  fareBreakdown: FareBreakdown
+  summary: string
 }
 
 export interface RouteCalculationResult {
@@ -186,6 +238,34 @@ export interface RouteCalculationResult {
   status: 'preview' | 'ready'
   engineMessage: string
   suggestedDirectLines: RouteCalculationSuggestion[]
+  routeOptions?: RouteOption[]
+  fareSummary?: FareBreakdown
   estimatedIntegrationMinutes: number
   calculatedAt: number
+}
+
+export interface GeocontrolItineraryInfo {
+  itineraryId: number
+  lineId?: string
+  lineCode?: string
+  lineName?: string
+  direction?: string
+  bandeira?: string
+  coordinates?: Array<[number, number]>
+}
+
+export interface GeocontrolVehiclePosition {
+  vehicleId: number
+  prefix?: string
+  lineId?: string
+  lineCode?: string
+  itineraryId?: number
+  direction?: string
+  lat: number
+  lon: number
+  speed?: number
+  bearing?: number
+  updatedAtMs: number
+  accessible?: boolean
+  airConditioned?: boolean
 }

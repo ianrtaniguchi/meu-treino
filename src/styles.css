@@ -1287,7 +1287,47 @@ label.field > input, label.field > select, label.field > textarea { margin-top: 
   color: var(--muted-dim);
 }
 
-/* Seção Ônibus (Transcol / Ceturb-ES) */
+/* Seção Ônibus (Transcol / Ceturb-ES — Obsidian / Liquid Glass) */
+.bus-page-root {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.bus-nav-seg {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+  padding: 4px;
+  border-radius: var(--radius-md);
+  background: var(--glass-header-bg);
+  backdrop-filter: blur(16px) saturate(140%);
+  -webkit-backdrop-filter: blur(16px) saturate(140%);
+  border: 1px solid var(--border);
+}
+.bus-nav-seg button {
+  min-height: 42px;
+  padding: 6px 8px;
+  border-radius: calc(var(--radius-md) - 3px);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 500;
+  box-shadow: none;
+}
+.bus-nav-seg button.on {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+  font-weight: 600;
+}
+.bus-glass-card {
+  background: color-mix(in srgb, var(--surface) 88%, var(--surface2) 12%);
+  backdrop-filter: blur(14px) saturate(130%);
+  -webkit-backdrop-filter: blur(14px) saturate(130%);
+  border: 1px solid color-mix(in srgb, var(--accent) 22%, var(--border));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
 .bus-badge {
   display: inline-flex;
   align-items: center;
@@ -1302,6 +1342,7 @@ label.field > input, label.field > select, label.field > textarea { margin-top: 
   font-size: var(--font-small);
   font-weight: 600;
   line-height: 1.25;
+  flex-shrink: 0;
 }
 .bus-next-card {
   border-color: var(--btn-primary-border);
@@ -1351,41 +1392,274 @@ label.field > input, label.field > select, label.field > textarea { margin-top: 
   font-size: 10px;
   font-weight: 600;
 }
+.bus-map-workspace {
+  display: flex;
+  flex-direction: column;
+}
+.bus-map-hero {
+  position: relative;
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+  border: 1px solid var(--border);
+  background: var(--surface2);
+}
 .bus-stops-map {
   width: 100%;
-  height: min(52vh, 380px);
-  min-height: 260px;
+  height: min(50vh, 360px);
+  min-height: 240px;
   overflow: hidden;
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   background: var(--surface2);
   z-index: 0;
 }
+.bus-stops-map-hero {
+  height: clamp(270px, 44dvh, 390px);
+  border: 0;
+  border-radius: 0;
+}
+.bus-line-map {
+  height: clamp(210px, 32dvh, 290px);
+}
 html[data-theme="dark"] .bus-stops-map .leaflet-tile-pane {
-  filter: brightness(0.68) invert(1) contrast(2.6) hue-rotate(200deg) saturate(0.3) brightness(0.78);
+  filter: brightness(0.68) invert(1) contrast(2.5) hue-rotate(200deg) saturate(0.3) brightness(0.78);
 }
-.bus-map-card {
+.bus-map-top-bar {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  right: 58px;
+  z-index: 410;
+  pointer-events: none;
+}
+.bus-map-status-glass {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  padding: 6px 11px;
+  border-radius: var(--radius-pill);
+  background: var(--tabbar-bg);
+  border: 1px solid var(--tabbar-border);
+  backdrop-filter: blur(14px) saturate(140%);
+  -webkit-backdrop-filter: blur(14px) saturate(140%);
+  color: var(--text);
+  pointer-events: auto;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28);
+}
+.bus-map-fab-stack {
+  position: absolute;
+  right: 10px;
+  bottom: 28px;
+  z-index: 410;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+}
+.bus-glass-fab {
+  min-height: 42px;
+  padding: 8px 13px;
+  border-radius: var(--radius-pill);
+  background: var(--tabbar-bg);
+  border: 1px solid var(--tabbar-border);
+  backdrop-filter: blur(16px) saturate(150%);
+  -webkit-backdrop-filter: blur(16px) saturate(150%);
+  color: var(--text);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.36);
+}
+.bus-glass-fab.primary {
+  border-color: var(--btn-primary-border);
+  color: var(--accent-light);
+}
+.bus-map-toast {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: 26px;
+  z-index: 410;
+  padding: 7px 12px;
+  border-radius: var(--radius-md);
+  background: var(--tabbar-bg);
+  border: 1px solid var(--border);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+.bus-bottom-sheet {
+  position: relative;
+  z-index: 5;
+  margin-top: -18px;
+  display: flex;
+  flex-direction: column;
+  border-radius: 20px;
+  background: color-mix(in srgb, var(--surface) 90%, var(--bg) 10%);
+  backdrop-filter: blur(22px) saturate(150%);
+  -webkit-backdrop-filter: blur(22px) saturate(150%);
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--border));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 -8px 28px rgba(0, 0, 0, 0.32);
   overflow: hidden;
+  transition: max-height 240ms cubic-bezier(0.22, 1, 0.36, 1);
 }
-.bus-stop-sheet {
-  position: fixed;
-  left: 50%;
-  bottom: calc(8px + var(--tabbar-h) + var(--sab) + 28px);
-  z-index: 39;
-  width: min(calc(100% - 24px), 620px);
-  max-height: min(56dvh, calc(100dvh - var(--sat) - var(--tabbar-h) - var(--sab) - 52px), 460px);
-  margin: 0;
+.bus-bottom-sheet.snap-peek {
+  min-height: 150px;
+  max-height: 220px;
+}
+.bus-bottom-sheet.snap-half {
+  min-height: 260px;
+  max-height: 56dvh;
+}
+.bus-bottom-sheet.snap-full {
+  min-height: 360px;
+  max-height: none;
+}
+.bus-sheet-handle-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 12px 2px;
+  touch-action: pan-y;
+}
+.bus-sheet-handle-btn {
+  flex: 1;
+  min-height: 28px;
+  padding: 4px 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  justify-content: center;
+}
+.bus-sheet-handle-btn:active {
+  transform: none;
+}
+.bus-sheet-pill {
+  display: block;
+  width: 42px;
+  height: 4px;
+  border-radius: var(--radius-pill);
+  background: var(--muted-dim);
+  opacity: 0.55;
+}
+.bus-sheet-snap-controls {
+  display: flex;
+  align-items: center;
+}
+.bus-sheet-scroll {
+  flex: 1;
+  min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  scroll-padding-bottom: 16px;
-  transform: translateX(-50%);
-  border-color: var(--accent);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.3);
+  padding: 8px 14px 16px;
 }
-.bus-stop-detail-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
-  gap: 8px 14px;
+.bus-unified-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px;
+  min-height: 46px;
+  border-radius: var(--radius-pill);
+  background: var(--bg);
+  border: 1px solid var(--border);
+}
+.bus-unified-search:focus-within {
+  border-color: var(--accent);
+}
+.bus-search-icon {
+  display: inline-flex;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+.bus-unified-search input {
+  border: 0;
+  background: transparent;
+  min-height: 38px;
+  padding: 4px 0;
+  font-size: 15px;
+}
+.bus-unified-search input:focus-visible {
+  outline: none;
+}
+.bus-route-shortcut {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  border-color: var(--btn-primary-border);
+  background: var(--btn-on-bg);
+}
+.bus-hscroll {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding-bottom: 4px;
+  scrollbar-width: none;
+}
+.bus-hscroll::-webkit-scrollbar {
+  display: none;
+}
+.bus-quick-chip {
+  flex: 0 0 auto;
+  min-height: 40px;
+  padding: 6px 12px;
+  border-radius: var(--radius-pill);
+  white-space: nowrap;
+}
+.bus-live-banner {
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--bg);
+}
+.bus-live-banner.tone-live {
+  border-color: rgba(74, 222, 128, 0.35);
+  background: rgba(22, 163, 74, 0.08);
+}
+.bus-live-banner.tone-warn {
+  border-color: color-mix(in srgb, var(--amber) 45%, var(--border));
+}
+.bus-live-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+}
+.bus-live-pill.mini {
+  font-size: 9.5px;
+  padding: 1px 6px;
+}
+.bus-live-pill.live {
+  background: rgba(34, 197, 94, 0.16);
+  color: #4ade80;
+  border: 1px solid rgba(74, 222, 128, 0.42);
+}
+[data-theme="light"] .bus-live-pill.live,
+[data-theme="baby"] .bus-live-pill.live {
+  color: #15803d;
+  background: rgba(22, 163, 74, 0.12);
+}
+.bus-live-pill.scheduled {
+  background: var(--btn-on-bg);
+  color: var(--accent-light);
+  border: 1px solid var(--btn-primary-border);
+}
+.bus-live-pill.warn {
+  background: rgba(196, 154, 69, 0.12);
+  color: var(--amber);
+  border: 1px solid color-mix(in srgb, var(--amber) 45%, var(--border));
+}
+.bus-live-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  animation: assistant-skeleton 1.4s ease-in-out infinite;
 }
 .bus-stop-line-list,
 .bus-stop-schedule-list {
@@ -1395,8 +1669,13 @@ html[data-theme="dark"] .bus-stops-map .leaflet-tile-pane {
 }
 .bus-stop-line-list {
   display: grid;
+  gap: 8px;
 }
-.bus-stop-line-entry {
+.bus-stop-line-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg);
+  padding: 6px 8px;
   min-width: 0;
 }
 .bus-stop-line-actions {
@@ -1405,48 +1684,73 @@ html[data-theme="dark"] .bus-stops-map .leaflet-tile-pane {
   gap: 6px;
 }
 .bus-stop-line-button {
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  gap: 6px;
-  min-height: 44px;
+  gap: 8px;
+  min-height: 46px;
   min-width: 0;
   flex: 1;
-  max-width: 100%;
+  padding: 4px 2px;
   text-align: left;
 }
-.bus-stop-line-button > span:last-child {
+.bus-line-card-title {
+  display: block;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.25;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.bus-line-card-sub {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bus-eta-col {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  flex-shrink: 0;
+}
+.bus-eta-time {
+  font-family: var(--mono);
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text);
+}
+.bus-eta-time.live {
+  color: #4ade80;
+}
+[data-theme="light"] .bus-eta-time.live,
+[data-theme="baby"] .bus-eta-time.live {
+  color: #15803d;
 }
 .bus-stop-favorite-button,
 .bus-stop-schedule-toggle {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 7px;
-  min-height: 44px;
-  min-width: 44px;
+  gap: 6px;
+  min-height: 40px;
+  min-width: 40px;
+  padding: 6px 10px;
   flex-shrink: 0;
-}
-.bus-stop-favorite-button {
-  align-self: flex-start;
-  padding-inline: 12px;
 }
 .bus-stop-line-schedules {
   display: grid;
-  gap: 6px;
-  padding: 6px 0 4px 8px;
-}
-.bus-stop-estimates {
-  display: grid;
-  gap: 3px;
+  gap: 8px;
+  padding: 8px 4px 4px;
+  border-top: 1px solid var(--border);
+  margin-top: 6px;
 }
 .bus-stop-schedule {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  min-height: 36px;
+  min-height: 34px;
   padding: 4px 8px;
   border-radius: var(--radius-sm);
   background: var(--surface2);
@@ -1456,44 +1760,73 @@ html[data-theme="dark"] .bus-stops-map .leaflet-tile-pane {
   border-radius: 999px;
   background: var(--accent);
   color: var(--on-accent);
-  font-size: 0.75rem;
+  font-size: 11px;
   font-weight: 700;
-}
-.bus-map-attribution {
-  text-align: right;
-}
-.bus-nearby-list {
-  gap: 6px;
-}
-.bus-nearby-stop {
-  display: flex;
-  width: 100%;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  text-align: left;
 }
 .bus-stop-pin {
   background: transparent;
   border: 0;
 }
 .bus-stop-pin span {
-  display: block;
+  display: grid;
+  place-items: center;
   width: 18px;
   height: 18px;
-  border: 3px solid var(--surface);
+  border: 2.5px solid var(--surface);
   border-radius: 50%;
   background: var(--accent);
+  color: var(--on-accent);
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 700;
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+}
+.bus-stop-pin.terminal span {
+  width: auto;
+  min-width: 24px;
+  height: 20px;
+  padding: 0 4px;
+  border-radius: 6px;
+  background: var(--accent-light);
 }
 .bus-stop-pin.favorite span {
   background: var(--amber);
 }
-.bus-stop-pin.terminal span {
-  width: 20px;
-  height: 20px;
-  border-radius: 5px;
-  background: var(--accent-light);
+.bus-stop-pin.selected span {
+  transform: scale(1.22);
+  border-color: var(--text);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 45%, transparent);
+}
+.bus-terminal-hub-pin {
+  background: transparent;
+  border: 0;
+}
+.bus-terminal-hub-pin span {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 9px;
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  border: 1.5px solid var(--accent);
+  color: var(--text);
+  font-size: 11px;
+  white-space: nowrap;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.36);
+}
+.bus-terminal-hub-pin span i {
+  font-style: normal;
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  color: var(--on-accent);
+}
+.bus-terminal-hub-pin.aqua span {
+  border-color: #38bdf8;
 }
 .bus-stop-cluster-icon {
   background: transparent;
@@ -1501,39 +1834,108 @@ html[data-theme="dark"] .bus-stops-map .leaflet-tile-pane {
 }
 .bus-stop-cluster-icon span {
   display: grid;
-  width: 42px;
-  height: 42px;
+  width: 36px;
+  height: 36px;
   place-items: center;
   border: 2px solid var(--surface);
   border-radius: 50%;
   background: var(--accent);
   color: var(--on-accent);
+  font-family: var(--mono);
   font-size: 12px;
   font-weight: 700;
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.28);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.32);
+}
+.bus-stop-cluster-icon.terminal span {
+  border-radius: 10px;
+  background: var(--accent-light);
+}
+.bus-live-vehicle-pin {
+  background: transparent;
+  border: 0;
+}
+.bus-live-vehicle-pin span {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 3px 7px;
+  border-radius: var(--radius-pill);
+  background: #14532d;
+  border: 1.5px solid #4ade80;
+  color: #ecfdf5;
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
+}
+.bus-fare-tile {
+  padding: 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--bg);
+}
+.bus-fare-title {
+  font-weight: 700;
+  font-size: 13px;
+  margin-bottom: 4px;
+}
+.bus-fare-price {
+  font-size: 22px;
+}
+.bus-seg-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+.bus-fare-breakdown {
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--bg);
+  display: grid;
+  gap: 5px;
+}
+.bus-fare-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-family: var(--mono);
+  font-size: 12.5px;
+}
+.bus-fare-row.total {
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+.bus-route-option {
+  padding: 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--bg);
 }
 .bus-stops-map .leaflet-control-attribution {
   font-size: 9px;
   color: var(--text-secondary);
-  background: var(--surface);
+  background: var(--tabbar-bg);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  padding: 2px 4px;
+  padding: 2px 5px;
 }
 .bus-stops-map .leaflet-control-attribution a {
   color: var(--accent-text);
 }
 .bus-stops-map .leaflet-control-zoom a {
-  width: 44px;
-  height: 44px;
-  line-height: 42px;
+  width: 38px;
+  height: 38px;
+  line-height: 36px;
   color: var(--text);
-  background: var(--surface);
+  background: var(--tabbar-bg);
   border-color: var(--border);
 }
 .bus-stops-map .leaflet-bar {
   border: 1px solid var(--border);
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.2);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.24);
 }
 .bus-stops-map .leaflet-tooltip {
   color: var(--text);

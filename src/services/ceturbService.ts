@@ -1,4 +1,11 @@
 import { ASSISTANT_WORKER_URL } from '../assistantConfig'
+import {
+  findTerminalHubForStop,
+  getCeturbLinesForTerminalHub,
+  GV_TERMINAL_HUBS,
+  normalizeViaName,
+} from '../data/gvTerminals'
+import type { BusStop } from '../data/types'
 import type {
   CeturbDayScheduleGroup,
   CeturbDayTab,
@@ -14,9 +21,16 @@ import type {
   CeturbObservationRaw,
   CeturbScheduleRaw,
   CeturbStreetStop,
+  FareBreakdown,
+  FareLegBreakdown,
+  FareLegInput,
+  FarePaymentMethod,
+  GeocontrolItineraryInfo,
+  GeocontrolVehiclePosition,
   IntegracaoTemporalPITGrid,
   RouteCalculationResult,
   RouteCalculationSuggestion,
+  RouteOption,
 } from '../types/ceturb'
 
 const DIRECT_CETURB_ONIBUS_URL = 'https://api.onibus.ceturb.es.gov.br'
@@ -26,8 +40,8 @@ const STORAGE_KEY_FAVORITES = 'meu_treino_ceturb_favorites_v1'
 const STORAGE_KEY_RECENTS = 'meu_treino_ceturb_recents_v1'
 const STORAGE_KEY_SCHED_PREFIX = 'meu_treino_ceturb_sched_v1_'
 const STORAGE_KEY_ITIN_PREFIX = 'meu_treino_ceturb_itin_v1_'
-const STORAGE_KEY_INTEGRATIONS = 'meu_treino_ceturb_integrations_v1'
-const STORAGE_KEY_FARES = 'meu_treino_ceturb_fares_v1'
+const STORAGE_KEY_INTEGRATIONS = 'meu_treino_ceturb_integrations_v2'
+const STORAGE_KEY_FARES = 'meu_treino_ceturb_fares_v2'
 const STORAGE_KEY_STOP_DETAILS_PREFIX = 'meu_treino_geocontrol_stops_v2_'
 const STORAGE_KEY_FAVORITE_STOPS = 'meu_treino_geocontrol_favorites_v1'
 
@@ -36,11 +50,24 @@ const LOCAL_SCHED_TTL_MS = 6 * 60 * 60_000 // 6h
 const LOCAL_ITIN_TTL_MS = 24 * 60 * 60_000 // 24h
 const LOCAL_STOP_DETAILS_TTL_MS = 6 * 60 * 60_000 // 6h
 const GEOCONTROL_SEARCH_CACHE_TTL_MS = 6 * 60 * 60_000
+const GEOCONTROL_ITINERARIES_CACHE_TTL_MS = 6 * 60 * 60_000
 const GEOCONTROL_STOP_IDS_PER_REQUEST = 50
-const GEOCONTROL_REGION_SEARCH_TERMS = ['av', 'rua', 'pontal', 'camburi', 'reta', 'a', 'e', 'o']
+const GEOCONTROL_REGION_SEARCH_TERMS = ['av', 'rua', 'terminal', 'vitoria', 'serra']
+const CLIENT_TIMEOUT_MS = 12_000
 
 const geocontrolSearchCache = new Map<string, { data: GeocontrolJson; savedAt: number }>()
 const geocontrolRegionSearchCache = new Map<string, { data: GeocontrolJson[]; savedAt: number }>()
+const geocontrolItinerariesCache = new Map<string, { data: GeocontrolJson; savedAt: number }>()
+
+interface CeturbCorridorsAsset {
+  version: number
+  updatedAt: string
+  lines: CeturbLineRaw[]
+  corridors: Record<string, string[]>
+}
+
+let corridorsAssetCache: CeturbCorridorsAsset | null = null
+let corridorsLoadPromise: Promise<CeturbCorridorsAsset | null> | null = null
 
 export type GeocontrolJson =
   | string
@@ -206,50 +233,53 @@ export const FALLBACK_FARES: CeturbFareBundle = {
   updatedAt: '2026-01-12',
   currency: 'BRL',
   rulesSummary: [
-    'Cartão GV: integração gratuita em até 90 min fora dos terminais (linhas e sentidos complementares).',
-    'Pagamento 100% eletrônico (Cartão GV, QR Code Kim+ e NFC).',
-    'Domingos e feriados: tarifa reduzida no Transcol com Cartão GV.',
+    'Tarifa vigente Ceturb-ES (jan/2026): R$ 5,10 de segunda a sábado e R$ 4,50 aos domingos e feriados com Cartão GV Cidadão/Pré-pago. O antigo Serviço Seletivo foi descontinuado e unificado ao Transcol.',
+    'Integração física gratuita nos 10 Terminais Urbanos (Laranjeiras, Carapina, Jacaraípe, Vila Velha, Itaparica, Ibes, São Torquato, Jardim América, Itacibá e Campo Grande) sem cobrança de segunda passagem.',
+    'Integração temporal/modal com Cartão GV (Integra GV / Aquaviário / Municipais integradas de Vitória): até 2 integrações (3 embarques) dentro de 90 min pagando apenas uma tarifa.',
+    'Estudante (Cartão Transcol Escolar): meia-passagem de R$ 2,55 em dias úteis e sábados; bloqueado aos domingos comuns (salvo portarias como Enem).',
   ],
   modals: [
     {
       id: 'transcol-util',
-      modal: 'Transcol (Dias Úteis / Sábados)',
+      modal: 'Transcol & Municipais Integradas (Seg–Sáb)',
       category: 'Transcol',
-      price: 4.7,
-      studentPrice: 2.35,
+      price: 5.1,
+      studentPrice: 2.55,
       integrationWindowMinutes: 90,
       paymentMethods: ['Cartão GV', 'Kim+ QR Code', 'NFC'],
-      notes: 'Integração nos 10 terminais e temporal via Cartão GV.',
+      notes: 'Tarifa única integrada nos 10 terminais urbanos e integração temporal via Cartão GV (até 2 integrações em 90 min).',
     },
     {
       id: 'transcol-domingo',
       modal: 'Transcol (Domingos / Feriados)',
       category: 'Transcol',
-      price: 4.1,
-      studentPrice: 2.05,
+      price: 4.5,
+      studentPrice: null,
+      studentNote: 'Cartão Escolar bloqueado aos domingos comuns (salvo Enem); utilize Cartão GV Cidadão (R$ 4,50).',
       integrationWindowMinutes: 90,
-      paymentMethods: ['Cartão GV', 'Kim+ QR Code'],
-      notes: 'Tarifa reduzida aos domingos e feriados.',
+      paymentMethods: ['Cartão GV Cidadão', 'Kim+ QR Code'],
+      notes: 'Tarifa promocional reduzida aos domingos e feriados com Cartão GV.',
     },
     {
       id: 'aquaviario',
-      modal: 'Aquaviário GV',
+      modal: 'Aquaviário GV (401 / 402 / 403)',
       category: 'Aquaviário',
-      price: 4.7,
-      studentPrice: 2.35,
+      price: 5.1,
+      studentPrice: 2.55,
       integrationWindowMinutes: 90,
       paymentMethods: ['Cartão GV'],
-      notes: 'Integrado ao Transcol com Cartão GV.',
+      notes: 'Integrado ao Transcol com Cartão GV (até 2 integrações gratuitas em 90 min; R$ 4,50 aos domingos).',
     },
     {
       id: 'bikegv',
-      modal: 'Bike GV',
+      modal: 'Bike GV (Linha 0400 · Terceira Ponte)',
       category: 'Bike GV',
-      price: 0,
-      studentPrice: 0,
-      integrationWindowMinutes: 60,
-      paymentMethods: ['App Bike GV + Cartão GV'],
-      notes: 'Viagens de até 60 min integradas ao Cartão GV.',
+      price: 2.55,
+      studentPrice: 2.55,
+      studentNote: 'Tarifa única equivalente a 50% da tarifa convencional (R$ 2,55 por embarque).',
+      integrationWindowMinutes: 0,
+      paymentMethods: ['Cartão GV'],
+      notes: 'Serviço exclusivo para ciclistas e bicicletas entre Vila Velha e Vitória pela Terceira Ponte.',
     },
   ],
 }
@@ -308,11 +338,20 @@ export function normalizeLineCode(rawCode: string): { id: string; code: string }
 export function inferModalCategory(id: string, name: string): CeturbModalCategory {
   const upperName = name.toUpperCase()
   if (id === '0400' || upperName.includes('BIKE GV')) return 'bikegv'
-  if (id === '0401' || id === '0402' || id === '0403' || upperName.includes('ESTAÇÃO ')) {
+  if (
+    id === '0401' ||
+    id === '0402' ||
+    id === '0403' ||
+    upperName.includes('ESTAÇÃO ') ||
+    upperName.includes('AQUAVIÁRIO') ||
+    upperName.includes('AQUAVIARIO')
+  ) {
     return 'aquaviario'
   }
   const num = Number.parseInt(id.replace(/\D/g, ''), 10)
   if (Number.isFinite(num) && num >= 500 && num <= 599) return 'transcol'
+  if (Number.isFinite(num) && num > 0 && num < 400) return 'municipal'
+  if (upperName.includes('SELETIVO')) return 'seletivo'
   return 'alimentadora'
 }
 
@@ -643,11 +682,45 @@ function getWorkerBaseUrl(override?: string): string {
 
 export class GeocontrolHttpError extends Error {
   readonly status: number
+  readonly code?: string
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, code?: string) {
     super(message)
     this.name = 'GeocontrolHttpError'
     this.status = status
+    this.code = code
+  }
+}
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  fetcher: typeof fetch,
+  timeoutMs = CLIENT_TIMEOUT_MS,
+): Promise<Response> {
+  const controller = typeof AbortController !== 'undefined' && timeoutMs > 0 ? new AbortController() : null
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null
+  try {
+    return await fetcher(url, {
+      ...init,
+      ...(controller ? { signal: controller.signal } : {}),
+    })
+  } finally {
+    if (timer !== null) clearTimeout(timer)
+  }
+}
+
+async function safeReadJson<T = unknown>(response: Response): Promise<T | null> {
+  if (response.status === 204 || response.status === 205 || response.status === 304) {
+    return null
+  }
+  const text = await response.text()
+  const trimmed = text.trim()
+  if (!trimmed) return null
+  try {
+    return JSON.parse(trimmed) as T
+  } catch {
+    return null
   }
 }
 
@@ -663,25 +736,68 @@ async function postGeocontrol(
 ): Promise<GeocontrolJson> {
   const workerUrl = getWorkerBaseUrl(options.workerBaseUrl)
   if (!workerUrl) {
-    throw new GeocontrolHttpError(503, 'O serviço de ônibus em tempo real não está configurado.')
-  }
-
-  const response = await (options.fetcher ?? fetch)(`${workerUrl}/geocontrol/${endpoint}`, {
-    method: 'POST',
-    headers: {
-      Accept: 'application/json',
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify(payload),
-    cache: 'no-store',
-  })
-  if (!response.ok) {
     throw new GeocontrolHttpError(
-      response.status,
-      `Falha ao consultar dados Geocontrol (${response.status}).`,
+      503,
+      'O serviço de ônibus em tempo real não está configurado.',
+      'GEOCONTROL_UNCONFIGURED',
     )
   }
-  return (await response.json()) as GeocontrolJson
+
+  let response: Response
+  try {
+    response = await fetchWithTimeout(
+      `${workerUrl}/geocontrol/${endpoint}`,
+      {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(payload),
+        cache: 'no-store',
+      },
+      options.fetcher ?? fetch,
+    )
+  } catch (error) {
+    const isTimeout = error instanceof Error && error.name === 'AbortError'
+    throw new GeocontrolHttpError(
+      isTimeout ? 504 : 502,
+      isTimeout
+        ? 'O serviço Geocontrol demorou para responder.'
+        : 'Falha de conexão ao consultar o serviço Geocontrol.',
+      isTimeout ? 'GEOCONTROL_TIMEOUT' : 'GEOCONTROL_NETWORK_ERROR',
+    )
+  }
+
+  if (!response.ok) {
+    const errorPayload = await safeReadJson<{ error?: unknown; code?: unknown }>(response)
+    const msg =
+      typeof errorPayload?.error === 'string' && errorPayload.error.trim()
+        ? errorPayload.error.trim()
+        : `Falha ao consultar dados Geocontrol (${response.status}).`
+    const code = typeof errorPayload?.code === 'string' ? errorPayload.code : undefined
+    throw new GeocontrolHttpError(response.status, msg, code)
+  }
+
+  if (response.status === 204 || response.status === 205 || response.status === 304) {
+    return []
+  }
+
+  const rawText = await response.text()
+  const trimmed = rawText.trim()
+  if (!trimmed) {
+    return []
+  }
+
+  try {
+    return JSON.parse(trimmed) as GeocontrolJson
+  } catch {
+    throw new GeocontrolHttpError(
+      502,
+      'Resposta inválida do serviço Geocontrol.',
+      'GEOCONTROL_INVALID_PAYLOAD',
+    )
+  }
 }
 
 export async function pesquisarPontosDeParada(
@@ -719,11 +835,17 @@ export async function pesquisarPontosDeParadaPorTermos(
 
   const results: GeocontrolJson[] = []
   let firstError: unknown
-  for (const query of queries) {
-    try {
-      results.push(await pesquisarPontosDeParada(query, options))
-    } catch (error) {
-      firstError ??= error
+  for (let i = 0; i < queries.length; i += 3) {
+    const batch = queries.slice(i, i + 3)
+    const settled = await Promise.allSettled(
+      batch.map((query) => pesquisarPontosDeParada(query, options)),
+    )
+    for (const outcome of settled) {
+      if (outcome.status === 'fulfilled') {
+        results.push(outcome.value)
+      } else {
+        firstError ??= outcome.reason
+      }
     }
   }
   if (results.length === 0 && firstError) throw firstError
@@ -781,14 +903,266 @@ export async function obterEstimativasPorOrigem(
   return postGeocontrol('obterEstimativasPorOrigem', { pontoDeOrigemId }, options)
 }
 
+export async function listarItinerarios(
+  options: CeturbServiceOptions = {},
+): Promise<GeocontrolJson> {
+  const nowMs = Date.now()
+  const cached = geocontrolItinerariesCache.get('all')
+  if (!options.forceRefresh && cached && nowMs - cached.savedAt < GEOCONTROL_ITINERARIES_CACHE_TTL_MS) {
+    return cached.data
+  }
+  const data = await postGeocontrol('listarItinerarios', {}, options)
+  geocontrolItinerariesCache.set('all', { data, savedAt: nowMs })
+  return data
+}
+
+export async function getItinerario(
+  itinerarioId: number,
+  options: CeturbServiceOptions = {},
+): Promise<GeocontrolJson> {
+  if (!Number.isSafeInteger(itinerarioId) || itinerarioId <= 0) {
+    throw new Error('O identificador do itinerário é inválido.')
+  }
+  const cacheKey = `itin:${itinerarioId}`
+  const nowMs = Date.now()
+  const cached = geocontrolItinerariesCache.get(cacheKey)
+  if (!options.forceRefresh && cached && nowMs - cached.savedAt < GEOCONTROL_ITINERARIES_CACHE_TTL_MS) {
+    return cached.data
+  }
+  const data = await postGeocontrol('getItinerario', { itinerarioId }, options)
+  geocontrolItinerariesCache.set(cacheKey, { data, savedAt: nowMs })
+  return data
+}
+
 export async function obterUltimaPosicaoDoVeiculo(
   veiculoIds: number[],
   options: CeturbServiceOptions = {},
 ): Promise<GeocontrolJson> {
-  if (veiculoIds.some((id) => !Number.isSafeInteger(id) || id <= 0)) {
+  const ids = [...new Set(veiculoIds)]
+  if (ids.some((id) => !Number.isSafeInteger(id) || id <= 0)) {
     throw new Error('A lista contém um identificador de veículo inválido.')
   }
-  return postGeocontrol('obterUltimaPosicaoDoVeiculo', { veiculoIds }, options)
+  if (ids.length === 0) return []
+  return postGeocontrol('obterUltimaPosicaoDoVeiculo', { veiculoIds: ids }, options)
+}
+
+function asGeoRecord(v: GeocontrolJson): Record<string, GeocontrolJson> | null {
+  return typeof v === 'object' && v !== null && !Array.isArray(v)
+    ? (v as Record<string, GeocontrolJson>)
+    : null
+}
+
+function pickGeoString(rec: Record<string, GeocontrolJson>, keys: string[]): string {
+  const lowerKeys = new Set(keys.map((k) => k.toLowerCase()))
+  for (const [k, val] of Object.entries(rec)) {
+    if (lowerKeys.has(k.toLowerCase()) && (typeof val === 'string' || typeof val === 'number')) {
+      const s = String(val).trim()
+      if (s) return s
+    }
+  }
+  return ''
+}
+
+function pickGeoNum(rec: Record<string, GeocontrolJson>, keys: string[]): number | undefined {
+  const s = pickGeoString(rec, keys).replace(',', '.')
+  if (!s) return undefined
+  const n = Number(s)
+  return Number.isFinite(n) ? n : undefined
+}
+
+function collectGeoRecords(value: GeocontrolJson, depth = 0): Record<string, GeocontrolJson>[] {
+  if (depth > 5) return []
+  if (Array.isArray(value)) {
+    return value.flatMap((entry) => collectGeoRecords(entry, depth + 1))
+  }
+  const rec = asGeoRecord(value)
+  if (!rec) return []
+  for (const key of ['dados', 'data', 'itinerarios', 'veiculos', 'posicoes', 'resultados', 'items']) {
+    if (rec[key] !== undefined && (Array.isArray(rec[key]) || asGeoRecord(rec[key]))) {
+      const nested = collectGeoRecords(rec[key], depth + 1)
+      if (nested.length > 0) return nested
+    }
+  }
+  return [rec]
+}
+
+export function parseGeocontrolItineraries(value: GeocontrolJson): GeocontrolItineraryInfo[] {
+  const out = new Map<number, GeocontrolItineraryInfo>()
+  for (const rec of collectGeoRecords(value)) {
+    const id = pickGeoNum(rec, ['itinerarioId', 'idItinerario', 'id'])
+    if (!id || !Number.isSafeInteger(id) || id <= 0) continue
+    const rawLine = pickGeoString(rec, [
+      'identificadorLinha',
+      'codigoLinha',
+      'linha',
+      'numeroLinha',
+      'linhaCodigo',
+    ])
+    const lineNorm = rawLine ? normalizeLineCode(rawLine) : null
+    const lineName = pickGeoString(rec, ['descricaoLinha', 'nomeLinha', 'descricao'])
+    const direction = pickGeoString(rec, ['sentido', 'direcao', 'bandeira', 'destino'])
+    const bandeira = pickGeoString(rec, ['bandeira', 'destino'])
+    const coordsRaw = rec.coordenadas ?? rec.pontos ?? rec.tracado ?? rec.geometria
+    const coordinates: Array<[number, number]> = []
+    if (Array.isArray(coordsRaw)) {
+      for (const pt of coordsRaw) {
+        const ptRec = asGeoRecord(pt)
+        if (!ptRec) continue
+        const lat = pickGeoNum(ptRec, ['latitude', 'lat', 'y'])
+        const lon = pickGeoNum(ptRec, ['longitude', 'lon', 'lng', 'x'])
+        if (lat !== undefined && lon !== undefined && Math.abs(lat) <= 90 && Math.abs(lon) <= 180) {
+          coordinates.push([lat, lon])
+        }
+      }
+    }
+    out.set(id, {
+      itineraryId: id,
+      ...(lineNorm ? { lineId: lineNorm.id, lineCode: lineNorm.code } : {}),
+      ...(lineName ? { lineName } : {}),
+      ...(direction ? { direction } : {}),
+      ...(bandeira ? { bandeira } : {}),
+      ...(coordinates.length > 0 ? { coordinates } : {}),
+    })
+  }
+  return [...out.values()]
+}
+
+export function parseGeocontrolVehiclePositions(value: GeocontrolJson): GeocontrolVehiclePosition[] {
+  const out = new Map<number, GeocontrolVehiclePosition>()
+  const fallbackNow = Date.now()
+  for (const rec of collectGeoRecords(value)) {
+    const vehicleId = pickGeoNum(rec, ['veiculoId', 'idVeiculo', 'veiculo', 'id'])
+    const lat = pickGeoNum(rec, ['latitude', 'lat', 'y'])
+    const lon = pickGeoNum(rec, ['longitude', 'lon', 'lng', 'long', 'x'])
+    if (
+      !vehicleId ||
+      !Number.isSafeInteger(vehicleId) ||
+      vehicleId <= 0 ||
+      lat === undefined ||
+      lon === undefined ||
+      Math.abs(lat) > 90 ||
+      Math.abs(lon) > 180
+    ) {
+      continue
+    }
+    const rawLine = pickGeoString(rec, ['codigoLinha', 'identificadorLinha', 'linha', 'linhaCodigo'])
+    const lineNorm = rawLine ? normalizeLineCode(rawLine) : null
+    const itineraryId = pickGeoNum(rec, ['itinerarioId', 'idItinerario'])
+    const prefix = pickGeoString(rec, ['prefixo', 'identificador', 'numeroOrdem', 'ordem'])
+    const direction = pickGeoString(rec, ['sentido', 'destino', 'bandeira'])
+    const speed = pickGeoNum(rec, ['velocidade', 'speed'])
+    const bearing = pickGeoNum(rec, ['direcao', 'rumo', 'heading', 'bearing', 'angulo'])
+    const rawTs = pickGeoNum(rec, ['dataHora', 'horario', 'timestamp', 'horarioDoServidor', 'ultimaAtualizacao'])
+    const updatedAtMs = rawTs && rawTs > 1_000_000_000_000 ? rawTs : fallbackNow
+    out.set(vehicleId, {
+      vehicleId,
+      ...(prefix ? { prefix } : {}),
+      ...(lineNorm ? { lineId: lineNorm.id, lineCode: lineNorm.code } : {}),
+      ...(itineraryId && Number.isSafeInteger(itineraryId) ? { itineraryId } : {}),
+      ...(direction ? { direction } : {}),
+      lat,
+      lon,
+      ...(speed !== undefined ? { speed } : {}),
+      ...(bearing !== undefined ? { bearing } : {}),
+      updatedAtMs,
+      ...(typeof rec.acessivel === 'boolean' ? { accessible: rec.acessivel } : {}),
+      ...(typeof rec.arCondicionado === 'boolean' ? { airConditioned: rec.arCondicionado } : {}),
+    })
+  }
+  return [...out.values()]
+}
+
+export async function ensureCeturbCorridorsLoaded(
+  fetchAsset: typeof fetch = fetch,
+): Promise<CeturbCorridorsAsset | null> {
+  if (corridorsAssetCache) return corridorsAssetCache
+  if (corridorsLoadPromise) return corridorsLoadPromise
+  corridorsLoadPromise = (async () => {
+    try {
+      const base =
+        typeof import.meta !== 'undefined' && (import.meta as any).env?.BASE_URL
+          ? String((import.meta as any).env.BASE_URL)
+          : '/'
+      const response = await fetchAsset(`${base}data/ceturb-corridors.json`)
+      if (!response.ok) return null
+      const data = (await safeReadJson<CeturbCorridorsAsset>(response)) ?? null
+      if (data && data.corridors && typeof data.corridors === 'object') {
+        corridorsAssetCache = data
+        return data
+      }
+      return null
+    } catch {
+      return null
+    } finally {
+      corridorsLoadPromise = null
+    }
+  })()
+  return corridorsLoadPromise
+}
+
+export function getLoadedCeturbCorridors(): CeturbCorridorsAsset | null {
+  return corridorsAssetCache
+}
+
+export function setCeturbCorridorsForTest(asset: CeturbCorridorsAsset | null): void {
+  corridorsAssetCache = asset
+}
+
+export function findCorridorLinesForStop(
+  stop: Pick<BusStop, 'lat' | 'lon' | 'name' | 'street' | 'municipality'>,
+  allLines: CeturbLine[],
+  corridors: Record<string, string[]> | null = corridorsAssetCache?.corridors ?? null,
+): CeturbLine[] {
+  const byId = new Map<string, CeturbLine>()
+  const addLine = (line: CeturbLine) => {
+    if (!byId.has(line.id)) byId.set(line.id, line)
+  }
+
+  // 1. Terminal Urbano / Rodoviária / Estação Aquaviária -> todas as linhas daquele terminal
+  const hub = findTerminalHubForStop(stop)
+  if (hub) {
+    for (const line of getCeturbLinesForTerminalHub(hub, allLines)) {
+      addLine(line)
+    }
+  }
+
+  // 2. Cruzamento exato ou por via principal no índice oficial de itinerários da Ceturb
+  if (corridors) {
+    const lookupByCode = new Map<string, CeturbLine>()
+    for (const line of allLines) {
+      lookupByCode.set(line.code.toUpperCase(), line)
+      lookupByCode.set(line.id.toUpperCase(), line)
+    }
+    const candidates = [normalizeViaName(stop.street), normalizeViaName(stop.name)].filter(Boolean)
+    const matchedCodes = new Set<string>()
+    for (const via of candidates) {
+      const exact = corridors[via]
+      if (Array.isArray(exact)) {
+        exact.forEach((code) => matchedCodes.add(code))
+      } else if (via.length >= 10) {
+        for (const [corridorStreet, codes] of Object.entries(corridors)) {
+          if (corridorStreet.includes(via) || via.includes(corridorStreet)) {
+            codes.forEach((code) => matchedCodes.add(code))
+          }
+        }
+      }
+    }
+    for (const code of matchedCodes) {
+      const norm = normalizeLineCode(code)
+      const line = lookupByCode.get(norm.code.toUpperCase()) ?? lookupByCode.get(norm.id.toUpperCase())
+      if (line) addLine(line)
+      else {
+        addLine({
+          id: norm.id,
+          code: norm.code,
+          name: `Linha ${norm.code}`,
+          category: inferModalCategory(norm.id, ''),
+        })
+      }
+    }
+  }
+
+  return [...byId.values()].sort((a, b) => a.code.localeCompare(b.code, 'pt-BR', { numeric: true }))
 }
 
 /**
@@ -814,12 +1188,13 @@ export async function fetchLines(options: CeturbServiceOptions = {}): Promise<Ce
   // Tenta via proxy do Cloudflare Worker primeiro (evita bloqueio de CORS no navegador)
   if (workerUrl) {
     try {
-      const res = await fetcher(`${workerUrl}/ceturb/lines?tipo=T`, {
-        method: 'GET',
-        headers: { Accept: 'application/json' },
-      })
+      const res = await fetchWithTimeout(
+        `${workerUrl}/ceturb/lines?tipo=T`,
+        { method: 'GET', headers: { Accept: 'application/json' } },
+        fetcher,
+      )
       if (res.ok) {
-        const json = (await res.json()) as { lines?: unknown }
+        const json = await safeReadJson<{ lines?: unknown }>(res)
         if (Array.isArray(json?.lines) && json.lines.length > 0) {
           rawLines = json.lines as CeturbLineRaw[]
         }
@@ -832,12 +1207,13 @@ export async function fetchLines(options: CeturbServiceOptions = {}): Promise<Ce
   // Fallback direto na API da Ceturb caso o Worker não esteja acessível no ambiente
   if (!rawLines) {
     try {
-      const res = await fetcher(`${DIRECT_CETURB_ONIBUS_URL}/api/ConsultaLinha?Tipo_Linha=T`, {
-        method: 'GET',
-        headers: { Accept: 'application/json' },
-      })
+      const res = await fetchWithTimeout(
+        `${DIRECT_CETURB_ONIBUS_URL}/api/ConsultaLinha?Tipo_Linha=T`,
+        { method: 'GET', headers: { Accept: 'application/json' } },
+        fetcher,
+      )
       if (res.ok) {
-        const json = (await res.json()) as unknown
+        const json = await safeReadJson<unknown>(res)
         if (Array.isArray(json) && json.length > 0) {
           rawLines = json as CeturbLineRaw[]
         }
@@ -859,6 +1235,10 @@ export async function fetchLines(options: CeturbServiceOptions = {}): Promise<Ce
   const staleCached = readStorageJson<{ lines: CeturbLine[]; savedAt: number }>(STORAGE_KEY_LINES)
   if (staleCached && Array.isArray(staleCached.lines) && staleCached.lines.length > 0) {
     return staleCached.lines
+  }
+
+  if (corridorsAssetCache?.lines?.length) {
+    return corridorsAssetCache.lines.map(mapRawLineToCeturbLine).sort((a, b) => a.id.localeCompare(b.id))
   }
 
   return FALLBACK_CETURB_LINES_RAW.map(mapRawLineToCeturbLine)
@@ -890,15 +1270,16 @@ export async function fetchSchedules(
 
   if (workerUrl) {
     try {
-      const res = await fetcher(`${workerUrl}/ceturb/schedules?line=${encodeURIComponent(id)}`, {
-        method: 'GET',
-        headers: { Accept: 'application/json' },
-      })
+      const res = await fetchWithTimeout(
+        `${workerUrl}/ceturb/schedules?line=${encodeURIComponent(id)}`,
+        { method: 'GET', headers: { Accept: 'application/json' } },
+        fetcher,
+      )
       if (res.ok) {
-        const json = (await res.json()) as {
+        const json = await safeReadJson<{
           schedules?: unknown
           observations?: unknown
-        }
+        }>(res)
         if (Array.isArray(json?.schedules)) {
           rawSchedules = json.schedules as CeturbScheduleRaw[]
           rawObservations = Array.isArray(json?.observations)
@@ -922,19 +1303,19 @@ export async function fetchSchedules(
         : `${DIRECT_CETURB_ONIBUS_URL}/api/BuscaHorarioObse?Linha=${encodeURIComponent(id)}`
 
       const [sRes, oRes] = await Promise.all([
-        fetcher(schedUrl, { method: 'GET', headers: { Accept: 'application/json' } }),
-        fetcher(obseUrl, { method: 'GET', headers: { Accept: 'application/json' } }).catch(
+        fetchWithTimeout(schedUrl, { method: 'GET', headers: { Accept: 'application/json' } }, fetcher),
+        fetchWithTimeout(obseUrl, { method: 'GET', headers: { Accept: 'application/json' } }, fetcher).catch(
           () => null,
         ),
       ])
       if (sRes.ok) {
-        const sJson = (await sRes.json()) as unknown
+        const sJson = await safeReadJson<unknown>(sRes)
         if (Array.isArray(sJson)) {
           rawSchedules = sJson as CeturbScheduleRaw[]
         }
       }
       if (oRes && oRes.ok) {
-        const oJson = (await oRes.json()) as unknown
+        const oJson = await safeReadJson<unknown>(oRes)
         if (Array.isArray(oJson)) {
           rawObservations = oJson as CeturbObservationRaw[]
         }
@@ -992,12 +1373,13 @@ export async function fetchItinerary(
 
   if (workerUrl) {
     try {
-      const res = await fetcher(`${workerUrl}/ceturb/itinerary?line=${encodeURIComponent(id)}`, {
-        method: 'GET',
-        headers: { Accept: 'application/json' },
-      })
+      const res = await fetchWithTimeout(
+        `${workerUrl}/ceturb/itinerary?line=${encodeURIComponent(id)}`,
+        { method: 'GET', headers: { Accept: 'application/json' } },
+        fetcher,
+      )
       if (res.ok) {
-        const json = (await res.json()) as { itinerary?: unknown }
+        const json = await safeReadJson<{ itinerary?: unknown }>(res)
         if (Array.isArray(json?.itinerary)) {
           rawItinerary = json.itinerary as CeturbItineraryRaw[]
         }
@@ -1013,12 +1395,13 @@ export async function fetchItinerary(
       const itinUrl = isNum
         ? `${DIRECT_CETURB_ONIBUS_URL}/api/BuscaItinerarios/${encodeURIComponent(code)}`
         : `${DIRECT_CETURB_ONIBUS_URL}/api/BuscaItinerarios?Linha=${encodeURIComponent(id)}`
-      const res = await fetcher(itinUrl, {
-        method: 'GET',
-        headers: { Accept: 'application/json' },
-      })
+      const res = await fetchWithTimeout(
+        itinUrl,
+        { method: 'GET', headers: { Accept: 'application/json' } },
+        fetcher,
+      )
       if (res.ok) {
-        const json = (await res.json()) as unknown
+        const json = await safeReadJson<unknown>(res)
         if (Array.isArray(json)) {
           rawItinerary = json as CeturbItineraryRaw[]
         }
@@ -1065,12 +1448,13 @@ export async function fetchTemporalIntegration(
   const workerUrl = getWorkerBaseUrl(options.workerBaseUrl)
   if (workerUrl) {
     try {
-      const res = await fetcher(`${workerUrl}/ceturb/integrations`, {
-        method: 'GET',
-        headers: { Accept: 'application/json' },
-      })
+      const res = await fetchWithTimeout(
+        `${workerUrl}/ceturb/integrations`,
+        { method: 'GET', headers: { Accept: 'application/json' } },
+        fetcher,
+      )
       if (res.ok) {
-        const json = (await res.json()) as { integrations?: unknown }
+        const json = await safeReadJson<{ integrations?: unknown }>(res)
         if (Array.isArray(json?.integrations) && json.integrations.length > 0) {
           const items = json.integrations as IntegracaoTemporalPITGrid[]
           writeStorageJson(STORAGE_KEY_INTEGRATIONS, { items, savedAt: nowMs })
@@ -1111,12 +1495,13 @@ export async function fetchFares(options: CeturbServiceOptions = {}): Promise<Ce
   const workerUrl = getWorkerBaseUrl(options.workerBaseUrl)
   if (workerUrl) {
     try {
-      const res = await fetcher(`${workerUrl}/ceturb/fares`, {
-        method: 'GET',
-        headers: { Accept: 'application/json' },
-      })
+      const res = await fetchWithTimeout(
+        `${workerUrl}/ceturb/fares`,
+        { method: 'GET', headers: { Accept: 'application/json' } },
+        fetcher,
+      )
       if (res.ok) {
-        const json = (await res.json()) as CeturbFareBundle
+        const json = await safeReadJson<CeturbFareBundle>(res)
         if (json && Array.isArray(json.modals)) {
           writeStorageJson(STORAGE_KEY_FARES, { bundle: json, savedAt: nowMs })
           return json
@@ -1130,15 +1515,285 @@ export async function fetchFares(options: CeturbServiceOptions = {}): Promise<Ce
   return FALLBACK_FARES
 }
 
+const TRANSCOL_FARE_WEEKDAY = 5.1
+const TRANSCOL_FARE_SUNDAY = 4.5
+const TRANSCOL_FARE_STUDENT = 2.55
+const BIKE_GV_FARE = 2.55
+const INTEGRATED_BUS_CATEGORIES = new Set<CeturbModalCategory>([
+  'transcol',
+  'alimentadora',
+  'municipal',
+  'aquaviario',
+])
+
+function roundCurrency(value: number): number {
+  return Math.round(value * 100) / 100
+}
+
+function getLegBasePrice(
+  leg: FareLegInput,
+  dayType: CeturbDayTab,
+  paymentMethod: FarePaymentMethod,
+): number {
+  if (leg.category === 'bikegv') return BIKE_GV_FARE
+  if (leg.category === 'seletivo') return roundCurrency(leg.customFare ?? TRANSCOL_FARE_WEEKDAY)
+  if (dayType === 'domingo') return TRANSCOL_FARE_SUNDAY
+  if (paymentMethod === 'estudante') return TRANSCOL_FARE_STUDENT
+  return TRANSCOL_FARE_WEEKDAY
+}
+
 /**
- * 6. `calculateRoute(origin, destination)`: Serviço desacoplado de cálculo de rota,
- * pronto para plugar motor de roteirização multi-trecho / grafo GTFS no futuro,
- * já entregando sugestões diretas baseadas nos corredores e terminais conhecidos.
+ * Calcula tarifa exata Ceturb-ES / Cartão GV considerando:
+ * - Tarifa única integrada (R$ 5,10 Seg–Sáb | R$ 4,50 Domingos c/ Cartão GV | R$ 2,55 Estudante)
+ * - Integração física gratuita nos 10 Terminais Urbanos
+ * - Integração temporal/modal com Cartão GV (até 2 integrações / 3 embarques em 90 min,
+ *   incluindo Transcol, linhas municipais integradas e Aquaviário GV)
+ * - Sem cobrança dupla indevida quando há integração válida.
+ */
+export function calculateIntegratedFare(
+  legs: FareLegInput[],
+  options: {
+    dayType?: CeturbDayTab
+    paymentMethod?: FarePaymentMethod
+  } = {},
+): FareBreakdown {
+  const dayType = options.dayType ?? getActiveDayTabForDate(new Date())
+  const paymentMethod = options.paymentMethod ?? 'cartao-gv'
+  const safeLegs: FareLegInput[] = legs.length > 0 ? legs : [{ category: 'transcol' }]
+
+  const breakdown: FareLegBreakdown[] = []
+  let baseFare = 0
+  let finalFare = 0
+  let integrationCount = 0
+  let hasActiveIntegratedAnchor = false
+  let hasTerminalTransfer = false
+  let hasTemporalTransfer = false
+  let hasAquaviarioTransfer = false
+  let hasUnintegratedExtra = false
+  let sundayStudentNotice = false
+
+  for (let i = 0; i < safeLegs.length; i++) {
+    const leg = safeLegs[i]
+    const isIntegratedModal = INTEGRATED_BUS_CATEGORIES.has(leg.category)
+    const legBase = getLegBasePrice(leg, dayType, paymentMethod)
+    if (dayType === 'domingo' && paymentMethod === 'estudante' && isIntegratedModal) {
+      sundayStudentNotice = true
+    }
+
+    baseFare = roundCurrency(baseFare + legBase)
+
+    if (!isIntegratedModal) {
+      finalFare = roundCurrency(finalFare + legBase)
+      breakdown.push({
+        order: i + 1,
+        category: leg.category,
+        lineCode: leg.lineCode,
+        basePrice: legBase,
+        chargedPrice: legBase,
+        discountApplied: 0,
+        reason:
+          leg.category === 'bikegv'
+            ? 'Bike GV (tarifa dedicada R$ 2,55)'
+            : 'Serviço diferenciado sem integração tarifária automática',
+      })
+      continue
+    }
+
+    if (!hasActiveIntegratedAnchor) {
+      hasActiveIntegratedAnchor = true
+      finalFare = roundCurrency(finalFare + legBase)
+      breakdown.push({
+        order: i + 1,
+        category: leg.category,
+        lineCode: leg.lineCode,
+        basePrice: legBase,
+        chargedPrice: legBase,
+        discountApplied: 0,
+        reason:
+          dayType === 'domingo'
+            ? '1º embarque · tarifa promocional de domingo (Cartão GV)'
+            : paymentMethod === 'estudante'
+              ? '1º embarque · meia-passagem estudantil'
+              : '1º embarque · tarifa única integrada',
+      })
+      continue
+    }
+
+    const viaTerminal = leg.viaTerminal === true
+    const windowMinutes = leg.minutesSinceFirstBoarding ?? 45
+    const cardSupportsTemporal = paymentMethod === 'cartao-gv' || paymentMethod === 'estudante'
+    const withinLimit = integrationCount < 2
+    const canIntegrateTemporal =
+      cardSupportsTemporal &&
+      !leg.isSameLineReturn &&
+      windowMinutes <= 90
+
+    if ((viaTerminal || canIntegrateTemporal) && withinLimit) {
+      integrationCount += 1
+      if (viaTerminal) hasTerminalTransfer = true
+      else hasTemporalTransfer = true
+      if (leg.category === 'aquaviario' || safeLegs[i - 1]?.category === 'aquaviario') {
+        hasAquaviarioTransfer = true
+      }
+
+      breakdown.push({
+        order: i + 1,
+        category: leg.category,
+        lineCode: leg.lineCode,
+        basePrice: legBase,
+        chargedPrice: 0,
+        discountApplied: legBase,
+        reason: viaTerminal
+          ? 'Integração física gratuita no terminal (sem 2ª passagem)'
+          : leg.category === 'aquaviario'
+            ? 'Integração modal Aquaviário ↔ Transcol gratuita (90 min Cartão GV)'
+            : 'Integração temporal gratuita via Cartão GV (até 90 min)',
+      })
+    } else {
+      hasUnintegratedExtra = true
+      finalFare = roundCurrency(finalFare + legBase)
+      let reason = 'Nova passagem cobrada'
+      if (!withinLimit) {
+        reason = 'Limite de 2 integrações gratuitas por viagem atingido'
+      } else if (leg.isSameLineReturn) {
+        reason = 'Retorno imediato na mesma linha não gera integração gratuita'
+      } else if (windowMinutes > 90) {
+        reason = 'Janela temporal acima de 90 min fora de terminal'
+      } else if (!cardSupportsTemporal) {
+        reason = 'Fora do terminal, NFC/QR avulso cobra nova tarifa (use Cartão GV para isenção)'
+      }
+      breakdown.push({
+        order: i + 1,
+        category: leg.category,
+        lineCode: leg.lineCode,
+        basePrice: legBase,
+        chargedPrice: legBase,
+        discountApplied: 0,
+        reason,
+      })
+    }
+  }
+
+  const integrationDiscount = roundCurrency(Math.max(0, baseFare - finalFare))
+  const integrationApplied = integrationDiscount > 0
+
+  let integrationType: FareBreakdown['integrationType'] = 'direto'
+  if (safeLegs.length > 1) {
+    if (!integrationApplied) integrationType = 'sem-integracao'
+    else if (hasAquaviarioTransfer) integrationType = 'modal-aquaviario'
+    else if (hasTerminalTransfer && hasTemporalTransfer) integrationType = 'misto'
+    else if (hasTerminalTransfer) integrationType = 'terminal'
+    else integrationType = 'temporal'
+  }
+
+  const notes: string[] = []
+  if (safeLegs.length === 1) {
+    notes.push('Viagem direta em embarque único.')
+  } else if (integrationApplied && !hasUnintegratedExtra) {
+    notes.push(
+      hasTerminalTransfer && !hasTemporalTransfer
+        ? 'Integração física no terminal aplicada: você paga apenas 1 passagem.'
+        : hasAquaviarioTransfer
+          ? 'Integração Cartão GV entre Aquaviário e Transcol aplicada (até 90 min): sem cobrança dupla.'
+          : 'Integração temporal Cartão GV (até 90 min) aplicada: sem cobrança dupla.',
+    )
+  } else if (integrationApplied && hasUnintegratedExtra) {
+    notes.push('Integração parcial aplicada nos trechos elegíveis.')
+  } else {
+    notes.push('Trechos sem regra de integração gratuita entre si.')
+  }
+  if (sundayStudentNotice) {
+    notes.push('Cartão Escolar não opera em domingos comuns (salvo Enem); considerada tarifa cidadã de domingo (R$ 4,50).')
+  }
+
+  return {
+    baseFare,
+    integrationDiscount,
+    finalFare,
+    integrationApplied,
+    integrationType,
+    dayType,
+    paymentMethod,
+    explanation: notes.join(' '),
+    legs: breakdown,
+  }
+}
+
+const ROUTE_PLACE_ALIASES: Record<string, string[]> = {
+  ifes: ['av. vitoria', 'jucutuquara', '500', '503', '504', '506', '509', '515', '572', '101', '112'],
+  ufes: ['fernando ferrari', 'goiabeiras', '501', '503', '504', '506', '507', '508', '520'],
+  'praca do papa': ['0401', '0402', 'praca do papa', 'enseada', '500', '508', '515', '520'],
+  prainha: ['0401', '0403', 'prainha', '500', '507', '514'],
+  'porto de santana': ['0402', '0403', 'porto de santana'],
+  centro: ['beira mar', 'centro', '500', '505', '509', '515', '103', '112'],
+  camburi: ['camburi', '501', '503', '505', '510', '560', '572'],
+  'praia do canto': ['reta da penha', '3a ponte', '500', '507', '508', '520'],
+  'campo grande': ['campo grande', '509', '526', '535', '591'],
+}
+
+function findLinesForPlace(
+  placeQuery: string,
+  lines: CeturbLine[],
+  corridors: Record<string, string[]> | null,
+): { matchedLines: CeturbLine[]; matchedHubName?: string } {
+  const normQuery = removeAccents(placeQuery.trim())
+  const normVia = normalizeViaName(placeQuery)
+  const matched = new Map<string, CeturbLine>()
+  const add = (l: CeturbLine) => {
+    if (!matched.has(l.id)) matched.set(l.id, l)
+  }
+
+  // 1. Checa Terminais / Estações GV
+  let matchedHubName: string | undefined
+  const hub = GV_TERMINAL_HUBS.find((h) =>
+    h.searchAliases.some((alias) => normQuery.includes(alias) || alias.includes(normQuery)),
+  )
+  if (hub) {
+    matchedHubName = hub.shortName
+    for (const l of getCeturbLinesForTerminalHub(hub, lines)) add(l)
+  }
+
+  // 2. Busca padrão no catálogo de linhas
+  for (const l of filterLines(lines, placeQuery)) add(l)
+
+  // 3. Expansão por polos conhecidos (Ifes, UFES, Praça do Papa, etc.)
+  for (const [aliasKey, tokens] of Object.entries(ROUTE_PLACE_ALIASES)) {
+    if (normQuery.includes(aliasKey)) {
+      for (const l of lines) {
+        const lineNorm = removeAccents(`${l.code} ${l.id} ${l.name}`)
+        if (tokens.some((t) => lineNorm.includes(t))) add(l)
+      }
+    }
+  }
+
+  // 4. Índice oficial de logradouros Ceturb (se carregado)
+  if (corridors && normVia.length >= 4) {
+    const byCode = new Map(lines.map((l) => [l.code.toUpperCase(), l]))
+    for (const [street, codes] of Object.entries(corridors)) {
+      if (street.includes(normVia) || normVia.includes(street)) {
+        for (const c of codes) {
+          const line = byCode.get(c.toUpperCase())
+          if (line) add(line)
+        }
+      }
+    }
+  }
+
+  return { matchedLines: [...matched.values()], matchedHubName }
+}
+
+/**
+ * 6. `calculateRoute(origin, destination)`: Motor de rotas Ceturb-ES com comparação de trajetos
+ * (direto, via terminal, temporal Cartão GV e Aquaviário) e cálculo exato de tarifa integrada.
  */
 export async function calculateRoute(
   origin: string,
   destination: string,
-  options: { availableLines?: CeturbLine[] } = {},
+  options: {
+    availableLines?: CeturbLine[]
+    dayType?: CeturbDayTab
+    paymentMethod?: FarePaymentMethod
+  } = {},
 ): Promise<RouteCalculationResult> {
   const cleanOrigin = origin.trim()
   const cleanDest = destination.trim()
@@ -1150,25 +1805,114 @@ export async function calculateRoute(
     options.availableLines && options.availableLines.length > 0
       ? options.availableLines
       : await fetchLines()
+  const corridors = corridorsAssetCache?.corridors ?? null
+  const dayType = options.dayType ?? getActiveDayTabForDate(new Date())
+  const paymentMethod = options.paymentMethod ?? 'cartao-gv'
 
-  const originMatches = new Set(filterLines(lines, cleanOrigin).map((l) => l.id))
-  const destMatches = filterLines(lines, cleanDest)
+  const originRes = findLinesForPlace(cleanOrigin, lines, corridors)
+  const destRes = findLinesForPlace(cleanDest, lines, corridors)
 
+  const originSet = new Set(originRes.matchedLines.map((l) => l.id))
+  const directLines = destRes.matchedLines.filter((l) => originSet.has(l.id))
+
+  const routeOptions: RouteOption[] = []
   const suggestedDirectLines: RouteCalculationSuggestion[] = []
-  for (const line of destMatches) {
-    if (originMatches.has(line.id)) {
-      suggestedDirectLines.push({
-        line,
-        matchReason: `Atende ${cleanOrigin} e ${cleanDest} no mesmo eixo/terminal`,
+
+  // Opção 1: Linhas diretas (1 embarque)
+  for (const line of directLines.slice(0, 3)) {
+    const fareBreakdown = calculateIntegratedFare(
+      [{ category: line.category, lineCode: line.code }],
+      { dayType, paymentMethod },
+    )
+    const optionType = line.category === 'aquaviario' ? 'aquaviario' : 'direto'
+    routeOptions.push({
+      id: `direct-${line.id}`,
+      type: optionType,
+      title: `Direto na linha ${line.code}`,
+      lines: [line],
+      integrationWindowMinutes: 0,
+      estimatedMinutes: 35,
+      fareBreakdown,
+      summary: `Embarque único de ${cleanOrigin} até ${cleanDest} sem troca de linha.`,
+    })
+    suggestedDirectLines.push({
+      line,
+      matchReason: `Atende ${cleanOrigin} e ${cleanDest} diretamente (${fareBreakdown.finalFare.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })})`,
+    })
+  }
+
+  // Opção 2: Conexão via Terminal Urbano compartilhado (2 embarques, integração física grátis)
+  const originSample = originRes.matchedLines.slice(0, 12)
+  const destSample = destRes.matchedLines.slice(0, 12)
+  for (const hub of GV_TERMINAL_HUBS) {
+    if (routeOptions.length >= 5) break
+    const hubLineIds = new Set(getCeturbLinesForTerminalHub(hub, lines).map((l) => l.id))
+    const l1 = originSample.find((l) => hubLineIds.has(l.id) && !directLines.some((d) => d.id === l.id))
+    const l2 = destSample.find((l) => hubLineIds.has(l.id) && l.id !== l1?.id)
+    if (l1 && l2) {
+      const fareBreakdown = calculateIntegratedFare(
+        [
+          { category: l1.category, lineCode: l1.code },
+          { category: l2.category, lineCode: l2.code, viaTerminal: hub.kind !== 'aquaviario' },
+        ],
+        { dayType, paymentMethod },
+      )
+      routeOptions.push({
+        id: `hub-${hub.id}-${l1.id}-${l2.id}`,
+        type: hub.kind === 'aquaviario' ? 'aquaviario' : 'terminal',
+        title: `${l1.code} → ${l2.code} via ${hub.shortName}`,
+        lines: [l1, l2],
+        transferHub: hub.shortName,
+        integrationWindowMinutes: 90,
+        estimatedMinutes: 48,
+        fareBreakdown,
+        summary:
+          hub.kind === 'aquaviario'
+            ? `Conexão modal na ${hub.shortName} com Cartão GV (janela 90 min).`
+            : `Integração física gratuita dentro do ${hub.name} (sem pagar 2ª passagem).`,
       })
+      if (suggestedDirectLines.length < 5) {
+        suggestedDirectLines.push({
+          line: l1,
+          matchReason: `Conexão com ${l2.code} via ${hub.shortName} (tarifa integrada)`,
+        })
+      }
     }
   }
 
-  // Se não achou interseção direta pelo nome curto, sugere troncais principais que conectam os dois lados
+  // Opção 3: Integração Temporal Cartão GV (90 min fora dos terminais)
+  if (routeOptions.length < 5 && originSample.length > 0 && destSample.length > 0) {
+    const l1 = originSample[0]
+    const l2 = destSample.find((l) => l.id !== l1.id) ?? destSample[0]
+    if (l1 && l2 && l1.id !== l2.id && !routeOptions.some((o) => o.lines.map((x) => x.id).join(',') === `${l1.id},${l2.id}`)) {
+      const fareBreakdown = calculateIntegratedFare(
+        [
+          { category: l1.category, lineCode: l1.code },
+          { category: l2.category, lineCode: l2.code, viaTerminal: false, minutesSinceFirstBoarding: 40 },
+        ],
+        { dayType, paymentMethod },
+      )
+      routeOptions.push({
+        id: `temporal-${l1.id}-${l2.id}`,
+        type: 'temporal',
+        title: `${l1.code} + ${l2.code} · Integração Temporal`,
+        lines: [l1, l2],
+        integrationWindowMinutes: 90,
+        estimatedMinutes: 45,
+        fareBreakdown,
+        summary: 'Troca de linha em corredor integrado com Cartão GV dentro de 90 min.',
+      })
+      if (suggestedDirectLines.length < 5) {
+        suggestedDirectLines.push({
+          line: l1,
+          matchReason: 'Conexão via Terminal Urbano ou Integração Temporal (90 min Cartão GV)',
+        })
+      }
+    }
+  }
+
   if (suggestedDirectLines.length === 0) {
-    const topOrigin = filterLines(lines, cleanOrigin).slice(0, 2)
-    const topDest = destMatches.slice(0, 2)
-    for (const l of [...topOrigin, ...topDest]) {
+    for (const l of [...originSample.slice(0, 2), ...destSample.slice(0, 2)]) {
       if (!suggestedDirectLines.some((s) => s.line.id === l.id)) {
         suggestedDirectLines.push({
           line: l,
@@ -1178,12 +1922,21 @@ export async function calculateRoute(
     }
   }
 
+  const primaryFare =
+    routeOptions[0]?.fareBreakdown ??
+    calculateIntegratedFare([{ category: 'transcol' }], { dayType, paymentMethod })
+
   return {
     origin: cleanOrigin,
     destination: cleanDest,
     status: 'preview',
-    engineMessage: 'Linhas troncais compatíveis com os pontos informados:',
+    engineMessage:
+      directLines.length > 0
+        ? `${directLines.length} linha(s) direta(s) e opções com integração sem cobrança dupla:`
+        : 'Opções integradas via terminal ou Cartão GV (sem cobrança dupla dentro da regra):',
     suggestedDirectLines: suggestedDirectLines.slice(0, 5),
+    routeOptions: routeOptions.slice(0, 5),
+    fareSummary: primaryFare,
     estimatedIntegrationMinutes: 90,
     calculatedAt: Date.now(),
   }
