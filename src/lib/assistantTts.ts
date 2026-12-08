@@ -25,7 +25,7 @@ export function setAutoTtsEnabled(enabled: boolean): void {
 }
 
 /**
- * Remove marcações Markdown e URLs longas para que a síntese de voz soe natural.
+ * Remove marcações Markdown, emojis e URLs longas para que a síntese de voz soe natural.
  */
 export function cleanTextForSpeech(raw: string): string {
   return raw
@@ -38,6 +38,7 @@ export function cleanTextForSpeech(raw: string): string {
     .replace(/^#{1,6}\s+/gm, '')
     .replace(/^\s*[-*•]\s+/gm, '')
     .replace(/https?:\/\/\S+/g, 'link')
+    .replace(/[\p{Extended_Pictographic}\uFE0F\u200D]/gu, '')
     .replace(/\r?\n{2,}/g, '. ')
     .replace(/\r?\n/g, ', ')
     .replace(/\s{2,}/g, ' ')

@@ -9,8 +9,9 @@ import {
   GOOGLE_OAUTH_TOKEN_URL,
   GROQ_CHAT_URL,
   GROQ_TRANSCRIBE_URL,
-  ELEVENLABS_TTS_BASE_URL,
-  DEFAULT_ELEVENLABS_VOICE_ID,
+  FISH_AUDIO_TTS_URL,
+  DEFAULT_FISH_AUDIO_REFERENCE_ID,
+  DEFAULT_FISH_AUDIO_MODEL,
   handleRequest,
   isValidGroqApiKey,
   listar_eventos,
@@ -1645,7 +1646,7 @@ describe('Cloudflare Worker Proxy (/chat)', () => {
     expect(resTiny.status).toBe(400)
   })
 
-  it('/tts: sintetiza voz via ElevenLabs com voice_settings robótico (JARVIS) e valida text / ELEVENLABS_API_KEY', async () => {
+  it('/tts: sintetiza voz via Fish Audio (Jarvis) com texto limpo e valida text / FISH_AUDIO_API_KEY', async () => {
     const token = await signTestJwt({
       iss: `https://securetoken.google.com/${PROJECT_ID}`,
       aud: PROJECT_ID,
@@ -1654,7 +1655,7 @@ describe('Cloudflare Worker Proxy (/chat)', () => {
       exp: nowSec + 3600,
     })
 
-    // 1. Sem ELEVENLABS_API_KEY -> 503
+    // 1. Sem FISH_AUDIO_API_KEY -> 503
     const envNoKey = makeBaseEnv()
     const baseFetcher = createMockFetcher()
     const reqNoKey = new Request('https://worker.example.com/tts', {
@@ -1669,20 +1670,23 @@ describe('Cloudflare Worker Proxy (/chat)', () => {
     const resNoKey = await handleRequest(reqNoKey, envNoKey, { fetcher: baseFetcher, nowMs })
     expect(resNoKey.status).toBe(503)
 
-    // 2. Com ELEVENLABS_API_KEY -> chama ElevenLabs e retorna audio/mpeg
+    // 2. Com FISH_AUDIO_API_KEY -> chama Fish Audio, limpa markdown/emojis e retorna audio/mpeg
     const envWithKey: Env = {
       ...makeBaseEnv(),
-      ELEVENLABS_API_KEY: 'xi_test_key_123456',
+      FISH_AUDIO_API_KEY: 'fa_test_key_123456',
     }
     let capturedUrl = ''
-    let capturedXiKey = ''
+    let capturedAuth = ''
+    let capturedModelHeader = ''
     let capturedBody: Record<string, any> = {}
 
     const ttsFetcher: typeof fetch = async (input, init) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
-      if (url.startsWith(ELEVENLABS_TTS_BASE_URL)) {
+      if (url === FISH_AUDIO_TTS_URL) {
         capturedUrl = url
-        capturedXiKey = new Headers(init?.headers).get('xi-api-key') ?? ''
+        const headers = new Headers(init?.headers)
+        capturedAuth = headers.get('Authorization') ?? ''
+        capturedModelHeader = headers.get('model') ?? ''
         capturedBody = JSON.parse(String(init?.body ?? '{}'))
         return new Response(new Uint8Array([0x49, 0x44, 0x33, 0x03]), {
           status: 200,
@@ -1699,16 +1703,18 @@ describe('Cloudflare Worker Proxy (/chat)', () => {
         Authorization: `Bearer ${token}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ text: 'Todos os sistemas operacionais.' }),
+      body: JSON.stringify({ text: '**Todos** os sistemas operacionais 🤖🔥.' }),
     })
     const resOk = await handleRequest(reqOk, envWithKey, { fetcher: ttsFetcher, nowMs })
     expect(resOk.status).toBe(200)
     expect(resOk.headers.get('Content-Type')).toBe('audio/mpeg')
-    expect(capturedUrl).toBe(`${ELEVENLABS_TTS_BASE_URL}/${DEFAULT_ELEVENLABS_VOICE_ID}`)
-    expect(capturedXiKey).toBe('xi_test_key_123456')
-    expect(capturedBody.model_id).toBe('eleven_multilingual_v2')
-    expect(capturedBody.voice_settings?.stability).toBe(0.98)
-    expect(capturedBody.voice_settings?.style).toBe(0)
+    expect(capturedUrl).toBe(FISH_AUDIO_TTS_URL)
+    expect(capturedAuth).toBe('Bearer fa_test_key_123456')
+    expect(capturedModelHeader).toBe(DEFAULT_FISH_AUDIO_MODEL)
+    expect(capturedBody.reference_id).toBe(DEFAULT_FISH_AUDIO_REFERENCE_ID)
+    expect(capturedBody.format).toBe('mp3')
+    expect(capturedBody.latency).toBeUndefined()
+    expect(capturedBody.text).toBe('Todos os sistemas operacionais .')
     const audioOut = new Uint8Array(await resOk.arrayBuffer())
     expect(Array.from(audioOut)).toEqual([0x49, 0x44, 0x33, 0x03])
 

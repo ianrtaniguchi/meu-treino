@@ -78,12 +78,12 @@ export interface Env {
   GOOGLE_REFRESH_TOKEN?: string
   /** JSON completo da Service Account do Firebase (usado no cron de notícias do Ifes e no envio de Web Push via FCM HTTP v1) */
   FCM_SERVICE_ACCOUNT?: string
-  /** Chave da API do ElevenLabs para síntese de voz (TTS) do assistente */
-  ELEVENLABS_API_KEY?: string
-  /** ID da voz no ElevenLabs (padrão: "onwK4e9ZLuTAKqWW03F9" - Daniel, tom britânico estilo JARVIS) */
-  ELEVENLABS_VOICE_ID?: string
-  /** Modelo do ElevenLabs (padrão: "eleven_multilingual_v2") */
-  ELEVENLABS_MODEL_ID?: string
+  /** Chave da API da Fish Audio para síntese de voz (TTS) do assistente */
+  FISH_AUDIO_API_KEY?: string
+  /** reference_id da voz na Fish Audio (padrão: "a5b93aeddcc948c19ea04f0afe9d178c" - Jarvis) */
+  FISH_AUDIO_REFERENCE_ID?: string
+  /** Modelo da Fish Audio enviado no header "model" (padrão: "s3-pro-free") */
+  FISH_AUDIO_MODEL?: string
 }
 
 export const GOOGLE_JWKS_URL =
@@ -91,10 +91,29 @@ export const GOOGLE_JWKS_URL =
 export const GROQ_CHAT_URL = 'https://api.groq.com/openai/v1/chat/completions'
 export const GROQ_TRANSCRIBE_URL = 'https://api.groq.com/openai/v1/audio/transcriptions'
 export const DEFAULT_TRANSCRIBE_MODEL = 'whisper-large-v3-turbo'
-export const ELEVENLABS_TTS_BASE_URL = 'https://api.elevenlabs.io/v1/text-to-speech'
-export const DEFAULT_ELEVENLABS_VOICE_ID = 'onwK4e9ZLuTAKqWW03F9'
-export const DEFAULT_ELEVENLABS_MODEL_ID = 'eleven_multilingual_v2'
+export const FISH_AUDIO_TTS_URL = 'https://api.fish.audio/v1/tts'
+export const DEFAULT_FISH_AUDIO_REFERENCE_ID = 'a5b93aeddcc948c19ea04f0afe9d178c'
+export const DEFAULT_FISH_AUDIO_MODEL = 's3-pro-free'
 export const MAX_TTS_CHARS = 2_500
+
+export function sanitizeTtsText(raw: string): string {
+  return raw
+    .replace(/```[\s\S]*?```/g, ' bloco de código ')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/\*([^*]+)\*/g, '$1')
+    .replace(/__([^_]+)__/g, '$1')
+    .replace(/_([^_]+)_/g, '$1')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/^\s*[-*•]\s+/gm, '')
+    .replace(/https?:\/\/\S+/g, 'link')
+    .replace(/[\p{Extended_Pictographic}\uFE0F\u200D]/gu, '')
+    .replace(/\r?\n{2,}/g, '. ')
+    .replace(/\r?\n/g, ', ')
+    .replace(/\s{2,}/g, ' ')
+    .trim()
+    .slice(0, MAX_TTS_CHARS)
+}
 export const MAX_AUDIO_BODY_BYTES = 10 * 1024 * 1024 // 10 MB
 export const MIN_AUDIO_FILE_BYTES = 256
 export const GOOGLE_OAUTH_TOKEN_URL = 'https://oauth2.googleapis.com/token'
@@ -2202,44 +2221,47 @@ export async function handleRequest(
       return jsonResponse(400, { error: 'error: campo "text" obrigatório para síntese de voz.' }, origin)
     }
 
-    const text = rawText.trim().slice(0, MAX_TTS_CHARS)
-    const customVoiceId = (ttsPayload as { voiceId?: unknown }).voiceId
-    const voiceId =
-      typeof customVoiceId === 'string' && customVoiceId.trim()
-        ? customVoiceId.trim()
-        : (env.ELEVENLABS_VOICE_ID?.trim() || DEFAULT_ELEVENLABS_VOICE_ID)
-
-    if (!/^[A-Za-z0-9_-]{8,64}$/.test(voiceId)) {
-      return jsonResponse(400, { error: 'error: voiceId inválido.' }, origin)
+    const text = sanitizeTtsText(rawText)
+    if (!text) {
+      return jsonResponse(400, { error: 'error: texto vazio após limpeza para síntese de voz.' }, origin)
     }
 
-    const elevenKey = env.ELEVENLABS_API_KEY?.trim()
-    if (!elevenKey) {
+    const bodyObj = ttsPayload as { reference_id?: unknown; voiceId?: unknown }
+    const customReferenceId =
+      typeof bodyObj.reference_id === 'string' && bodyObj.reference_id.trim()
+        ? bodyObj.reference_id.trim()
+        : typeof bodyObj.voiceId === 'string' && bodyObj.voiceId.trim()
+          ? bodyObj.voiceId.trim()
+          : ''
+    const referenceId =
+      customReferenceId || env.FISH_AUDIO_REFERENCE_ID?.trim() || DEFAULT_FISH_AUDIO_REFERENCE_ID
+
+    if (!/^[A-Za-z0-9_-]{8,64}$/.test(referenceId)) {
+      return jsonResponse(400, { error: 'error: reference_id inválido.' }, origin)
+    }
+
+    const fishKey = env.FISH_AUDIO_API_KEY?.trim()
+    if (!fishKey) {
       return jsonResponse(
         503,
-        { error: 'error: chave do ElevenLabs (ELEVENLABS_API_KEY) não configurada no Worker.' },
+        { error: 'error: chave da Fish Audio (FISH_AUDIO_API_KEY) não configurada no Worker.' },
         origin,
       )
     }
 
-    const modelId = env.ELEVENLABS_MODEL_ID?.trim() || DEFAULT_ELEVENLABS_MODEL_ID
+    const model = env.FISH_AUDIO_MODEL?.trim() || DEFAULT_FISH_AUDIO_MODEL
     try {
-      const upstreamRes = await fetcher(`${ELEVENLABS_TTS_BASE_URL}/${encodeURIComponent(voiceId)}`, {
+      const upstreamRes = await fetcher(FISH_AUDIO_TTS_URL, {
         method: 'POST',
         headers: {
-          Accept: 'audio/mpeg',
+          Authorization: `Bearer ${fishKey}`,
           'Content-Type': 'application/json',
-          'xi-api-key': elevenKey,
+          model,
         },
         body: JSON.stringify({
           text,
-          model_id: modelId,
-          voice_settings: {
-            stability: 0.98,
-            similarity_boost: 0.55,
-            style: 0.0,
-            use_speaker_boost: false,
-          },
+          reference_id: referenceId,
+          format: 'mp3',
         }),
       })
 
@@ -2247,20 +2269,20 @@ export async function handleRequest(
         if (upstreamRes.status === 401 || upstreamRes.status === 403) {
           return jsonResponse(
             502,
-            { error: 'error: falha de autenticação na API do ElevenLabs.' },
+            { error: 'error: falha de autenticação na API da Fish Audio.' },
             origin,
           )
         }
         if (upstreamRes.status === 429) {
           return jsonResponse(
             429,
-            { error: 'error: limite de uso da API do ElevenLabs atingido (429).' },
+            { error: 'error: limite de uso da API da Fish Audio atingido (429).' },
             origin,
           )
         }
         return jsonResponse(
           502,
-          { error: `error: serviço de voz ElevenLabs indisponível (${upstreamRes.status}).` },
+          { error: `error: serviço de voz Fish Audio indisponível (${upstreamRes.status}).` },
           origin,
         )
       }
@@ -2275,7 +2297,7 @@ export async function handleRequest(
         },
       })
     } catch {
-      return jsonResponse(502, { error: 'error: falha de comunicação com o ElevenLabs.' }, origin)
+      return jsonResponse(502, { error: 'error: falha de comunicação com a Fish Audio.' }, origin)
     }
   }
 
