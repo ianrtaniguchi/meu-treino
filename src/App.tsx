@@ -48,6 +48,13 @@ import {
 } from './components/TerminalChrome'
 import { useUi } from './components/ui'
 import {
+  normalizeQAcademicoApiPayload,
+  QACADEMICO_CACHE_SETTING_KEY,
+  readQAcademicoCache,
+  saveQAcademicoCache,
+  type QAcademicoRawApiBundle,
+} from './lib/qacademico'
+import {
   countUnreadNoticias,
   fetchIfesNoticiasOnce,
   initForegroundPushListener,
@@ -415,6 +422,45 @@ export default function App() {
       unsubFg()
     }
   }, [ready, toast])
+
+  useEffect(() => {
+    if (!ready || typeof window === 'undefined') return
+
+    const onWindowMessage = (event: MessageEvent) => {
+      if (event.origin !== window.location.origin) return
+      const msg = event.data as { source?: unknown; type?: unknown; payload?: unknown } | null
+      if (!msg || typeof msg !== 'object') return
+      if (msg.source !== 'meu-treino-qacademico-ext' || msg.type !== 'QACADEMICO_SYNC_PAYLOAD') return
+      if (!msg.payload || typeof msg.payload !== 'object') return
+
+      const nextCache = normalizeQAcademicoApiPayload(msg.payload as QAcademicoRawApiBundle)
+      if (
+        nextCache.disciplines.length === 0 &&
+        nextCache.boletim.length === 0 &&
+        nextCache.schedule.length === 0 &&
+        nextCache.todayClasses.length === 0
+      ) {
+        return
+      }
+
+      const uid = syncStatus.user?.uid
+      const current = readQAcademicoCache(uid)
+      const currentMs = current.syncedAt ? Date.parse(current.syncedAt) : 0
+      const nextMs = nextCache.syncedAt ? Date.parse(nextCache.syncedAt) : Date.now()
+      if (Number.isFinite(currentMs) && Number.isFinite(nextMs) && nextMs <= currentMs) {
+        window.postMessage({ source: 'meu-treino-app', type: 'QACADEMICO_SYNC_ACK', syncedAt: current.syncedAt }, window.location.origin)
+        return
+      }
+
+      saveQAcademicoCache(nextCache, uid)
+      void setSetting(QACADEMICO_CACHE_SETTING_KEY, nextCache)
+      toast(`Q-Acadêmico atualizado (${nextCache.disciplines.length} disciplinas).`)
+      window.postMessage({ source: 'meu-treino-app', type: 'QACADEMICO_SYNC_ACK', syncedAt: nextCache.syncedAt }, window.location.origin)
+    }
+
+    window.addEventListener('message', onWindowMessage)
+    return () => window.removeEventListener('message', onWindowMessage)
+  }, [ready, syncStatus.user?.uid, toast])
 
   const refreshNoticiasManual = async () => {
     const fresh = await fetchIfesNoticiasOnce(50)

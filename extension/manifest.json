@@ -1,0 +1,27 @@
+{
+  "manifest_version": 3,
+  "name": "Meu Treino — Q-Acadêmico Sync",
+  "version": "1.0.0",
+  "description": "Sincroniza faltas, aulas, boletim e horário do Q-Acadêmico (IFES) com a sua conta do Meu Treino.",
+  "permissions": ["storage", "activeTab"],
+  "host_permissions": ["https://academico.ifes.edu.br/*"],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Meu Treino — Q-Acadêmico Sync"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://academico.ifes.edu.br/webapp/*"],
+      "js": ["qacademico-content.js"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://ianrtaniguchi.github.io/*",
+        "http://localhost:5173/*"
+      ],
+      "js": ["app-bridge.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

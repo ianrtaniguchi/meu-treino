@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8" />
+    <title>Meu Treino — Q-Acadêmico</title>
+    <style>
+      body {
+        margin: 0;
+        padding: 14px;
+        width: 280px;
+        background: #0d0e11;
+        color: #f2f1ec;
+        font-family: system-ui, -apple-system, sans-serif;
+        font-size: 13px;
+      }
+      h1 {
+        margin: 0 0 6px;
+        font-size: 15px;
+        font-weight: 600;
+      }
+      .muted {
+        color: #9b9a95;
+        font-size: 12px;
+        line-height: 1.4;
+      }
+      .status {
+        margin: 10px 0 12px;
+        padding: 10px;
+        border-radius: 8px;
+        border: 1px solid #262830;
+        background: #14161b;
+      }
+      .err {
+        color: #ff7b72;
+        margin-top: 6px;
+        font-size: 12px;
+      }
+      .ok {
+        color: #56d364;
+        margin-top: 6px;
+        font-size: 12px;
+      }
+      button, a.btn {
+        display: block;
+        width: 100%;
+        box-sizing: border-box;
+        text-align: center;
+        text-decoration: none;
+        padding: 9px 12px;
+        border-radius: 8px;
+        border: 1px solid #30333d;
+        background: #1a1d24;
+        color: #f2f1ec;
+        font-size: 13px;
+        font-weight: 500;
+        cursor: pointer;
+        margin-top: 8px;
+      }
+      button.primary {
+        border-color: #b89b5e;
+        background: rgba(184, 155, 94, 0.18);
+        color: #e6cf98;
+      }
+      button:disabled {
+        opacity: 0.5;
+        cursor: not-allowed;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Q-Acadêmico Sync</h1>
+    <div class="muted">Lê sua sessão local do IFES e envia apenas para a sua conta do Meu Treino.</div>
+
+    <div class="status" id="statusBox">
+      <div id="statusText" class="muted">Verificando cache...</div>
+    </div>
+
+    <button id="syncBtn" class="primary" type="button">Sincronizar agora</button>
+    <a class="btn" href="https://academico.ifes.edu.br/webapp/dashboard" target="_blank" rel="noopener noreferrer">Abrir Q-Acadêmico ↗</a>
+    <a class="btn" href="https://ianrtaniguchi.github.io/meu-treino/" target="_blank" rel="noopener noreferrer">Abrir Meu Treino ↗</a>
+
+    <div id="feedback"></div>
+    <script src="popup.js"></script>
+  </body>
+</html>
