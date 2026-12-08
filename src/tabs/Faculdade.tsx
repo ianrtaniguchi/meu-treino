@@ -334,7 +334,11 @@ export default function Faculdade() {
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Não foi possível conectar ao Q-Acadêmico.'
       setQaError(message)
-      if (message.toLowerCase().includes('hcaptcha') || message.toLowerCase().includes('cookie')) {
+      if (
+        message.toLowerCase().includes('hcaptcha') ||
+        message.toLowerCase().includes('anti-bot') ||
+        message.toLowerCase().includes('cookie')
+      ) {
         setQaAuthMode('cookie')
       }
     } finally {
@@ -1262,17 +1266,22 @@ export default function Faculdade() {
                     </label>
                   </>
                 ) : (
-                  <label className="f">
-                    Cookie de sessão (ASPSESSIONID... / navegador)
-                    <input
-                      type="password"
-                      autoComplete="off"
-                      value={qaCookie}
-                      onChange={(event) => setQaCookie(event.target.value)}
-                      placeholder="ASPSESSIONID...=...; __uzma=..."
-                      required
-                    />
-                  </label>
+                  <div className="stack" style={{ gap: 6 }}>
+                    <label className="f">
+                      Cookie de sessão (ASPSESSIONID... / navegador)
+                      <input
+                        type="password"
+                        autoComplete="off"
+                        value={qaCookie}
+                        onChange={(event) => setQaCookie(event.target.value)}
+                        placeholder="ASPSESSIONID...=...; __uzma=..."
+                        required
+                      />
+                    </label>
+                    <div className="small muted">
+                      O portal do IFES usa proteção anti-bot no login direto. Entre pelo botão <b>abrir portal ↗</b> no navegador e cole o cabeçalho <code>Cookie</code> de uma requisição em <code>academico.ifes.edu.br/webapp/</code> (DevTools → Network).
+                    </div>
+                  </div>
                 )}
                 {qaError && <div className="small red" role="alert">{qaError}</div>}
                 <button type="submit" className="primary block" disabled={qaBusy} style={{ minHeight: 44 }}>

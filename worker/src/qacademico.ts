@@ -346,6 +346,14 @@ async function fetchQAcademicoEndpoint(
 
     if (response.status >= 300 && response.status < 400) {
       const location = (response.headers.get('location') ?? '').toLowerCase()
+      if (location.includes('perfdrive.com') || location.includes('radware') || location.includes('captcha')) {
+        return {
+          ok: false,
+          status: 403,
+          code: 'CAPTCHA_REQUIRED',
+          message: 'O portal do IFES exigiu verificação anti-bot (Radware/hCaptcha). Conecte usando o Cookie de sessão do navegador.',
+        }
+      }
       if (location.includes('autenticacao')) {
         return {
           ok: false,
@@ -652,7 +660,12 @@ export async function handleQAcademicoLoginRequest(
     })
     if (!loginRes.ok) {
       if (loginRes.code === 'SESSION_EXPIRED') {
-        return errorJson(401, 'INVALID_CREDENTIALS', 'Matrícula ou senha inválidos no Q-Acadêmico.', corsHeaders)
+        return errorJson(
+          401,
+          'INVALID_CREDENTIALS',
+          'Não foi possível autenticar com matrícula e senha (credenciais inválidas ou bloqueio anti-bot do portal). Tente conectar usando o Cookie de sessão do navegador.',
+          corsHeaders,
+        )
       }
       return errorJson(loginRes.status, loginRes.code, loginRes.message, corsHeaders)
     }
