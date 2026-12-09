@@ -901,8 +901,55 @@ export interface CronRunReport {
   meta: IfesMetaDoc
 }
 
+export async function notifyDiscordHealthWebhook(
+  webhookUrl: string | undefined,
+  payload: {
+    title: string
+    description: string
+    color?: number
+    fields?: Array<{ name: string; value: string; inline?: boolean }>
+  },
+  fetcher: typeof fetch = fetch,
+): Promise<boolean> {
+  const url = (webhookUrl ?? '').trim()
+  if (
+    !url ||
+    (!url.startsWith('https://discord.com/api/webhooks/') &&
+      !url.startsWith('https://discordapp.com/api/webhooks/'))
+  ) {
+    return false
+  }
+
+  try {
+    const res = await fetcher(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        username: 'meu-treino • Monitor',
+        embeds: [
+          {
+            title: payload.title.slice(0, 256),
+            description: payload.description.slice(0, 4000),
+            color: payload.color ?? 0xef4444,
+            fields: payload.fields?.slice(0, 10),
+            timestamp: new Date().toISOString(),
+          },
+        ],
+      }),
+    })
+    return res.ok
+  } catch (err) {
+    console.warn('[health-webhook] falha ao enviar alerta para o Discord:', err)
+    return false
+  }
+}
+
 export async function runIfesCron(
-  env: { FCM_SERVICE_ACCOUNT?: string; FIREBASE_PROJECT_ID?: string },
+  env: {
+    FCM_SERVICE_ACCOUNT?: string
+    FIREBASE_PROJECT_ID?: string
+    DISCORD_HEALTH_WEBHOOK_URL?: string
+  },
   deps: { fetcher?: typeof fetch; nowMs?: number } = {},
 ): Promise<CronRunReport> {
   const fetcher = deps.fetcher ?? fetch
@@ -966,6 +1013,21 @@ export async function runIfesCron(
       alert: alertMsg,
     }
     await writeIfesMeta(projectId, accessToken, nextMeta, fetcher)
+    if (nextZeroRuns === 1 && fetchError || nextZeroRuns === 3 || (nextZeroRuns > 3 && nextZeroRuns % 12 === 0)) {
+      await notifyDiscordHealthWebhook(
+        env.DISCORD_HEALTH_WEBHOOK_URL,
+        {
+          title: nextZeroRuns >= 3 ? '🚨 Alerta: Coletor IFES falhando' : '⚠️ Aviso: Falha no coletor IFES',
+          description: errMsg,
+          color: nextZeroRuns >= 3 ? 0xef4444 : 0xf59e0b,
+          fields: [
+            { name: 'Falhas seguidas', value: String(nextZeroRuns), inline: true },
+            { name: 'Execução', value: nowIso, inline: true },
+          ],
+        },
+        fetcher,
+      )
+    }
     return {
       ok: false,
       isFirstSeed: false,
@@ -1013,6 +1075,22 @@ export async function runIfesCron(
     alert: null,
   }
   await writeIfesMeta(projectId, accessToken, nextMeta, fetcher)
+
+  if (prevMeta.consecutiveZeroRuns >= 3 || (prevMeta.consecutiveZeroRuns > 0 && prevMeta.lastError)) {
+    await notifyDiscordHealthWebhook(
+      env.DISCORD_HEALTH_WEBHOOK_URL,
+      {
+        title: '✅ Coletor IFES recuperado',
+        description: `Voltou ao normal após ${prevMeta.consecutiveZeroRuns} falha(s) seguida(s).`,
+        color: 0x22c55e,
+        fields: [
+          { name: 'Extraídas', value: String(extracted.length), inline: true },
+          { name: 'Novas', value: String(newItems.length), inline: true },
+        ],
+      },
+      fetcher,
+    )
+  }
 
   return {
     ok: true,

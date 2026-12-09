@@ -1,4 +1,5 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { notifyDiscordHealthWebhook } from '../src/ifes'
 import {
   apagar_evento,
   buildFirestoreUserDocUrl,
@@ -2315,5 +2316,40 @@ describe('Agente Autônomo no Worker (PC Windows, Fila Firestore, Retomada CONTI
       { fetcher: sim.fetcher, nowMs },
     )
     expect(forbiddenRes.status).toBe(403)
+  })
+})
+
+describe('notifyDiscordHealthWebhook', () => {
+  it('ignora URL ausente ou inválida sem fazer requisição', async () => {
+    const fetcher = vi.fn()
+    expect(
+      await notifyDiscordHealthWebhook(undefined, { title: 'Teste', description: 'Desc' }, fetcher),
+    ).toBe(false)
+    expect(
+      await notifyDiscordHealthWebhook('https://evil.example.com/hook', { title: 'Teste', description: 'Desc' }, fetcher),
+    ).toBe(false)
+    expect(fetcher).not.toHaveBeenCalled()
+  })
+
+  it('envia embed formatado quando a URL de webhook do Discord é válida', async () => {
+    const fetcher = vi.fn(async () => new Response(null, { status: 204 }))
+    const ok = await notifyDiscordHealthWebhook(
+      'https://discord.com/api/webhooks/123456/abcdef',
+      {
+        title: '🚨 Alerta: Coletor IFES falhando',
+        description: 'HTTP 502',
+        color: 0xef4444,
+        fields: [{ name: 'Falhas seguidas', value: '3', inline: true }],
+      },
+      fetcher,
+    )
+    expect(ok).toBe(true)
+    expect(fetcher).toHaveBeenCalledTimes(1)
+    const [url, init] = fetcher.mock.calls[0]
+    expect(url).toBe('https://discord.com/api/webhooks/123456/abcdef')
+    const body = JSON.parse(String(init?.body))
+    expect(body.username).toBe('meu-treino • Monitor')
+    expect(body.embeds[0].title).toBe('🚨 Alerta: Coletor IFES falhando')
+    expect(body.embeds[0].fields[0].value).toBe('3')
   })
 })

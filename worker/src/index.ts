@@ -5,6 +5,7 @@ import {
   firestoreBaseUrl,
   getIfesStatusReport,
   getServiceAccountAccessToken,
+  notifyDiscordHealthWebhook,
   parseServiceAccountSecret,
   processDuePushReminders,
   resetIfesCachesForTest,
@@ -106,6 +107,8 @@ export interface Env {
   GITHUB_TOKEN?: string
   /** Repositório GitHub no formato "owner/repo" (padrão: "ianrtaniguchi/meu-treino") */
   GITHUB_REPO?: string
+  /** Webhook opcional do Discord para alertas de saúde e falhas do cron */
+  DISCORD_HEALTH_WEBHOOK_URL?: string
 }
 
 export const GOOGLE_JWKS_URL =
@@ -3516,12 +3519,22 @@ export default {
     const shouldRunIfes = new Date(scheduledMs).getUTCMinutes() % 20 === 0
 
     const task = (async () => {
-      await processDuePushReminders(env, { nowMs: scheduledMs }).catch((err) => {
+      await processDuePushReminders(env, { nowMs: scheduledMs }).catch(async (err) => {
         console.error('[push-reminders-cron] erro não tratado:', err)
+        await notifyDiscordHealthWebhook(env.DISCORD_HEALTH_WEBHOOK_URL, {
+          title: '🚨 Erro no cron de lembretes (meu-treino)',
+          description: err instanceof Error ? err.message : String(err),
+          color: 0xef4444,
+        })
       })
       if (shouldRunIfes) {
-        await runIfesCron(env, { nowMs: scheduledMs }).catch((err) => {
+        await runIfesCron(env, { nowMs: scheduledMs }).catch(async (err) => {
           console.error('[ifes-cron] erro não tratado:', err)
+          await notifyDiscordHealthWebhook(env.DISCORD_HEALTH_WEBHOOK_URL, {
+            title: '🚨 Erro crítico no cron IFES (meu-treino)',
+            description: err instanceof Error ? err.message : String(err),
+            color: 0xef4444,
+          })
         })
       }
     })()
