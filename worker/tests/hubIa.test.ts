@@ -5,6 +5,7 @@ import {
   parsePersonaMarkdown,
   resetHubIaCachesForTest,
   resolvePersona,
+  saveHubNote,
 } from '../src/hubIa'
 
 describe('hub-ia — parser de personas e leitura via GitHub API', () => {
@@ -92,5 +93,44 @@ Responda com máxima concisão.`
     )
     expect(ctx2.source).toBe('github')
     expect(calls).toBe(callsAfterFirst)
+  })
+
+  it('salva nota em Markdown na pasta notas/ do hub-ia via GitHub API', async () => {
+    let putBody: any = null
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = String(input)
+      if (url.includes('/contents/notas/2026-12-09-roteiro-calistenia.md') && init?.method === 'GET') {
+        return new Response('Not found', { status: 404 })
+      }
+      if (url.includes('/contents/notas/2026-12-09-roteiro-calistenia.md') && init?.method === 'PUT') {
+        putBody = JSON.parse(String(init.body))
+        return new Response(
+          JSON.stringify({
+            content: {
+              path: 'notas/2026-12-09-roteiro-calistenia.md',
+              html_url: 'https://github.com/ianrtaniguchi/hub-ia/blob/main/notas/2026-12-09-roteiro-calistenia.md',
+            },
+          }),
+          { status: 201 },
+        )
+      }
+      return new Response('Not found', { status: 404 })
+    }
+
+    const res = await saveHubNote(
+      {
+        title: 'Roteiro Calistenia',
+        content: '## Gancho\n- Comece pelo básico',
+        category: 'Roteiro',
+        date: '2026-12-09',
+      },
+      { GITHUB_HUB_TOKEN: 'ghp_test', GITHUB_HUB_REPO: 'ianrtaniguchi/hub-ia' },
+      { fetcher: mockFetch },
+    )
+
+    expect(res.ok).toBe(true)
+    expect(res.path).toBe('notas/2026-12-09-roteiro-calistenia.md')
+    expect(putBody.message).toBe('nota: Roteiro Calistenia')
+    expect(typeof putBody.content).toBe('string')
   })
 })

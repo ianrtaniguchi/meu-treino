@@ -26,8 +26,8 @@ import {
   fetchHubIaContext,
   resetHubIaCachesForTest,
   resolvePersona,
+  saveHubNote,
 } from './hubIa'
-import { saveNotionNote } from './notion'
 
 export { MoodleAttemptLimiter } from './moodle'
 
@@ -52,7 +52,7 @@ export const AGENT_TOOL_NAMES = new Set([
   'resume_pc_task',
   'get_pc_task_status',
   'delegate_github_task',
-  'save_notion_note',
+  'save_hub_note',
 ])
 const OWNER_ONLY_TOOL_NAMES = new Set([
   'propose_expense',
@@ -114,16 +114,10 @@ export interface Env {
   GITHUB_TOKEN?: string
   /** Repositório GitHub no formato "owner/repo" (padrão: "ianrtaniguchi/meu-treino") */
   GITHUB_REPO?: string
-  /** Token PAT fine-grained (somente leitura) para o repositório de memória `hub-ia` */
+  /** Token PAT fine-grained para o repositório de memória `hub-ia` (leitura e gravação em `notas/`) */
   GITHUB_HUB_TOKEN?: string
   /** Repositório do hub de memória no formato "owner/repo" (padrão: "ianrtaniguchi/hub-ia") */
   GITHUB_HUB_REPO?: string
-  /** Token da integração interna do Notion para salvar roteiros e notas */
-  NOTION_TOKEN?: string
-  /** ID do database no Notion onde as notas/roteiros serão criados */
-  NOTION_DATABASE_ID?: string
-  /** ID da página pai no Notion (alternativa caso não use database) */
-  NOTION_PARENT_PAGE_ID?: string
   /** Webhook opcional do Discord para alertas de saúde e falhas do cron */
   DISCORD_HEALTH_WEBHOOK_URL?: string
 }
@@ -2298,8 +2292,8 @@ export async function executeAgentTool(
     if (toolName === 'delegate_github_task') {
       return await delegate_github_task(args as any, env, deps)
     }
-    if (toolName === 'save_notion_note') {
-      return await saveNotionNote(args as any, env, deps)
+    if (toolName === 'save_hub_note') {
+      return await saveHubNote(args as any, env, deps)
     }
     return { error: `Ferramenta de agente desconhecida: ${toolName}` }
   } catch (e) {
@@ -3344,7 +3338,7 @@ export async function handleRequest(
 
   const primaryModel = (env.GROQ_MODEL ?? DEFAULT_MODEL).trim() || DEFAULT_MODEL
   const fallbackModel = (env.GROQ_FALLBACK_MODEL ?? DEFAULT_FALLBACK_MODEL).trim() || DEFAULT_FALLBACK_MODEL
-  const secretsToRedact = [groqApiKey, env.GITHUB_TOKEN ?? '', env.GITHUB_HUB_TOKEN ?? '', env.NOTION_TOKEN ?? '']
+  const secretsToRedact = [groqApiKey, env.GITHUB_TOKEN ?? '', env.GITHUB_HUB_TOKEN ?? '']
 
   const callGroqWithFallback = async (
     fields: ValidatedClientFields,

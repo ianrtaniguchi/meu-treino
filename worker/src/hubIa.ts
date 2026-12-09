@@ -275,3 +275,134 @@ export function resolvePersona(personas: HubPersona[], personaId?: string): HubP
   }
   return personas.find((p) => p.id === 'jarvis') ?? personas[0] ?? DEFAULT_PERSONAS[0]
 }
+
+function encodeBase64Utf8(text: string): string {
+  const bytes = new TextEncoder().encode(text)
+  let binary = ''
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i])
+  }
+  return btoa(binary)
+}
+
+function slugifyTitle(title: string): string {
+  return title
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 60) || 'nota'
+}
+
+export interface SaveHubNoteArgs {
+  title?: unknown
+  content?: unknown
+  category?: unknown
+  date?: unknown
+}
+
+export async function saveHubNote(
+  args: SaveHubNoteArgs,
+  env: HubIaEnv,
+  deps: { fetcher?: typeof fetch; nowMs?: number } = {},
+): Promise<Record<string, unknown>> {
+  const fetcher = deps.fetcher ?? fetch
+  const nowMs = deps.nowMs ?? Date.now()
+  const token = (env.GITHUB_HUB_TOKEN || env.GITHUB_TOKEN || '').trim()
+  const repo = (env.GITHUB_HUB_REPO || HUB_IA_DEFAULT_REPO).trim() || HUB_IA_DEFAULT_REPO
+
+  if (!token) {
+    return {
+      ok: false,
+      error:
+        'GITHUB_HUB_TOKEN não configurado no Worker. Gere um PAT com permissão Contents: Read and write em hub-ia.',
+    }
+  }
+  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) {
+    return { ok: false, error: `Repositório hub-ia inválido: ${repo}` }
+  }
+
+  const title =
+    typeof args.title === 'string' && args.title.trim()
+      ? args.title.trim().slice(0, 160)
+      : 'Nota do Assistente'
+  const content = typeof args.content === 'string' ? args.content.trim() : ''
+  if (!content) {
+    return { ok: false, error: 'O parâmetro "content" é obrigatório para save_hub_note.' }
+  }
+  const category = typeof args.category === 'string' ? args.category.trim() : ''
+  const dateStr =
+    typeof args.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(args.date.trim())
+      ? args.date.trim()
+      : new Date(nowMs - 3 * 60 * 60 * 1000).toISOString().slice(0, 10)
+
+  const slug = slugifyTitle(title)
+  const filePath = `notas/${dateStr}-${slug}.md`
+  const fileUrl = `${GITHUB_API_BASE}/repos/${repo}/contents/${filePath}`
+
+  // Verifica se o arquivo já existe para obter o sha (permite atualizar se já existir)
+  let existingSha: string | undefined
+  const getRes = await fetcher(fileUrl, {
+    method: 'GET',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: 'application/vnd.github+json',
+      'X-GitHub-Api-Version': '2022-11-28',
+      'User-Agent': 'meu-treino-worker',
+    },
+  })
+  if (getRes.ok) {
+    const existing = (await getRes.json().catch(() => null)) as { sha?: string } | null
+    if (existing?.sha) existingSha = existing.sha
+  }
+
+  const markdown = [
+    '---',
+    `data: ${dateStr}`,
+    ...(category ? [`categoria: ${category}`] : []),
+    'origem: meu-treino-assistente',
+    'status: "[não confirmado]"',
+    '---',
+    '',
+    `# ${title}`,
+    '',
+    content,
+    '',
+  ].join('\n')
+
+  const putRes = await fetcher(fileUrl, {
+    method: 'PUT',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: 'application/vnd.github+json',
+      'X-GitHub-Api-Version': '2022-11-28',
+      'User-Agent': 'meu-treino-worker',
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      message: `nota: ${title}`,
+      content: encodeBase64Utf8(markdown),
+      ...(existingSha ? { sha: existingSha } : {}),
+    }),
+  })
+
+  if (!putRes.ok) {
+    const errText = (await putRes.text()).split(token).join('[REDACTED]').slice(0, 300)
+    return {
+      ok: false,
+      error: `Falha ao salvar nota no hub-ia (HTTP ${putRes.status}): ${errText}`,
+    }
+  }
+
+  const saved = (await putRes.json().catch(() => null)) as {
+    content?: { path?: string; html_url?: string }
+  } | null
+
+  return {
+    ok: true,
+    path: saved?.content?.path ?? filePath,
+    url: saved?.content?.html_url ?? null,
+    title,
+  }
+}
