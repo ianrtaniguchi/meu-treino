@@ -1290,4 +1290,32 @@ describe('Assistente de IA no App (ferramentas, rascunhos, privacidade e isolame
     expect(mdHtml).toContain('assistant-md-inline-code')
     expect(mdHtml).toContain('assistant-md-p')
   })
+
+  it('preserva respostas do histórico com datas, horários e caminhos de notas, mas bloqueia cartão/conta', async () => {
+    await saveAssistantHistory(
+      [
+        {
+          id: 'u-1',
+          role: 'user',
+          content: 'olá, me diga oq tenho pra amanha',
+          createdAt: 1,
+        },
+        {
+          id: 'a-1',
+          role: 'assistant',
+          content: 'Amanhã (10/12/2026) das 14:00 às 15:30 você tem Cálculo II. Nota salva em notas/2026-12-09-teste.md.',
+          createdAt: 2,
+        },
+        {
+          id: 'u-2',
+          role: 'user',
+          content: 'meu cartão é 4111 2222 3333 4444',
+          createdAt: 3,
+        },
+      ],
+      OWNER_UID,
+    )
+    const loaded = await loadAssistantHistory(OWNER_UID)
+    expect(loaded.map((m) => m.id)).toEqual(['u-1', 'a-1'])
+  })
 })

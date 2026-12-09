@@ -6,12 +6,13 @@ import { ChromeNavContext, PromptTitle } from '../components/TerminalChrome'
 import { useUi } from '../components/ui'
 import { dayTotals } from '../data/stats'
 import { useSyncStatus } from '../hooks'
-import { containsFinancialIdentifier, formatCents } from '../lib/expenses'
+import { formatCents } from '../lib/expenses'
 import {
   applyConfirmedDraft,
   cancelPushReminderCard,
   clearAssistantHistory,
   confirmCalendarCard,
+  containsSensitiveFinancialMessage,
   DEFAULT_PERSONAS,
   fetchAssistantPersonas,
   getSelectedPersonaId,
@@ -384,6 +385,7 @@ export default function Assistente() {
   }, [isOwner])
   const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null)
   const [speakingStatus, setSpeakingStatus] = useState<'idle' | 'loading' | 'playing'>('idle')
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null)
   const [showScrollDown, setShowScrollDown] = useState(false)
 
   const inFlightRef = useRef<boolean>(false)
@@ -473,6 +475,31 @@ export default function Assistente() {
           }
         : undefined,
     )
+  }
+
+  const handleCopyMessage = async (msgId: string, content: string) => {
+    const text = content.trim()
+    if (!text) return
+    try {
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text)
+      } else if (typeof document !== 'undefined') {
+        const ta = document.createElement('textarea')
+        ta.value = text
+        ta.style.position = 'fixed'
+        ta.style.opacity = '0'
+        document.body.appendChild(ta)
+        ta.select()
+        document.execCommand('copy')
+        document.body.removeChild(ta)
+      }
+      setCopiedMsgId(msgId)
+      setTimeout(() => {
+        setCopiedMsgId((prev) => (prev === msgId ? null : prev))
+      }, 1600)
+    } catch {
+      // ignora erro de permissão de clipboard
+    }
   }
 
   const handleToggleAutoTts = () => {
@@ -770,7 +797,7 @@ export default function Assistente() {
   const handleSendPhoto = async () => {
     if (!selectedPhoto || !canUse || busy || inFlightRef.current || !activeUid) return
     const text = input.trim()
-    if (containsFinancialIdentifier(text)) {
+    if (containsSensitiveFinancialMessage(text)) {
       setErr('Não envie números de cartão, banco ou conta ao assistente.')
       return
     }
@@ -943,7 +970,7 @@ export default function Assistente() {
     if (!text) return
     setErr('')
 
-    if (containsFinancialIdentifier(text)) {
+    if (containsSensitiveFinancialMessage(text)) {
       setErr('Não envie números de cartão, banco ou conta ao assistente.')
       return
     }
@@ -1300,11 +1327,87 @@ export default function Assistente() {
                                   : 'Ouvir'}
                             </span>
                           </button>
+                          <button
+                            type="button"
+                            className="assistant-tts-button"
+                            onClick={() => void handleCopyMessage(m.id, m.content)}
+                            aria-label="Copiar mensagem"
+                            title="Copiar mensagem"
+                            style={{ opacity: copiedMsgId === m.id ? 0.95 : 0.62 }}
+                          >
+                            <svg
+                              width="13"
+                              height="13"
+                              viewBox="0 0 24 24"
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth="2"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              aria-hidden="true"
+                            >
+                              {copiedMsgId === m.id ? (
+                                <polyline points="20 6 9 17 4 12" />
+                              ) : (
+                                <>
+                                  <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+                                  <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                                </>
+                              )}
+                            </svg>
+                            <span>{copiedMsgId === m.id ? 'Copiado' : 'Copiar'}</span>
+                          </button>
                         </div>
                       )}
                     </>
                   ) : (
-                    <div className="assistant-user-text">{m.content}</div>
+                    <>
+                      <div className="assistant-user-text">{m.content}</div>
+                      {m.content.trim() && (
+                        <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '4px' }}>
+                          <button
+                            type="button"
+                            onClick={() => void handleCopyMessage(m.id, m.content)}
+                            aria-label="Copiar mensagem"
+                            title="Copiar mensagem"
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '4px',
+                              background: 'transparent',
+                              border: 'none',
+                              color: 'inherit',
+                              opacity: copiedMsgId === m.id ? 0.9 : 0.55,
+                              fontSize: '0.72rem',
+                              cursor: 'pointer',
+                              padding: '1px 2px',
+                            }}
+                          >
+                            <svg
+                              width="12"
+                              height="12"
+                              viewBox="0 0 24 24"
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth="2"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              aria-hidden="true"
+                            >
+                              {copiedMsgId === m.id ? (
+                                <polyline points="20 6 9 17 4 12" />
+                              ) : (
+                                <>
+                                  <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+                                  <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                                </>
+                              )}
+                            </svg>
+                            <span>{copiedMsgId === m.id ? 'Copiado' : ''}</span>
+                          </button>
+                        </div>
+                      )}
+                    </>
                   )}
                   {m.drafts && m.drafts.map((d) => (
                     <DraftCard

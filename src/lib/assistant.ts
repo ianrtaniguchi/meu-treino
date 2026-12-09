@@ -1958,9 +1958,24 @@ export async function loadAssistantHistory(explicitUid?: string | null): Promise
   return []
 }
 
+export function containsSensitiveFinancialMessage(text: string): boolean {
+  if (/\b(?:\d[ -]?){13,19}\b/.test(text)) return true
+  if (
+    /\b(?:cart[aã]o|conta(?:\s+corrente|\s+poupan[cç]a)?|ag[eê]ncia|iban|swift)\b[^\n]{0,20}\d{3,}/i.test(
+      text,
+    ) ||
+    /\d{3,}[^\n]{0,20}\b(?:cart[aã]o|conta(?:\s+corrente|\s+poupan[cç]a)?|ag[eê]ncia|iban|swift)\b/i.test(
+      text,
+    )
+  ) {
+    return true
+  }
+  return false
+}
+
 function filterFinancialIdentifiers(messages: ChatTurnMessage[]): ChatTurnMessage[] {
   return messages.filter(
-    (message) => typeof message?.content === 'string' && !containsFinancialIdentifier(message.content),
+    (message) => typeof message?.content === 'string' && !containsSensitiveFinancialMessage(message.content),
   )
 }
 
@@ -2217,7 +2232,7 @@ export async function sendAssistantTurn(
   priorHistory: ChatTurnMessage[],
   options: SendAssistantOptions = {},
 ): Promise<ChatTurnMessage> {
-  if (containsFinancialIdentifier(userText)) {
+  if (containsSensitiveFinancialMessage(userText)) {
     throw new Error('Não envie números de cartão, banco ou conta ao assistente.')
   }
 
