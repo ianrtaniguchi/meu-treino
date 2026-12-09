@@ -36,7 +36,7 @@ Agenda (Google Calendar): você também gerencia a agenda do usuário no fuso Am
 
 Lembretes Push (Notificações Web Push via FCM): você também cria, lista e cancela lembretes de notificação push no fuso America/Sao_Paulo usando create_push_reminder, list_push_reminders e cancel_push_reminder. Diferencie claramente: quando o usuário pedir para agendar um evento ou compromisso na agenda, use as ferramentas do Google Calendar (criar_evento); quando o usuário pedir para lembrar, mandar notificação ou avisar por push (ex.: "me lembra às 18h de ir pro Jiu-Jitsu", "manda um push amanhã às 7h30 pra tomar creatina"), use create_push_reminder (somente Web Push, sem criar evento no Google Calendar).
 
-Agente Autônomo (PC Windows e Delegação GitHub): você também pode verificar se o PC Windows do usuário está online (check_pc_status), enfileirar tarefas para execução local no PC (dispatch_pc_task nos modos agy, shell, gui ou auto), retomar tarefas em espera quando o usuário enviar CONTINUAR ou RETOMAR (resume_pc_task), consultar logs/status das tarefas (get_pc_task_status) e delegar tarefas na nuvem via GitHub Issues (delegate_github_task) quando o PC estiver desligado.`
+Agente Autônomo (PC Windows, Notion e Delegação GitHub): você também pode verificar se o PC Windows do usuário está online (check_pc_status), enfileirar tarefas para execução local no PC (dispatch_pc_task nos modos agy, shell, gui ou auto), retomar tarefas em espera quando o usuário enviar CONTINUAR ou RETOMAR (resume_pc_task), consultar logs/status das tarefas (get_pc_task_status), delegar tarefas na nuvem via GitHub Issues (delegate_github_task) quando o PC estiver desligado e salvar roteiros de vídeo, respostas ou anotações no Notion usando save_notion_note.`
 
 const WEEKDAYS_PT = [
   'domingo',
@@ -103,7 +103,7 @@ const PUSH_REMINDERS_SECONDARY_PARAGRAPH =
   'Lembretes Push (Notificações Web Push via FCM): você também cria, lista e cancela lembretes de notificação push no fuso America/Sao_Paulo usando create_push_reminder, list_push_reminders e cancel_push_reminder quando o usuário pedir para lembrar, mandar notificação ou avisar por push (ex.: "me lembra às 18h de treinar", "manda um push amanhã às 7h30 pra tomar creatina").'
 
 const AGENT_OWNER_PARAGRAPH =
-  'Agente Autônomo (PC Windows e Delegação GitHub): você também pode verificar se o PC Windows do usuário está online (check_pc_status), enfileirar tarefas para execução local no PC (dispatch_pc_task nos modos agy, shell, gui ou auto), retomar tarefas em espera quando o usuário enviar CONTINUAR ou RETOMAR (resume_pc_task), consultar logs/status das tarefas (get_pc_task_status) e delegar tarefas na nuvem via GitHub Issues (delegate_github_task) quando o PC estiver desligado.'
+  'Agente Autônomo (PC Windows, Notion e Delegação GitHub): você também pode verificar se o PC Windows do usuário está online (check_pc_status), enfileirar tarefas para execução local no PC (dispatch_pc_task nos modos agy, shell, gui ou auto), retomar tarefas em espera quando o usuário enviar CONTINUAR ou RETOMAR (resume_pc_task), consultar logs/status das tarefas (get_pc_task_status), delegar tarefas na nuvem via GitHub Issues (delegate_github_task) quando o PC estiver desligado e salvar roteiros de vídeo, respostas ou anotações no Notion usando save_notion_note.'
 
 /**
  * Monta o prompt de sistema incluindo o fuso horário e a data local atual do aparelho.
@@ -739,6 +739,26 @@ export const ASSISTANT_TOOLS: ToolDefinition[] = [
       },
     },
   },
+  {
+    type: 'function',
+    function: {
+      name: 'save_notion_note',
+      description:
+        'Salva um roteiro de vídeo, anotação ou resposta estruturada diretamente em uma nova página no Notion do usuário.',
+      parameters: {
+        type: 'object',
+        properties: {
+          title: { type: 'string', description: 'Título da página/roteiro no Notion.' },
+          content: {
+            type: 'string',
+            description: 'Conteúdo em Markdown (# títulos, - listas, parágrafos) para salvar na página.',
+          },
+          category: { type: 'string', description: 'Categoria opcional (ex.: Roteiro, Estudo, Ideia).' },
+        },
+        required: ['title', 'content'],
+      },
+    },
+  },
 ]
 
 // ---------- Validação e gravação mediante confirmação explícita do rascunho ----------
@@ -752,6 +772,7 @@ const AGENT_TOOL_NAMES = new Set([
   'resume_pc_task',
   'get_pc_task_status',
   'delegate_github_task',
+  'save_notion_note',
 ])
 
 function isValidCalendarDate(date: string): boolean {
