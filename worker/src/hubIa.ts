@@ -85,6 +85,16 @@ export const DEFAULT_PERSONAS: HubPersona[] = [
     prompt:
       'Você está no modo Clássico. Responda em português com elegância, boa estrutura e vocabulário refinado, mas natural. Mantenha postura cortês e serena.',
   },
+  {
+    id: 'mita',
+    nome: 'Mita',
+    fish_voice_id: 'ea3bf7f7c7af4b59be4715013e1c4428',
+    usar_dsp_robotico: false,
+    temperatura: 0.7,
+    quando_usar: 'Conversas expressivas, dinâmicas e naturais com variação de emoção e ritmo.',
+    prompt:
+      'Você está no modo Mita. Responda em português com personalidade viva, expressiva e natural, chamando o usuário de Ian e usando tags de emoção ([rindo], [sussurrando], [voz séria], [suspiro]) quando fizer sentido.',
+  },
 ]
 
 let hubCache: { expiresAt: number; data: HubIaContext; cacheKey: string } | null = null

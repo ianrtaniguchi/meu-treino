@@ -2135,6 +2135,14 @@ export const DEFAULT_PERSONAS: AssistantPersona[] = [
     temperatura: 0.5,
     quando_usar: 'Tom elegante e articulado.',
   },
+  {
+    id: 'mita',
+    nome: 'Mita',
+    fish_voice_id: 'ea3bf7f7c7af4b59be4715013e1c4428',
+    usar_dsp_robotico: false,
+    temperatura: 0.7,
+    quando_usar: 'Conversas expressivas e naturais com variação de emoção.',
+  },
 ]
 
 export function getSelectedPersonaId(): string {
