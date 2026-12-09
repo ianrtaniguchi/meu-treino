@@ -12,10 +12,15 @@ import {
   cancelPushReminderCard,
   clearAssistantHistory,
   confirmCalendarCard,
+  DEFAULT_PERSONAS,
+  fetchAssistantPersonas,
+  getSelectedPersonaId,
   loadAssistantHistory,
   saveAssistantHistory,
   sendAssistantTurn,
+  setSelectedPersonaId,
   type AssistantDraft,
+  type AssistantPersona,
   type CalendarCardItem,
   type ChatTurnMessage,
   type EventDraft,
@@ -270,6 +275,8 @@ export interface RunTextTurnParams {
   userMsg: ChatTurnMessage
   priorHistory: ChatTurnMessage[]
   activeUid: string | null
+  personaId?: string
+  temperature?: number
   isRetry?: boolean
   inFlightRef: { current: boolean }
   onStart: (userMsg: ChatTurnMessage) => void
@@ -298,6 +305,8 @@ export async function runTextTurnWithGuard(params: RunTextTurnParams): Promise<b
     }
     const reply = await sendFn(params.text, params.priorHistory, {
       userUid: params.activeUid,
+      personaId: params.personaId,
+      temperature: params.temperature,
       onStatus: params.onStatus,
     })
     await saveFn([...nextHistory, reply], params.activeUid)
@@ -327,6 +336,7 @@ export default function Assistente() {
   const { onNavigateTab } = useContext(ChromeNavContext)
   const syncStatus = useSyncStatus()
   const activeUid = syncStatus.user?.uid ?? null
+  const isOwner = activeUid === OWNER_UID
   const history = useLiveQuery(
     () => loadAssistantHistory(activeUid),
     [activeUid],
@@ -352,6 +362,26 @@ export default function Assistente() {
   const [voiceState, setVoiceState] = useState<'idle' | 'recording' | 'transcribing'>('idle')
   const [recordSec, setRecordSec] = useState(0)
   const [autoTts, setAutoTts] = useState<boolean>(() => isAutoTtsEnabled())
+  const [personas, setPersonas] = useState<AssistantPersona[]>(DEFAULT_PERSONAS)
+  const [selectedPersonaId, setSelectedPersonaState] = useState<string>(() => getSelectedPersonaId())
+  const activePersona = personas.find((p) => p.id === selectedPersonaId) ?? personas[0] ?? DEFAULT_PERSONAS[0]
+
+  useEffect(() => {
+    if (!isOwner) return
+    let cancelled = false
+    void fetchAssistantPersonas()
+      .then((list) => {
+        if (!cancelled && list.length > 0) {
+          setPersonas(list)
+        }
+      })
+      .catch(() => {
+        // mantém fallback local
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [isOwner])
   const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null)
   const [speakingStatus, setSpeakingStatus] = useState<'idle' | 'loading' | 'playing'>('idle')
   const [showScrollDown, setShowScrollDown] = useState(false)
@@ -414,25 +444,35 @@ export default function Assistente() {
       setSpeakingStatus('idle')
       return
     }
-    void speakAssistantMessage(msgId, content, {
-      onLoading: () => {
-        setSpeakingMsgId(msgId)
-        setSpeakingStatus('loading')
+    void speakAssistantMessage(
+      msgId,
+      content,
+      {
+        onLoading: () => {
+          setSpeakingMsgId(msgId)
+          setSpeakingStatus('loading')
+        },
+        onStart: () => {
+          setSpeakingMsgId(msgId)
+          setSpeakingStatus('playing')
+        },
+        onEnd: () => {
+          setSpeakingMsgId(null)
+          setSpeakingStatus('idle')
+        },
+        onError: (msg) => {
+          setSpeakingMsgId(null)
+          setSpeakingStatus('idle')
+          setErr(formatAssistantErrorMessage(msg))
+        },
       },
-      onStart: () => {
-        setSpeakingMsgId(msgId)
-        setSpeakingStatus('playing')
-      },
-      onEnd: () => {
-        setSpeakingMsgId(null)
-        setSpeakingStatus('idle')
-      },
-      onError: (msg) => {
-        setSpeakingMsgId(null)
-        setSpeakingStatus('idle')
-        setErr(formatAssistantErrorMessage(msg))
-      },
-    })
+      isOwner
+        ? {
+            voiceId: activePersona.fish_voice_id || undefined,
+            useRoboticDsp: activePersona.usar_dsp_robotico,
+          }
+        : undefined,
+    )
   }
 
   const handleToggleAutoTts = () => {
@@ -869,6 +909,8 @@ export default function Assistente() {
       userMsg,
       priorHistory,
       activeUid,
+      personaId: isOwner ? activePersona.id : undefined,
+      temperature: isOwner ? activePersona.temperatura : undefined,
       isRetry,
       inFlightRef,
       onStart: (msg) => {
@@ -1126,6 +1168,34 @@ export default function Assistente() {
         path="~/assistente"
         rightSlot={
           <div className="assistant-header-actions">
+            {isOwner && (
+              <select
+                aria-label="Selecionar persona do assistente"
+                title={activePersona.quando_usar || activePersona.nome}
+                value={activePersona.id}
+                disabled={busy}
+                onChange={(e) => {
+                  const nextId = e.target.value
+                  setSelectedPersonaState(nextId)
+                  setSelectedPersonaId(nextId)
+                }}
+                style={{
+                  background: 'var(--bg-elevated, rgba(255,255,255,0.06))',
+                  color: 'inherit',
+                  border: '1px solid var(--border, rgba(255,255,255,0.14))',
+                  borderRadius: '6px',
+                  padding: '4px 8px',
+                  fontSize: '0.78rem',
+                  cursor: 'pointer',
+                }}
+              >
+                {personas.map((p) => (
+                  <option key={p.id} value={p.id} style={{ background: '#111', color: '#fff' }}>
+                    {p.nome}
+                  </option>
+                ))}
+              </select>
+            )}
             {(displayMessages.length > 0 || failedTurn) && (
               <button
                 type="button"

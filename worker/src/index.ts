@@ -22,6 +22,11 @@ import {
   handleQAcademicoLoginRequest,
   handleQAcademicoSyncRequest,
 } from './qacademico'
+import {
+  fetchHubIaContext,
+  resetHubIaCachesForTest,
+  resolvePersona,
+} from './hubIa'
 
 export { MoodleAttemptLimiter } from './moodle'
 
@@ -107,6 +112,10 @@ export interface Env {
   GITHUB_TOKEN?: string
   /** Repositório GitHub no formato "owner/repo" (padrão: "ianrtaniguchi/meu-treino") */
   GITHUB_REPO?: string
+  /** Token PAT fine-grained (somente leitura) para o repositório de memória `hub-ia` */
+  GITHUB_HUB_TOKEN?: string
+  /** Repositório do hub de memória no formato "owner/repo" (padrão: "ianrtaniguchi/hub-ia") */
+  GITHUB_HUB_REPO?: string
   /** Webhook opcional do Discord para alertas de saúde e falhas do cron */
   DISCORD_HEALTH_WEBHOOK_URL?: string
 }
@@ -188,6 +197,7 @@ const ALLOWED_TOP_FIELDS = new Set([
   'calendar_action',
   'reminder_action',
   'agent_action',
+  'persona_id',
 ])
 
 const ALLOWED_ROLES = new Set(['system', 'user', 'assistant', 'tool'])
@@ -217,6 +227,7 @@ export function resetWorkerCachesForTest() {
   googleAccessTokenCache = null
   resetIfesCachesForTest()
   resetCeturbCachesForTest()
+  resetHubIaCachesForTest()
 }
 
 /**
@@ -958,6 +969,7 @@ interface ValidatedClientFields {
     tool: string
     args: Record<string, unknown>
   }
+  persona_id?: string
 }
 
 function validateClientPayload(raw: unknown): ValidatedClientFields {
@@ -1086,6 +1098,13 @@ function validateClientPayload(raw: unknown): ValidatedClientFields {
       throw new Error('Campo "stream" deve ser booleano.')
     }
     out.stream = obj.stream
+  }
+
+  if (obj.persona_id !== undefined) {
+    if (typeof obj.persona_id !== 'string' || obj.persona_id.trim().length > 40) {
+      throw new Error('Campo "persona_id" inválido.')
+    }
+    out.persona_id = obj.persona_id.trim().toLowerCase()
   }
 
   return out
@@ -2798,6 +2817,7 @@ export async function handleRequest(
   const isTranscribe = url.pathname === '/transcribe'
   const isTts = url.pathname === '/tts'
   const isIfesStatus = url.pathname === '/ifes/status'
+  const isPersonas = url.pathname === '/personas'
   const isPushTest = url.pathname === '/push-test'
   const isMoodleToken = url.pathname === '/moodle/token'
   const isMoodleRest = url.pathname === '/moodle/rest'
@@ -2812,6 +2832,7 @@ export async function handleRequest(
     !isTranscribe &&
     !isTts &&
     !isIfesStatus &&
+    !isPersonas &&
     !isPushTest &&
     !isMoodleToken &&
     !isMoodleRest &&
@@ -2821,7 +2842,7 @@ export async function handleRequest(
     return jsonResponse(404, { error: 'error: rota não encontrada.' }, origin)
   }
 
-  if (isIfesStatus) {
+  if (isIfesStatus || isPersonas) {
     if (request.method !== 'GET') {
       return jsonResponse(405, { error: 'error: método não permitido (use GET).' }, origin)
     }
@@ -2953,6 +2974,19 @@ export async function handleRequest(
     const filename = normalizeAudioFilename(rawName, audioBlob.type)
     const out = await transcribeAudioWithGroq(audioBlob, filename, groqKey, fetcher)
     return jsonResponse(out.status, out.body, origin)
+  }
+
+  if (isPersonas) {
+    const hubCtx = await fetchHubIaContext(env, { fetcher, nowMs })
+    const personas = hubCtx.personas.map((p) => ({
+      id: p.id,
+      nome: p.nome,
+      fish_voice_id: p.fish_voice_id,
+      usar_dsp_robotico: p.usar_dsp_robotico,
+      temperatura: p.temperatura,
+      quando_usar: p.quando_usar,
+    }))
+    return jsonResponse(200, { personas, source: hubCtx.source }, origin)
   }
 
   if (isTts) {
@@ -3299,7 +3333,7 @@ export async function handleRequest(
 
   const primaryModel = (env.GROQ_MODEL ?? DEFAULT_MODEL).trim() || DEFAULT_MODEL
   const fallbackModel = (env.GROQ_FALLBACK_MODEL ?? DEFAULT_FALLBACK_MODEL).trim() || DEFAULT_FALLBACK_MODEL
-  const secretsToRedact = [groqApiKey, env.GITHUB_TOKEN ?? '']
+  const secretsToRedact = [groqApiKey, env.GITHUB_TOKEN ?? '', env.GITHUB_HUB_TOKEN ?? '']
 
   const callGroqWithFallback = async (
     fields: ValidatedClientFields,
@@ -3363,6 +3397,34 @@ export async function handleRequest(
   const workingMessages: any[] = Array.isArray(validatedFields.messages)
     ? validatedFields.messages.map((m) => (m && typeof m === 'object' ? { ...(m as any) } : m))
     : []
+
+  // Injeta memória do hub-ia (perfil/preferências) e persona selecionada para o OWNER_UID
+  if (userIsOwner) {
+    const hubCtx = await fetchHubIaContext(env, { fetcher, nowMs })
+    const activePersona = resolvePersona(hubCtx.personas, validatedFields.persona_id)
+    const hubBlocks = [
+      hubCtx.memoryPrompt,
+      activePersona.prompt ? `[Persona ativa: ${activePersona.nome}]\n${activePersona.prompt}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n\n')
+
+    if (hubBlocks) {
+      const existingSystemIdx = workingMessages.findIndex((m) => m?.role === 'system')
+      if (existingSystemIdx >= 0 && typeof workingMessages[existingSystemIdx]?.content === 'string') {
+        workingMessages[existingSystemIdx] = {
+          ...workingMessages[existingSystemIdx],
+          content: `${workingMessages[existingSystemIdx].content}\n\n${hubBlocks}`,
+        }
+      } else {
+        workingMessages.unshift({ role: 'system', content: hubBlocks })
+      }
+    }
+
+    if (validatedFields.persona_id && validatedFields.temperature === undefined) {
+      validatedFields.temperature = activePersona.temperatura
+    }
+  }
 
   let effectiveTools = validatedFields.tools
   let effectiveToolChoice = validatedFields.tool_choice

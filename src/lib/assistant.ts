@@ -2032,9 +2032,118 @@ export interface SendAssistantOptions {
   workerUrl?: string
   now?: Date
   userUid?: string | null
+  personaId?: string
+  temperature?: number
   timeoutMs?: number
   signal?: AbortSignal
   onStatus?: (status: string) => void
+}
+
+export interface AssistantPersona {
+  id: string
+  nome: string
+  fish_voice_id: string
+  usar_dsp_robotico: boolean
+  temperatura: number
+  quando_usar: string
+}
+
+const PERSONA_STORAGE_KEY = 'meu-treino:assistant-persona'
+
+export const DEFAULT_PERSONAS: AssistantPersona[] = [
+  {
+    id: 'jarvis',
+    nome: 'Jarvis',
+    fish_voice_id: 'a5b93aeddcc948c19ea04f0afe9d178c',
+    usar_dsp_robotico: true,
+    temperatura: 0.4,
+    quando_usar: 'Assistente principal do dia a dia.',
+  },
+  {
+    id: 'tatico',
+    nome: 'Tático',
+    fish_voice_id: '',
+    usar_dsp_robotico: false,
+    temperatura: 0.2,
+    quando_usar: 'Direto ao ponto e focado em ação.',
+  },
+  {
+    id: 'genio',
+    nome: 'Gênio',
+    fish_voice_id: '',
+    usar_dsp_robotico: false,
+    temperatura: 0.8,
+    quando_usar: 'Brainstorming e soluções inventivas.',
+  },
+  {
+    id: 'sabio',
+    nome: 'Sábio',
+    fish_voice_id: '',
+    usar_dsp_robotico: false,
+    temperatura: 0.5,
+    quando_usar: 'Análise calma de prós e contras.',
+  },
+  {
+    id: 'sombrio',
+    nome: 'Sombrio',
+    fish_voice_id: '',
+    usar_dsp_robotico: false,
+    temperatura: 0.3,
+    quando_usar: 'Foco frio e revisão crítica.',
+  },
+  {
+    id: 'classico',
+    nome: 'Clássico',
+    fish_voice_id: '',
+    usar_dsp_robotico: false,
+    temperatura: 0.5,
+    quando_usar: 'Tom elegante e articulado.',
+  },
+]
+
+export function getSelectedPersonaId(): string {
+  try {
+    const saved = typeof localStorage !== 'undefined' ? localStorage.getItem(PERSONA_STORAGE_KEY) : null
+    return saved?.trim().toLowerCase() || 'jarvis'
+  } catch {
+    return 'jarvis'
+  }
+}
+
+export function setSelectedPersonaId(personaId: string): void {
+  try {
+    if (typeof localStorage === 'undefined') return
+    localStorage.setItem(PERSONA_STORAGE_KEY, personaId.trim().toLowerCase() || 'jarvis')
+  } catch {
+    // ignora erro de storage
+  }
+}
+
+export async function fetchAssistantPersonas(options?: {
+  fetcher?: typeof fetch
+  getToken?: () => Promise<string | null>
+  workerUrl?: string
+}): Promise<AssistantPersona[]> {
+  const fetcher = options?.fetcher ?? fetch
+  const getToken = options?.getToken ?? defaultGetIdToken
+  const baseUrl = (options?.workerUrl ?? ASSISTANT_WORKER_URL).replace(/\/+$/, '')
+
+  const token = await getToken()
+  if (!token) return DEFAULT_PERSONAS
+
+  const res = await fetchWorkerWithTimeout(
+    fetcher,
+    `${baseUrl}/personas`,
+    {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${token}` },
+    },
+    10_000,
+    'error: falha ao carregar personas.',
+  )
+  if (!res.ok) return DEFAULT_PERSONAS
+  const data = (await res.json().catch(() => null)) as { personas?: AssistantPersona[] } | null
+  return Array.isArray(data?.personas) && data.personas.length > 0 ? data.personas : DEFAULT_PERSONAS
 }
 
 /**
@@ -2148,8 +2257,9 @@ export async function sendAssistantTurn(
           messages: apiMessages,
           tools: activeTools,
           tool_choice: 'auto',
-          temperature: 0.3,
+          temperature: options.temperature ?? 0.3,
           max_tokens: 800,
+          ...(options.personaId ? { persona_id: options.personaId } : {}),
         }),
         signal: options.signal,
       },

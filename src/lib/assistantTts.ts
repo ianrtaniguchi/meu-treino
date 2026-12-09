@@ -287,10 +287,16 @@ export interface SpeakMessageCallbacks {
   onError?: (message: string) => void
 }
 
+export interface SpeakMessageOptions {
+  voiceId?: string
+  useRoboticDsp?: boolean
+}
+
 export async function speakAssistantMessage(
   cacheKey: string,
   text: string,
   callbacks?: SpeakMessageCallbacks,
+  options?: SpeakMessageOptions,
 ): Promise<void> {
   stopAssistantSpeech()
 
@@ -307,23 +313,28 @@ export async function speakAssistantMessage(
 
   try {
     callbacks?.onLoading?.()
-    let blob = audioBlobCache.get(cacheKey)
+    const voiceId = options?.voiceId?.trim() || undefined
+    const effectiveCacheKey = `${cacheKey}::${voiceId || 'default'}`
+    let blob = audioBlobCache.get(effectiveCacheKey)
     if (!blob) {
-      blob = await fetchAssistantTtsAudio(clean)
+      blob = await fetchAssistantTtsAudio(clean, voiceId ? { voiceId } : undefined)
       if (cancelled) return
-      audioBlobCache.set(cacheKey, blob)
+      audioBlobCache.set(effectiveCacheKey, blob)
     }
 
     if (cancelled) return
 
-    const playedWithDsp = await playWithJarvisDsp(
-      blob,
-      () => cancelled,
-      () => callbacks?.onStart?.(),
-      () => callbacks?.onEnd?.(),
-      (msg) => callbacks?.onError?.(msg),
-    )
-    if (playedWithDsp || cancelled) return
+    const useDsp = options?.useRoboticDsp !== false
+    if (useDsp) {
+      const playedWithDsp = await playWithJarvisDsp(
+        blob,
+        () => cancelled,
+        () => callbacks?.onStart?.(),
+        () => callbacks?.onEnd?.(),
+        (msg) => callbacks?.onError?.(msg),
+      )
+      if (playedWithDsp || cancelled) return
+    }
 
     // Fallback para HTMLAudioElement se Web Audio / decodeAudioData não estiver disponível
     const objectUrl = URL.createObjectURL(blob)
