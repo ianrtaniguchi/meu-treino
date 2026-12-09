@@ -761,7 +761,7 @@ async function saveNewsItemToFirestore(
   })
 }
 
-async function listFcmTokens(
+export async function listFcmTokens(
   projectId: string,
   accessToken: string,
   fetcher: typeof fetch,

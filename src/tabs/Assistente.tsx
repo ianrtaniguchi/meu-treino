@@ -1338,6 +1338,20 @@ export default function Assistente() {
                 disabled={!canUse || busy}
               />
             )}
+            {!busy &&
+              !failedTurn &&
+              displayMessages.length > 0 &&
+              displayMessages[displayMessages.length - 1].role === 'user' && (
+                <AssistantErrorBubble
+                  message="A resposta não foi concluída. Toque para tentar novamente."
+                  onRetry={() => {
+                    const lastUser = displayMessages[displayMessages.length - 1]
+                    const prior = displayMessages.slice(0, -1)
+                    void executeTextRequest(lastUser.content, lastUser, prior, true)
+                  }}
+                  disabled={!canUse || busy}
+                />
+              )}
           </div>
 
           {showScrollDown && (

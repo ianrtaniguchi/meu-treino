@@ -1020,7 +1020,7 @@ describe('Cloudflare Worker Proxy (/chat)', () => {
     expect(capturedGroqAuth).toBe(`Bearer ${VALID_FIRESTORE_KEY}`)
     expect(capturedBody.model).toBe('openai/gpt-oss-120b')
     expect(capturedBody.reasoning_effort).toBe('medium')
-    expect(capturedBody.max_tokens).toBe(1024)
+    expect(capturedBody.max_tokens).toBe(2048)
 
     const data1 = (await res1.json()) as any
     expect(data1.choices[0].message.content).toBe('Bons treinos!')

@@ -28,6 +28,7 @@ import {
   resolvePersona,
   saveHubNote,
 } from './hubIa'
+import { runDailyAutomationsCron } from './dailyAutomations'
 
 export { MoodleAttemptLimiter } from './moodle'
 
@@ -180,8 +181,8 @@ Responda APENAS com JSON válido, sem texto antes ou depois, exatamente neste fo
 Use o nome do dia em português, horário 24h HH:mm, e inclua uma aula por linha/horário visível. Se não houver aulas legíveis, responda {"aulas":[]}.`
 export const MAX_MESSAGES = 40
 export const MAX_MESSAGE_CHARS = 12_000
-export const MAX_TOKENS_CEILING = 1_024
-export const DEFAULT_MAX_TOKENS = 800
+export const MAX_TOKENS_CEILING = 2_048
+export const DEFAULT_MAX_TOKENS = 1_500
 export const DEFAULT_MODEL = 'openai/gpt-oss-120b'
 export const DEFAULT_FALLBACK_MODEL = 'llama-3.3-70b-versatile'
 export const DEFAULT_REASONING_EFFORT = 'medium'
@@ -3604,6 +3605,25 @@ export default {
           })
         })
       }
+      await runDailyAutomationsCron(env, {
+        nowMs: scheduledMs,
+        listTodayEvents: async (dateStr) => {
+          const out = await listar_eventos(
+            {
+              inicio: `${dateStr}T00:00:00-03:00`,
+              fim: `${dateStr}T23:59:59-03:00`,
+            },
+            env,
+          )
+          const items = Array.isArray((out as any)?.events) ? (out as any).events : []
+          return items.map((ev: any) => ({
+            summary: typeof ev?.titulo === 'string' ? ev.titulo : typeof ev?.summary === 'string' ? ev.summary : 'Compromisso',
+            start: typeof ev?.inicio === 'string' ? ev.inicio : typeof ev?.start === 'string' ? ev.start : '',
+          }))
+        },
+      }).catch((err) => {
+        console.error('[daily-automations-cron] erro:', err)
+      })
     })()
 
     if (ctx && typeof ctx.waitUntil === 'function') {
