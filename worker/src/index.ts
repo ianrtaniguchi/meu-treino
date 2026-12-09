@@ -23,10 +23,14 @@ import {
   handleQAcademicoSyncRequest,
 } from './qacademico'
 import {
+  deleteHubNoteFile,
   fetchHubIaContext,
+  listHubNotesTree,
+  readHubNoteFile,
   resetHubIaCachesForTest,
   resolvePersona,
   saveHubNote,
+  writeHubNoteFile,
 } from './hubIa'
 import { runDailyAutomationsCron } from './dailyAutomations'
 
@@ -2824,6 +2828,8 @@ export async function handleRequest(
   const isTts = url.pathname === '/tts'
   const isIfesStatus = url.pathname === '/ifes/status'
   const isPersonas = url.pathname === '/personas'
+  const isHubTree = url.pathname === '/hub/tree'
+  const isHubFile = url.pathname === '/hub/file'
   const isPushTest = url.pathname === '/push-test'
   const isMoodleToken = url.pathname === '/moodle/token'
   const isMoodleRest = url.pathname === '/moodle/rest'
@@ -2839,6 +2845,8 @@ export async function handleRequest(
     !isTts &&
     !isIfesStatus &&
     !isPersonas &&
+    !isHubTree &&
+    !isHubFile &&
     !isPushTest &&
     !isMoodleToken &&
     !isMoodleRest &&
@@ -2848,9 +2856,13 @@ export async function handleRequest(
     return jsonResponse(404, { error: 'error: rota não encontrada.' }, origin)
   }
 
-  if (isIfesStatus || isPersonas) {
+  if (isIfesStatus || isPersonas || isHubTree) {
     if (request.method !== 'GET') {
       return jsonResponse(405, { error: 'error: método não permitido (use GET).' }, origin)
+    }
+  } else if (isHubFile) {
+    if (request.method !== 'GET' && request.method !== 'PUT' && request.method !== 'DELETE') {
+      return jsonResponse(405, { error: 'error: método não permitido (use GET, PUT ou DELETE).' }, origin)
     }
   } else if (request.method !== 'POST') {
     return jsonResponse(405, { error: 'error: método não permitido (use POST).' }, origin)
@@ -2993,6 +3005,53 @@ export async function handleRequest(
       quando_usar: p.quando_usar,
     }))
     return jsonResponse(200, { personas, source: hubCtx.source }, origin)
+  }
+
+  if (isHubTree || isHubFile) {
+    if (!isOwnerUid(jwtPayload.sub, env)) {
+      return jsonResponse(403, { error: 'error: acesso ao hub-ia restrito ao proprietário.' }, origin)
+    }
+    if (isHubTree) {
+      const treeRes = await listHubNotesTree(env, { fetcher })
+      return jsonResponse(treeRes.ok ? 200 : 502, treeRes, origin)
+    }
+    if (request.method === 'GET') {
+      const filePath = url.searchParams.get('path') ?? ''
+      const readRes = await readHubNoteFile(filePath, env, { fetcher })
+      return jsonResponse(readRes.ok ? 200 : 400, readRes, origin)
+    }
+    const rawBuf = await request.arrayBuffer()
+    if (rawBuf.byteLength > 256 * 1024) {
+      return jsonResponse(413, { error: 'error: nota excede 256 KB.' }, origin)
+    }
+    let bodyJson: Record<string, unknown> = {}
+    try {
+      bodyJson = JSON.parse(new TextDecoder().decode(rawBuf)) as Record<string, unknown>
+    } catch {
+      return jsonResponse(400, { error: 'error: JSON inválido.' }, origin)
+    }
+    if (request.method === 'PUT') {
+      const writeRes = await writeHubNoteFile(
+        {
+          path: String(bodyJson.path ?? ''),
+          content: String(bodyJson.content ?? ''),
+          sha: typeof bodyJson.sha === 'string' ? bodyJson.sha : undefined,
+          message: typeof bodyJson.message === 'string' ? bodyJson.message : undefined,
+        },
+        env,
+        { fetcher },
+      )
+      return jsonResponse(writeRes.ok ? 200 : 400, writeRes, origin)
+    }
+    const delRes = await deleteHubNoteFile(
+      {
+        path: String(bodyJson.path ?? ''),
+        sha: String(bodyJson.sha ?? ''),
+      },
+      env,
+      { fetcher },
+    )
+    return jsonResponse(delRes.ok ? 200 : 400, delRes, origin)
   }
 
   if (isTts) {

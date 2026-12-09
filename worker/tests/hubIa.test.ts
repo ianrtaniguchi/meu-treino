@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import {
   DEFAULT_PERSONAS,
   fetchHubIaContext,
+  isAllowedHubNotePath,
   parsePersonaMarkdown,
   resetHubIaCachesForTest,
   resolvePersona,
@@ -132,5 +133,14 @@ Responda com máxima concisão.`
     expect(res.path).toBe('notas/2026-12-09-roteiro-calistenia.md')
     expect(putBody.message).toBe('nota: Roteiro Calistenia')
     expect(typeof putBody.content).toBe('string')
+  })
+
+  it('valida caminhos permitidos no hub-ia bloqueando privado/ e .obsidian/', () => {
+    expect(isAllowedHubNotePath('notas/2026-12-09-ideia.md')).toBe('notas/2026-12-09-ideia.md')
+    expect(isAllowedHubNotePath('inbox.md')).toBe('inbox.md')
+    expect(isAllowedHubNotePath('inbox.md', false)).toBeNull()
+    expect(isAllowedHubNotePath('privado/segredo.md')).toBeNull()
+    expect(isAllowedHubNotePath('.obsidian/app.json')).toBeNull()
+    expect(isAllowedHubNotePath('../perfil.md')).toBeNull()
   })
 })

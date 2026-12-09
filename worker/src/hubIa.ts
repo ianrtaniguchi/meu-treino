@@ -406,3 +406,183 @@ export async function saveHubNote(
     title,
   }
 }
+
+const ALLOWED_HUB_NOTE_PREFIXES = ['notas/', 'projetos/', 'estudos/', 'planos/']
+
+export function isAllowedHubNotePath(rawPath: string, allowRootInbox = true): string | null {
+  const clean = rawPath.replace(/\\/g, '/').replace(/^\/+/, '').trim()
+  if (!clean || clean.includes('..') || !clean.endsWith('.md')) return null
+  if (allowRootInbox && clean === 'inbox.md') return clean
+  if (ALLOWED_HUB_NOTE_PREFIXES.some((prefix) => clean.startsWith(prefix))) {
+    const rest = clean.slice(clean.indexOf('/') + 1)
+    if (!rest || rest.includes('/')) return null
+    return clean
+  }
+  return null
+}
+
+function decodeBase64Utf8(b64: string): string {
+  const clean = b64.replace(/\s+/g, '')
+  const binary = atob(clean)
+  const bytes = new Uint8Array(binary.length)
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i)
+  }
+  return new TextDecoder().decode(bytes)
+}
+
+export async function listHubNotesTree(
+  env: HubIaEnv,
+  deps: { fetcher?: typeof fetch } = {},
+): Promise<{ ok: boolean; files?: Array<{ path: string; sha: string; folder: string; name: string }>; error?: string }> {
+  const fetcher = deps.fetcher ?? fetch
+  const token = (env.GITHUB_HUB_TOKEN || env.GITHUB_TOKEN || '').trim()
+  const repo = (env.GITHUB_HUB_REPO || HUB_IA_DEFAULT_REPO).trim() || HUB_IA_DEFAULT_REPO
+  if (!token) return { ok: false, error: 'GITHUB_HUB_TOKEN não configurado no Worker.' }
+
+  const res = await fetcher(`${GITHUB_API_BASE}/repos/${repo}/git/trees/main?recursive=1`, {
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: 'application/vnd.github+json',
+      'X-GitHub-Api-Version': '2022-11-28',
+      'User-Agent': 'meu-treino-worker',
+    },
+  })
+  if (!res.ok) {
+    return { ok: false, error: `Falha ao listar hub-ia (HTTP ${res.status}).` }
+  }
+  const data = (await res.json().catch(() => null)) as {
+    tree?: Array<{ path?: string; type?: string; sha?: string }>
+  } | null
+  const tree = Array.isArray(data?.tree) ? data!.tree : []
+  const files = tree
+    .filter((item) => item.type === 'blob' && typeof item.path === 'string' && isAllowedHubNotePath(item.path) !== null)
+    .map((item) => {
+      const path = item.path!
+      const slash = path.indexOf('/')
+      const folder = slash >= 0 ? path.slice(0, slash) : 'inbox'
+      const name = slash >= 0 ? path.slice(slash + 1) : path
+      return { path, sha: item.sha ?? '', folder, name }
+    })
+  return { ok: true, files }
+}
+
+export async function readHubNoteFile(
+  rawPath: string,
+  env: HubIaEnv,
+  deps: { fetcher?: typeof fetch } = {},
+): Promise<{ ok: boolean; path?: string; sha?: string; content?: string; error?: string }> {
+  const path = isAllowedHubNotePath(rawPath)
+  if (!path) return { ok: false, error: 'Caminho não permitido no hub-ia.' }
+
+  const fetcher = deps.fetcher ?? fetch
+  const token = (env.GITHUB_HUB_TOKEN || env.GITHUB_TOKEN || '').trim()
+  const repo = (env.GITHUB_HUB_REPO || HUB_IA_DEFAULT_REPO).trim() || HUB_IA_DEFAULT_REPO
+  if (!token) return { ok: false, error: 'GITHUB_HUB_TOKEN não configurado no Worker.' }
+
+  const res = await fetcher(`${GITHUB_API_BASE}/repos/${repo}/contents/${path}`, {
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: 'application/vnd.github+json',
+      'X-GitHub-Api-Version': '2022-11-28',
+      'User-Agent': 'meu-treino-worker',
+    },
+  })
+  if (!res.ok) {
+    return { ok: false, error: `Arquivo não encontrado ou inacessível (HTTP ${res.status}).` }
+  }
+  const data = (await res.json().catch(() => null)) as { sha?: string; content?: string } | null
+  const content = typeof data?.content === 'string' ? decodeBase64Utf8(data.content) : ''
+  return { ok: true, path, sha: data?.sha ?? '', content }
+}
+
+export async function writeHubNoteFile(
+  params: { path: string; content: string; sha?: string; message?: string },
+  env: HubIaEnv,
+  deps: { fetcher?: typeof fetch } = {},
+): Promise<{ ok: boolean; path?: string; sha?: string; error?: string }> {
+  const path = isAllowedHubNotePath(params.path)
+  if (!path) return { ok: false, error: 'Caminho não permitido no hub-ia.' }
+
+  const fetcher = deps.fetcher ?? fetch
+  const token = (env.GITHUB_HUB_TOKEN || env.GITHUB_TOKEN || '').trim()
+  const repo = (env.GITHUB_HUB_REPO || HUB_IA_DEFAULT_REPO).trim() || HUB_IA_DEFAULT_REPO
+  if (!token) return { ok: false, error: 'GITHUB_HUB_TOKEN não configurado no Worker.' }
+
+  const url = `${GITHUB_API_BASE}/repos/${repo}/contents/${path}`
+  let effectiveSha = typeof params.sha === 'string' && params.sha.trim() ? params.sha.trim() : undefined
+
+  if (!effectiveSha) {
+    const checkRes = await fetcher(url, {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: 'application/vnd.github+json',
+        'X-GitHub-Api-Version': '2022-11-28',
+        'User-Agent': 'meu-treino-worker',
+      },
+    })
+    if (checkRes.ok) {
+      const existing = (await checkRes.json().catch(() => null)) as { sha?: string } | null
+      if (existing?.sha) effectiveSha = existing.sha
+    }
+  }
+
+  const res = await fetcher(url, {
+    method: 'PUT',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: 'application/vnd.github+json',
+      'X-GitHub-Api-Version': '2022-11-28',
+      'User-Agent': 'meu-treino-worker',
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      message: (params.message || `hub-notes: atualiza ${path}`).slice(0, 120),
+      content: encodeBase64Utf8(params.content),
+      ...(effectiveSha ? { sha: effectiveSha } : {}),
+    }),
+  })
+  if (!res.ok) {
+    return { ok: false, error: `Falha ao salvar ${path} (HTTP ${res.status}).` }
+  }
+  const saved = (await res.json().catch(() => null)) as { content?: { path?: string; sha?: string } } | null
+  return {
+    ok: true,
+    path: saved?.content?.path ?? path,
+    sha: saved?.content?.sha ?? effectiveSha ?? '',
+  }
+}
+
+export async function deleteHubNoteFile(
+  params: { path: string; sha: string },
+  env: HubIaEnv,
+  deps: { fetcher?: typeof fetch } = {},
+): Promise<{ ok: boolean; path?: string; error?: string }> {
+  const path = isAllowedHubNotePath(params.path, false)
+  if (!path) return { ok: false, error: 'Exclusão não permitida para este caminho.' }
+  if (!params.sha?.trim()) return { ok: false, error: 'SHA obrigatório para excluir arquivo.' }
+
+  const fetcher = deps.fetcher ?? fetch
+  const token = (env.GITHUB_HUB_TOKEN || env.GITHUB_TOKEN || '').trim()
+  const repo = (env.GITHUB_HUB_REPO || HUB_IA_DEFAULT_REPO).trim() || HUB_IA_DEFAULT_REPO
+  if (!token) return { ok: false, error: 'GITHUB_HUB_TOKEN não configurado no Worker.' }
+
+  const res = await fetcher(`${GITHUB_API_BASE}/repos/${repo}/contents/${path}`, {
+    method: 'DELETE',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: 'application/vnd.github+json',
+      'X-GitHub-Api-Version': '2022-11-28',
+      'User-Agent': 'meu-treino-worker',
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      message: `hub-notes: remove ${path}`,
+      sha: params.sha.trim(),
+    }),
+  })
+  if (!res.ok) {
+    return { ok: false, error: `Falha ao remover ${path} (HTTP ${res.status}).` }
+  }
+  return { ok: true, path }
+}
