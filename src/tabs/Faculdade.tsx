@@ -131,6 +131,67 @@ function formatDate(date: string): string {
     : parsed.toLocaleDateString('pt-BR', { day: '2-digit', month: 'short' })
 }
 
+const SHORT_WEEKDAYS = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb']
+
+interface MergedClassBlock {
+  id: string
+  dayOfWeek: number
+  courseId: string
+  startTime: string
+  endTime: string
+  room: string
+  professor?: string
+  sourceClasses: FacultyClass[]
+}
+
+function toMinutes(time: string): number | null {
+  const match = TIME_RE.exec(time)
+  if (!match) return null
+  return Number(match[1]) * 60 + Number(match[2])
+}
+
+/** Agrupa horários consecutivos da mesma disciplina/sala/professor e oculta duplicatas exatas. */
+function mergeDayClasses(classes: FacultyClass[]): MergedClassBlock[] {
+  const sorted = [...classes].sort((a, b) =>
+    `${a.startTime}-${a.courseId}-${a.room}`.localeCompare(`${b.startTime}-${b.courseId}-${b.room}`),
+  )
+  const seenExact = new Set<string>()
+  const blocks: MergedClassBlock[] = []
+
+  for (const item of sorted) {
+    const exactKey = `${item.dayOfWeek}|${item.courseId}|${item.startTime}|${item.endTime}|${item.room.trim().toLowerCase()}`
+    if (seenExact.has(exactKey)) continue
+    seenExact.add(exactKey)
+
+    const prev = blocks.find((block) => {
+      if (block.courseId !== item.courseId) return false
+      if (block.room.trim().toLowerCase() !== item.room.trim().toLowerCase()) return false
+      if ((block.professor ?? '').trim().toLowerCase() !== (item.professor ?? '').trim().toLowerCase()) return false
+      const prevEnd = toMinutes(block.endTime)
+      const nextStart = toMinutes(item.startTime)
+      if (prevEnd === null || nextStart === null) return false
+      return nextStart >= prevEnd && nextStart - prevEnd <= 15
+    })
+
+    if (prev) {
+      if (item.endTime > prev.endTime) prev.endTime = item.endTime
+      prev.sourceClasses.push(item)
+    } else {
+      blocks.push({
+        id: item.id,
+        dayOfWeek: item.dayOfWeek,
+        courseId: item.courseId,
+        startTime: item.startTime,
+        endTime: item.endTime,
+        room: item.room,
+        professor: item.professor,
+        sourceClasses: [item],
+      })
+    }
+  }
+  return blocks
+}
+
 function formatTimeRange(start: string, end: string): string {
   return `${start || '—'}${end ? `–${end}` : ''}`
 }
@@ -189,6 +250,8 @@ export default function Faculdade() {
   const [showPastMoodleCourses, setShowPastMoodleCourses] = useState(false)
   const moodleDataRequest = useRef(false)
   const [facultyTab, setFacultyTab] = useState<'ava' | 'horario' | 'notas'>('ava')
+  const [scheduleView, setScheduleView] = useState<'semanal' | 'diario' | '2dias'>('semanal')
+  const [scheduleDay, setScheduleDay] = useState<number>(() => new Date().getDay())
   const moodleCache = useMemo(
     () => liveMoodleCache ?? normalizeMoodleCache(savedMoodleCache),
     [liveMoodleCache, savedMoodleCache],
@@ -544,12 +607,6 @@ export default function Faculdade() {
     }
   }
 
-  const removeClass = async (id: string) => {
-    if (await persist({ ...data, classes: data.classes.filter((item) => item.id !== id) })) {
-      toast('Aula removida.')
-    }
-  }
-
   const removeDeadline = async (id: string) => {
     const deadline = data.deadlines.find((item) => item.id === id)
     if (!deadline) return
@@ -710,7 +767,42 @@ export default function Faculdade() {
     classes: data.classes
       .filter((facultyClass) => facultyClass.dayOfWeek === day)
       .sort((a, b) => a.startTime.localeCompare(b.startTime)),
+    merged: mergeDayClasses(data.classes.filter((facultyClass) => facultyClass.dayOfWeek === day)),
   })).filter((group) => group.classes.length > 0)
+
+  const duplicateClassCount = useMemo(() => {
+    const seen = new Set<string>()
+    let dupes = 0
+    for (const c of data.classes) {
+      const key = `${c.dayOfWeek}|${c.courseId}|${c.startTime}|${c.endTime}|${c.room.trim().toLowerCase()}`
+      if (seen.has(key)) dupes += 1
+      else seen.add(key)
+    }
+    return dupes
+  }, [data.classes])
+
+  const deduplicateClasses = async () => {
+    const seen = new Set<string>()
+    const unique: FacultyClass[] = []
+    for (const c of data.classes) {
+      const key = `${c.dayOfWeek}|${c.courseId}|${c.startTime}|${c.endTime}|${c.room.trim().toLowerCase()}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      unique.push(c)
+    }
+    if (unique.length === data.classes.length) return
+    if (await persist({ ...data, classes: unique })) {
+      toast(`${data.classes.length - unique.length} aula(s) duplicada(s) removida(s).`)
+    }
+  }
+
+  const removeClassBlock = async (block: MergedClassBlock) => {
+    const ids = new Set(block.sourceClasses.map((c) => c.id))
+    const nextClasses = data.classes.filter((c) => !ids.has(c.id))
+    if (await persist({ ...data, classes: nextClasses })) {
+      toast(ids.size > 1 ? `${ids.size} horários removidos.` : 'Aula removida.')
+    }
+  }
 
 
   const moodleHasData = Boolean(
@@ -958,9 +1050,14 @@ export default function Faculdade() {
 
       {facultyTab === 'horario' && (
       <section className="card stack">
-        <div className="row between">
+        <div className="row between" style={{ gap: 8, flexWrap: 'wrap' }}>
           <b>Horário das aulas</b>
           <div className="faculty-actions">
+            {duplicateClassCount > 0 && (
+              <button type="button" className="small" style={{ minHeight: 44 }} onClick={() => void deduplicateClasses()}>
+                limpar {duplicateClassCount} duplicada(s)
+              </button>
+            )}
             <button type="button" className="small" style={{ minHeight: 44 }} disabled={photoBusy} onClick={() => photoInput.current?.click()}>
               galeria / arquivo
             </button>
@@ -989,29 +1086,132 @@ export default function Faculdade() {
           style={{ display: 'none' }}
           onChange={(event) => void onPhoto(event.target.files?.[0])}
         />
+
+        <Seg
+          value={scheduleView}
+          onChange={setScheduleView}
+          options={[
+            ['semanal', 'Semanal'],
+            ['diario', 'Diário'],
+            ['2dias', '2 dias'],
+          ]}
+        />
+
         {weekdayClasses.length === 0 ? (
           <div className="small muted">Nenhuma aula cadastrada. Adicione uma aula ou fotografe a grade.</div>
-        ) : (
-          weekdayClasses.map(({ day, classes }) => (
-            <div key={day}>
-              <div className="faculty-day-heading">{FACULTY_WEEKDAYS[day]}</div>
-              {classes.map((facultyClass) => (
-                <div key={facultyClass.id} className="faculty-item">
-                  <div className="grow">
-                    <b>{courseById.get(facultyClass.courseId)?.name ?? 'Disciplina removida'}</b>
-                    <div className="small muted">
-                      {formatTimeRange(facultyClass.startTime, facultyClass.endTime)} · {facultyClass.room}
-                      {facultyClass.professor ? ` · ${facultyClass.professor}` : ''}
+        ) : scheduleView === 'semanal' ? (
+          <div style={{ overflowX: 'auto', paddingBottom: 4 }}>
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: `repeat(${Math.max(weekdayClasses.length, 1)}, minmax(148px, 1fr))`,
+                gap: 8,
+              }}
+            >
+              {weekdayClasses.map(({ day, merged }) => {
+                const isToday = day === new Date().getDay()
+                return (
+                  <div
+                    key={day}
+                    className="stack"
+                    style={{
+                      gap: 6,
+                      padding: 8,
+                      borderRadius: 'var(--radius-md)',
+                      background: 'var(--bg)',
+                      border: `1px solid ${isToday ? 'var(--accent)' : 'var(--border)'}`,
+                    }}
+                  >
+                    <div className="row between" style={{ gap: 4 }}>
+                      <b className={`small ${isToday ? 'green' : ''}`}>{SHORT_WEEKDAYS[day]}</b>
+                      <span className="small muted">{merged.length}</span>
                     </div>
+                    {merged.map((block) => (
+                      <div
+                        key={block.id}
+                        style={{
+                          padding: '6px 8px',
+                          borderRadius: 'var(--radius-sm)',
+                          background: 'var(--surface)',
+                          borderLeft: '2px solid var(--accent)',
+                          fontSize: 12,
+                        }}
+                      >
+                        <div className="small green" style={{ fontFamily: 'var(--mono)', fontWeight: 600 }}>
+                          {formatTimeRange(block.startTime, block.endTime)}
+                        </div>
+                        <div style={{ fontWeight: 600, marginTop: 2 }}>
+                          {courseById.get(block.courseId)?.name ?? 'Disciplina removida'}
+                        </div>
+                        <div className="small muted">{block.room}</div>
+                        <div className="row" style={{ gap: 8, marginTop: 4 }}>
+                          <button
+                            type="button"
+                            className="ghost small"
+                            style={{ padding: 0, minHeight: 28 }}
+                            onClick={() => openClassEditor(block.sourceClasses[0])}
+                          >
+                            editar
+                          </button>
+                          <button
+                            type="button"
+                            className="ghost small"
+                            style={{ padding: 0, minHeight: 28 }}
+                            onClick={() => void removeClassBlock(block)}
+                          >
+                            remover
+                          </button>
+                        </div>
+                      </div>
+                    ))}
                   </div>
-                  <div className="faculty-row-actions">
-                    <button type="button" className="ghost small" aria-label="Editar aula" onClick={() => openClassEditor(facultyClass)}>editar</button>
-                    <button type="button" className="ghost small" aria-label="Remover aula" onClick={() => void removeClass(facultyClass.id)}>remover</button>
-                  </div>
-                </div>
+                )
+              })}
+            </div>
+          </div>
+        ) : (
+          <div className="stack" style={{ gap: 10 }}>
+            <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+              {DAY_ORDER.filter((day) => weekdayClasses.some((g) => g.day === day) || day === scheduleDay).map((day) => (
+                <button
+                  key={day}
+                  type="button"
+                  className={`small ${scheduleDay === day ? 'primary' : ''}`}
+                  onClick={() => setScheduleDay(day)}
+                >
+                  {SHORT_WEEKDAYS[day]}
+                </button>
               ))}
             </div>
-          ))
+            {(scheduleView === 'diario' ? [scheduleDay] : [scheduleDay, (scheduleDay + 1) % 7]).map((day) => {
+              const group = weekdayClasses.find((g) => g.day === day)
+              return (
+                <div key={day}>
+                  <div className="faculty-day-heading">{FACULTY_WEEKDAYS[day]}</div>
+                  {!group || group.merged.length === 0 ? (
+                    <div className="small muted">Sem aulas cadastradas para {FACULTY_WEEKDAYS[day].toLowerCase()}.</div>
+                  ) : (
+                    group.merged.map((block) => (
+                      <div key={block.id} className="faculty-item">
+                        <div className="grow">
+                          <b>{courseById.get(block.courseId)?.name ?? 'Disciplina removida'}</b>
+                          <div className="small muted">
+                            {formatTimeRange(block.startTime, block.endTime)} · {block.room}
+                            {block.professor ? ` · ${block.professor}` : ''}
+                            {block.sourceClasses.length > 1 ? ` (${block.sourceClasses.length} horários)` : ''}
+                          </div>
+                        </div>
+                        <div className="faculty-row-actions">
+                          <button type="button" className="ghost small" aria-label="Editar aula" onClick={() => openClassEditor(block.sourceClasses[0])}>editar</button>
+                          <button type="button" className="ghost small" aria-label="Remover aula" onClick={() => void removeClassBlock(block)}>remover</button>
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              )
+            })}
+          </div>
         )}
       </section>
       )}
