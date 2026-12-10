@@ -10,6 +10,7 @@ import {
   resolvePersona,
   saveHubNote,
   searchHubNotes,
+  tuneHubPersona,
 } from '../src/hubIa'
 
 describe('hub-ia — parser de personas e leitura via GitHub API', () => {
@@ -282,5 +283,38 @@ Responda com máxima concisão.`
       { fetcher: mockFetch },
     )
     expect(readBlocked.ok).toBe(false)
+  })
+
+  it('calibra uma persona existente ou cria nova via tuneHubPersona salvando em personas/<id>.md', async () => {
+    let putBody: any = null
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = String(input)
+      if (url.endsWith('/contents/personas/jarvis.md') && (!init?.method || init.method === 'GET')) {
+        return new Response('Not found', { status: 404 })
+      }
+      if (url.endsWith('/contents/personas/jarvis.md') && init?.method === 'PUT') {
+        putBody = JSON.parse(String(init.body))
+        return new Response(JSON.stringify({ content: { path: 'personas/jarvis.md' } }), { status: 201 })
+      }
+      return new Response('Not found', { status: 404 })
+    }
+
+    const res = await tuneHubPersona(
+      {
+        persona_id: 'jarvis',
+        instruction: 'Seja mais irônico e direto ao ponto.',
+        reasoning_effort: 'high',
+      },
+      { GITHUB_HUB_TOKEN: 'ghp_test', GITHUB_HUB_REPO: 'ianrtaniguchi/hub-ia' },
+      { fetcher: mockFetch, nowMs: Date.UTC(2026, 11, 10, 15, 0, 0) },
+    )
+
+    expect(res.ok).toBe(true)
+    expect(res.persona_id).toBe('jarvis')
+    expect(res.reasoning_effort).toBe('high')
+    const decoded = decodeURIComponent(escape(atob(putBody.content)))
+    expect(decoded).toContain('reasoning_effort: high')
+    expect(decoded).toContain('## Ajustes do Ian')
+    expect(decoded).toContain('- [2026-12-10] Seja mais irônico e direto ao ponto.')
   })
 })

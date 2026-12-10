@@ -33,6 +33,7 @@ import {
   resolvePersona,
   saveHubNote,
   searchHubNotes,
+  tuneHubPersona,
   writeHubNoteFile,
 } from './hubIa'
 import { runDailyAutomationsCron } from './dailyAutomations'
@@ -65,6 +66,7 @@ export const AGENT_TOOL_NAMES = new Set([
   'remember_hub_fact',
   'search_hub_notes',
   'read_hub_note',
+  'tune_persona',
 ])
 const OWNER_ONLY_TOOL_NAMES = new Set([
   'propose_expense',
@@ -1854,6 +1856,45 @@ export const AGENT_TOOLS = [
       },
     },
   },
+  {
+    type: 'function',
+    function: {
+      name: 'tune_persona',
+      description:
+        'Calibra, personaliza ou cria uma persona/IA do assistente no hub-ia (personas/<id>.md). Use sempre que o Ian pedir para você ou outra persona (jarvis, tatico, genio, sabio, sombrio, classico, mita ou uma nova) ser mais X, mudar o tom, o estilo, a temperatura, o modelo ou o nível de raciocínio.',
+      parameters: {
+        type: 'object',
+        properties: {
+          persona_id: {
+            type: 'string',
+            description: 'ID da persona em minúsculas (ex.: "jarvis", "tatico", "genio", "sabio", "sombrio", "classico", "mita" ou um novo ID).',
+          },
+          instruction: {
+            type: 'string',
+            description: 'Nova regra de personalidade/estilo para essa persona (ex.: "Seja mais irônico e direto", "Responda sempre em no máximo 3 bullets").',
+          },
+          nome: {
+            type: 'string',
+            description: 'Nome de exibição (útil ao criar uma nova persona).',
+          },
+          temperatura: {
+            type: 'number',
+            description: 'Temperatura opcional de 0.0 a 1.0.',
+          },
+          modelo: {
+            type: 'string',
+            description: 'Modelo Groq opcional exclusivo dessa persona (ex.: "openai/gpt-oss-120b", "llama-3.3-70b-versatile").',
+          },
+          reasoning_effort: {
+            type: 'string',
+            enum: ['low', 'medium', 'high'],
+            description: 'Esforço de raciocínio opcional dessa persona (low = mais rápido/seco, medium = equilibrado, high = análise profunda).',
+          },
+        },
+        required: ['persona_id'],
+      },
+    },
+  },
 ] as const
 
 const WORKER_AGENT_SYSTEM_INSTRUCTION = `Capacidades de Agente Autônomo e Memória Hub-IA (restritas ao OWNER_UID):
@@ -1864,7 +1905,8 @@ const WORKER_AGENT_SYSTEM_INSTRUCTION = `Capacidades de Agente Autônomo e Memó
 - Use get_pc_task_status para acompanhar logs, output ou erro de tarefas recentes.
 - Para tarefas executáveis na nuvem mesmo com o PC desligado, use delegate_github_task.
 - Memória viva (hub-ia): sempre que o Ian revelar uma nova preferência, rotina, objetivo, restrição ou fato pessoal útil para o futuro, chame remember_hub_fact para registrar no hub-ia e confirme brevemente o que foi salvo.
-- Consulta de notas (hub-ia): quando o Ian perguntar sobre projetos, estudos, planos, ideias ou anotações passadas, use search_hub_notes e read_hub_note antes de responder de memória. Para salvar novas notas ou roteiros, use save_hub_note.`
+- Consulta de notas (hub-ia): quando o Ian perguntar sobre projetos, estudos, planos, ideias ou anotações passadas, use search_hub_notes e read_hub_note antes de responder de memória. Para salvar novas notas ou roteiros, use save_hub_note.
+- Evolução de personas (hub-ia): sempre que o Ian pedir para você ou qualquer outra persona "ser mais X", mudar o jeito de responder, o tom, o tamanho das respostas, ou criar uma nova IA/persona, chame tune_persona para salvar esse ajuste permanente em personas/<id>.md no hub-ia.`
 
 const VALID_AGENT_MODES = new Set<AgentTaskMode>(['agy', 'shell', 'gui', 'auto'])
 const VALID_AGENT_SOURCES = new Set<AgentTaskSource>(['pc', 'mobile'])
@@ -2410,6 +2452,9 @@ export async function executeAgentTool(
     }
     if (toolName === 'read_hub_note') {
       return await readHubNoteForAssistant(args as any, env, deps)
+    }
+    if (toolName === 'tune_persona') {
+      return await tuneHubPersona(args as any, env, deps)
     }
     return { error: `Ferramenta de agente desconhecida: ${toolName}` }
   } catch (e) {
@@ -3507,9 +3552,53 @@ export async function handleRequest(
     )
   }
 
-  const primaryModel = (env.GROQ_MODEL ?? DEFAULT_MODEL).trim() || DEFAULT_MODEL
+  const basePrimaryModel = (env.GROQ_MODEL ?? DEFAULT_MODEL).trim() || DEFAULT_MODEL
   const fallbackModel = (env.GROQ_FALLBACK_MODEL ?? DEFAULT_FALLBACK_MODEL).trim() || DEFAULT_FALLBACK_MODEL
   const secretsToRedact = [groqApiKey, env.GITHUB_TOKEN ?? '', env.GITHUB_HUB_TOKEN ?? '']
+
+  let personaPrimaryModel: string | undefined
+  let personaReasoningEffort: string | undefined
+
+  // Prepara ferramentas e instruções de sistema para o loop multi-step (até 6 passos) quando OWNER_UID
+  const workingMessages: any[] = Array.isArray(validatedFields.messages)
+    ? validatedFields.messages.map((m) => (m && typeof m === 'object' ? { ...(m as any) } : m))
+    : []
+
+  // Injeta memória do hub-ia (perfil/preferências) e persona selecionada para o OWNER_UID
+  if (userIsOwner) {
+    const hubCtx = await fetchHubIaContext(env, { fetcher, nowMs })
+    const activePersona = resolvePersona(hubCtx.personas, validatedFields.persona_id)
+    personaPrimaryModel = activePersona.modelo?.trim() || undefined
+    personaReasoningEffort = activePersona.reasoning_effort
+
+    const hubBlocks = [
+      hubCtx.memoryPrompt,
+      activePersona.prompt
+        ? `[Persona ativa: ${activePersona.nome} (id: ${activePersona.id})]\nINSTRUÇÃO DE IDENTIDADE: Assuma 100% a voz, o tom, o vocabulário e as regras desta persona. Nunca quebre o personagem usando tom genérico de assistente.\n${activePersona.prompt}`
+        : '',
+    ]
+      .filter(Boolean)
+      .join('\n\n')
+
+    if (hubBlocks) {
+      const existingSystemIdx = workingMessages.findIndex((m) => m?.role === 'system')
+      if (existingSystemIdx >= 0 && typeof workingMessages[existingSystemIdx]?.content === 'string') {
+        workingMessages[existingSystemIdx] = {
+          ...workingMessages[existingSystemIdx],
+          content: `${workingMessages[existingSystemIdx].content}\n\n${hubBlocks}`,
+        }
+      } else {
+        workingMessages.unshift({ role: 'system', content: hubBlocks })
+      }
+    }
+
+    if (validatedFields.persona_id && validatedFields.temperature === undefined) {
+      validatedFields.temperature = activePersona.temperatura
+    }
+  }
+
+  const primaryModel = personaPrimaryModel || basePrimaryModel
+  const effectiveReasoningEffort = personaReasoningEffort || env.GROQ_REASONING_EFFORT
 
   const callGroqWithFallback = async (
     fields: ValidatedClientFields,
@@ -3521,7 +3610,7 @@ export async function handleRequest(
           Authorization: `Bearer ${groqApiKey}`,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify(buildGroqBody(fields, model, env.GROQ_REASONING_EFFORT)),
+        body: JSON.stringify(buildGroqBody(fields, model, effectiveReasoningEffort)),
       })
 
     let upstreamRes = await callGroq(primaryModel)
@@ -3567,39 +3656,6 @@ export async function handleRequest(
 
     const data = (await upstreamRes.json()) as Record<string, unknown>
     return { ok: true, data }
-  }
-
-  // Prepara ferramentas e instruções de sistema para o loop multi-step (até 6 passos) quando OWNER_UID
-  const workingMessages: any[] = Array.isArray(validatedFields.messages)
-    ? validatedFields.messages.map((m) => (m && typeof m === 'object' ? { ...(m as any) } : m))
-    : []
-
-  // Injeta memória do hub-ia (perfil/preferências) e persona selecionada para o OWNER_UID
-  if (userIsOwner) {
-    const hubCtx = await fetchHubIaContext(env, { fetcher, nowMs })
-    const activePersona = resolvePersona(hubCtx.personas, validatedFields.persona_id)
-    const hubBlocks = [
-      hubCtx.memoryPrompt,
-      activePersona.prompt ? `[Persona ativa: ${activePersona.nome}]\n${activePersona.prompt}` : '',
-    ]
-      .filter(Boolean)
-      .join('\n\n')
-
-    if (hubBlocks) {
-      const existingSystemIdx = workingMessages.findIndex((m) => m?.role === 'system')
-      if (existingSystemIdx >= 0 && typeof workingMessages[existingSystemIdx]?.content === 'string') {
-        workingMessages[existingSystemIdx] = {
-          ...workingMessages[existingSystemIdx],
-          content: `${workingMessages[existingSystemIdx].content}\n\n${hubBlocks}`,
-        }
-      } else {
-        workingMessages.unshift({ role: 'system', content: hubBlocks })
-      }
-    }
-
-    if (validatedFields.persona_id && validatedFields.temperature === undefined) {
-      validatedFields.temperature = activePersona.temperatura
-    }
   }
 
   let effectiveTools = validatedFields.tools

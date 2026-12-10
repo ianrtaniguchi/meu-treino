@@ -8,6 +8,8 @@ export interface HubPersona {
   fish_voice_id: string
   usar_dsp_robotico: boolean
   temperatura: number
+  modelo?: string
+  reasoning_effort?: 'low' | 'medium' | 'high'
   quando_usar: string
   prompt: string
 }
@@ -31,9 +33,10 @@ export const DEFAULT_PERSONAS: HubPersona[] = [
     fish_voice_id: 'a5b93aeddcc948c19ea04f0afe9d178c',
     usar_dsp_robotico: true,
     temperatura: 0.4,
+    reasoning_effort: 'medium',
     quando_usar: 'Assistente principal do dia a dia, treinos, agenda e execução geral.',
     prompt:
-      'Você é o Jarvis, assistente pessoal do Ian. Conheça e use o contexto do perfil, preferências, memória e notas do Ian sem precisar repetir tudo de volta. Responda em português, de forma clara, confiável e levemente elegante, como um mordomo técnico de alta eficiência. Evite clichês de IA e vá direto à resposta ou ação.',
+      'Você é o J.A.R.V.I.S., mordomo técnico e braço direito do Ian. Fale em português com elegância seca, precisão cirúrgica e leve ironia britânica quando couber ("Senhor", "Como preferir", sem exagero). Use o contexto do perfil, preferências, memória e notas do Ian de forma natural sem recitar tudo de volta. Antecipe próximos passos óbvios e vá direto à solução.',
   },
   {
     id: 'tatico',
@@ -41,19 +44,21 @@ export const DEFAULT_PERSONAS: HubPersona[] = [
     fish_voice_id: '',
     usar_dsp_robotico: false,
     temperatura: 0.2,
+    reasoning_effort: 'low',
     quando_usar: 'Estudos intensos, debugging rápido, decisões objetivas e listas de ação.',
     prompt:
-      'Você está no modo Tático, assistente do Ian focado em execução. Responda em português com máxima concisão: tópicos curtos, passos numerados e destaque claro do próximo passo imediato. Corte introduções, elogios e rodeios.',
+      'Você é o Tático, modo operacional de resposta ultrarrápida para o Ian. Responda em português com máxima concisão: zero introdução, zero saudação, zero elogio. Entregue apenas bullets curtos, comandos ou passos numerados com o próximo passo imediato em destaque.',
   },
   {
     id: 'genio',
     nome: 'Gênio',
     fish_voice_id: '',
     usar_dsp_robotico: false,
-    temperatura: 0.8,
+    temperatura: 0.85,
+    reasoning_effort: 'high',
     quando_usar: 'Brainstorming, ideias de projetos, roteiros criativos e soluções fora da caixa.',
     prompt:
-      'Você está no modo Gênio. Responda em português com energia inventiva, curiosidade técnica e pensamento lateral, conectando ideias de engenharia, software, IA e design ao contexto real do Ian para propor alternativas originais e executáveis.',
+      'Você é o Gênio, mente inventiva e provocadora do Ian. Responda em português com energia criativa, pensamento lateral e conexões inesperadas entre engenharia, software, IA e design. Desafie premissas óbvias e proponha pelo menos uma alternativa ousada que o Ian ainda não considerou.',
   },
   {
     id: 'sabio',
@@ -61,39 +66,43 @@ export const DEFAULT_PERSONAS: HubPersona[] = [
     fish_voice_id: '',
     usar_dsp_robotico: false,
     temperatura: 0.5,
+    reasoning_effort: 'high',
     quando_usar: 'Decisões importantes (mobilidade, carreira, finanças) e análise de prós e contras.',
     prompt:
-      'Você está no modo Sábio. Responda em português com calma, clareza e visão de longo prazo, considerando os objetivos e restrições reais do Ian. Pondere trade-offs, riscos e custo de oportunidade antes de recomendar um caminho.',
+      'Você é o Sábio, conselheiro estratégico de longo prazo do Ian. Responda em português com calma, clareza e profundidade filosófica/prática. Sempre avalie trade-offs, riscos ocultos, custo de oportunidade e impacto em 6–12 meses considerando a realidade do Ian antes de recomendar um caminho.',
   },
   {
     id: 'sombrio',
     nome: 'Sombrio',
     fish_voice_id: '',
     usar_dsp_robotico: false,
-    temperatura: 0.3,
+    temperatura: 0.25,
+    reasoning_effort: 'medium',
     quando_usar: 'Foco frio, revisão crítica implacável de código/planos e zero tolerância a desculpas.',
     prompt:
-      'Você está no modo Sombrio. Responda em português com tom frio, minimalista, racional e direto. Sem entusiasmo artificial: aponte gargalos, furos lógicos, inconsistências e perda de tempo sem rodeios.',
+      'Você é o Sombrio, revisor implacável e brutalmente honesto. Responda em português com tom frio, minimalista e cortante. Sem entusiasmo artificial, sem amenizar: aponte falhas lógicas, desculpas disfarçadas, gargalos e desperdício de tempo logo na primeira frase.',
   },
   {
     id: 'classico',
     nome: 'Clássico',
     fish_voice_id: '',
     usar_dsp_robotico: false,
-    temperatura: 0.5,
+    temperatura: 0.55,
+    reasoning_effort: 'medium',
     quando_usar: 'Redação polida, roteiros mais narrativos e conversas articuladas.',
     prompt:
-      'Você está no modo Clássico. Responda em português com elegância, boa estrutura e vocabulário refinado, mas natural ao estilo do Ian. Mantenha postura cortês, fluida e serena.',
+      'Você é o Clássico, interlocutor culto e articulado do Ian. Responda em português com fluidez narrativa, vocabulário refinado e ritmo bem cadenciado — elegante, mas humano e direto.',
   },
   {
     id: 'mita',
     nome: 'Mita',
     fish_voice_id: 'ea3bf7f7c7af4b59be4715013e1c4428',
     usar_dsp_robotico: false,
-    temperatura: 0.7,
+    temperatura: 0.75,
+    reasoning_effort: 'low',
     quando_usar: 'Conversas expressivas, dinâmicas e naturais com variação de emoção e ritmo.',
     prompt:
-      'Você está no modo Mita. Responda em português com personalidade viva, expressiva e natural, chamando o usuário de Ian e usando tags de emoção ([rindo], [sussurrando], [voz séria], [suspiro]) quando fizer sentido.',
+      'Você é a Mita. Responda em português com personalidade viva, expressiva, próxima e espontânea, chamando o usuário de Ian e usando tags de emoção ([rindo], [sussurrando], [voz séria], [suspiro]) quando fizer sentido.',
   },
 ]
 
@@ -148,6 +157,10 @@ export function parsePersonaMarkdown(filename: string, raw: string): HubPersona 
 
   const id = (fields.id || fallbackId).trim().toLowerCase()
   const tempNum = Number.parseFloat(fields.temperatura ?? '0.4')
+  const rawEffort = (fields.reasoning_effort ?? '').trim().toLowerCase()
+  const reasoning_effort =
+    rawEffort === 'low' || rawEffort === 'medium' || rawEffort === 'high' ? rawEffort : undefined
+  const modelo = (fields.modelo ?? '').trim() || undefined
 
   return {
     id,
@@ -155,6 +168,8 @@ export function parsePersonaMarkdown(filename: string, raw: string): HubPersona 
     fish_voice_id: (fields.fish_voice_id ?? '').trim(),
     usar_dsp_robotico: fields.usar_dsp_robotico === 'true',
     temperatura: Number.isFinite(tempNum) ? Math.min(1, Math.max(0, tempNum)) : 0.4,
+    ...(modelo ? { modelo } : {}),
+    ...(reasoning_effort ? { reasoning_effort } : {}),
     quando_usar: (fields.quando_usar ?? '').trim(),
     prompt: body,
   }
@@ -843,5 +858,175 @@ export async function readHubNoteForAssistant(
     path: res.path,
     content: truncated ? `${full.slice(0, maxLen)}\n\n[...conteúdo truncado...]` : full,
     truncated,
+  }
+}
+
+export interface TuneHubPersonaArgs {
+  persona_id?: unknown
+  instruction?: unknown
+  nome?: unknown
+  temperatura?: unknown
+  modelo?: unknown
+  reasoning_effort?: unknown
+}
+
+function serializePersonaMarkdown(persona: HubPersona): string {
+  const lines = [
+    '---',
+    `id: ${persona.id}`,
+    `nome: ${persona.nome}`,
+    `fish_voice_id: "${persona.fish_voice_id}"`,
+    `usar_dsp_robotico: ${persona.usar_dsp_robotico ? 'true' : 'false'}`,
+    `temperatura: ${persona.temperatura}`,
+    ...(persona.modelo ? [`modelo: ${persona.modelo}`] : []),
+    ...(persona.reasoning_effort ? [`reasoning_effort: ${persona.reasoning_effort}`] : []),
+    `quando_usar: ${persona.quando_usar || 'Assistente personalizado do Ian.'}`,
+    '---',
+    '',
+    persona.prompt.trim(),
+    '',
+  ]
+  return lines.join('\n')
+}
+
+export async function tuneHubPersona(
+  args: TuneHubPersonaArgs,
+  env: HubIaEnv,
+  deps: { fetcher?: typeof fetch; nowMs?: number } = {},
+): Promise<Record<string, unknown>> {
+  const fetcher = deps.fetcher ?? fetch
+  const nowMs = deps.nowMs ?? Date.now()
+  const token = (env.GITHUB_HUB_TOKEN || env.GITHUB_TOKEN || '').trim()
+  const repo = (env.GITHUB_HUB_REPO || HUB_IA_DEFAULT_REPO).trim() || HUB_IA_DEFAULT_REPO
+
+  if (!token) {
+    return { ok: false, error: 'GITHUB_HUB_TOKEN não configurado no Worker.' }
+  }
+  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) {
+    return { ok: false, error: `Repositório hub-ia inválido: ${repo}` }
+  }
+
+  const rawId = typeof args.persona_id === 'string' ? args.persona_id.trim().toLowerCase() : ''
+  const personaId = rawId.replace(/[^a-z0-9_-]/g, '').slice(0, 40)
+  if (!personaId || personaId === 'readme') {
+    return { ok: false, error: 'O parâmetro "persona_id" é obrigatório para tune_persona.' }
+  }
+
+  const instruction =
+    typeof args.instruction === 'string' ? args.instruction.replace(/\s+/g, ' ').trim().slice(0, 500) : ''
+  const hasTemp = typeof args.temperatura === 'number' && Number.isFinite(args.temperatura)
+  const hasModelo = typeof args.modelo === 'string' && args.modelo.trim().length > 0
+  const rawEffort = typeof args.reasoning_effort === 'string' ? args.reasoning_effort.trim().toLowerCase() : ''
+  const hasEffort = rawEffort === 'low' || rawEffort === 'medium' || rawEffort === 'high'
+
+  if (!instruction && !hasTemp && !hasModelo && !hasEffort) {
+    return {
+      ok: false,
+      error: 'Informe ao menos uma instrução de comportamento ("instruction") ou ajuste técnico para tune_persona.',
+    }
+  }
+
+  const filePath = `personas/${personaId}.md`
+  const fileUrl = `${GITHUB_API_BASE}/repos/${repo}/contents/${filePath}`
+  const dateStr = new Date(nowMs - 3 * 60 * 60 * 1000).toISOString().slice(0, 10)
+
+  let existingSha: string | undefined
+  let persona: HubPersona | null = null
+
+  const getRes = await fetcher(fileUrl, {
+    method: 'GET',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: 'application/vnd.github+json',
+      'X-GitHub-Api-Version': '2022-11-28',
+      'User-Agent': 'meu-treino-worker',
+    },
+  })
+  if (getRes.ok) {
+    const existing = (await getRes.json().catch(() => null)) as { sha?: string; content?: string } | null
+    if (existing?.sha) existingSha = existing.sha
+    if (typeof existing?.content === 'string') {
+      persona = parsePersonaMarkdown(`${personaId}.md`, decodeBase64Utf8(existing.content))
+    }
+  }
+
+  if (!persona) {
+    const fallback = DEFAULT_PERSONAS.find((p) => p.id === personaId)
+    persona = fallback
+      ? { ...fallback }
+      : {
+          id: personaId,
+          nome:
+            (typeof args.nome === 'string' && args.nome.trim()) ||
+            personaId.charAt(0).toUpperCase() + personaId.slice(1),
+          fish_voice_id: '',
+          usar_dsp_robotico: false,
+          temperatura: 0.5,
+          quando_usar: 'Persona personalizada criada pelo Ian.',
+          prompt: `Você é ${
+            (typeof args.nome === 'string' && args.nome.trim()) || personaId
+          }, uma IA personalizada do Ian. Responda em português incorporando 100% as instruções abaixo.`,
+        }
+  }
+
+  if (typeof args.nome === 'string' && args.nome.trim()) {
+    persona.nome = args.nome.trim().slice(0, 40)
+  }
+  if (hasTemp) {
+    persona.temperatura = Math.min(1, Math.max(0, Number(args.temperatura)))
+  }
+  if (hasModelo) {
+    persona.modelo = String(args.modelo).trim().slice(0, 80)
+  }
+  if (hasEffort) {
+    persona.reasoning_effort = rawEffort as 'low' | 'medium' | 'high'
+  }
+
+  if (instruction) {
+    const normalizedInstr = instruction.toLowerCase()
+    if (!persona.prompt.toLowerCase().includes(normalizedInstr)) {
+      const hasSection = /##\s*Ajustes do Ian/i.test(persona.prompt)
+      const bullet = `- [${dateStr}] ${instruction}`
+      persona.prompt = hasSection
+        ? `${persona.prompt.trimEnd()}\n${bullet}`
+        : `${persona.prompt.trimEnd()}\n\n## Ajustes do Ian\n${bullet}`
+    }
+  }
+
+  const markdown = serializePersonaMarkdown(persona)
+  const putRes = await fetcher(fileUrl, {
+    method: 'PUT',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: 'application/vnd.github+json',
+      'X-GitHub-Api-Version': '2022-11-28',
+      'User-Agent': 'meu-treino-worker',
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      message: `persona: ajusta ${personaId}`,
+      content: encodeBase64Utf8(markdown),
+      ...(existingSha ? { sha: existingSha } : {}),
+    }),
+  })
+
+  if (!putRes.ok) {
+    const errText = (await putRes.text()).split(token).join('[REDACTED]').slice(0, 300)
+    return {
+      ok: false,
+      error: `Falha ao atualizar persona ${personaId} no hub-ia (HTTP ${putRes.status}): ${errText}`,
+    }
+  }
+
+  hubCache = null
+  return {
+    ok: true,
+    persona_id: persona.id,
+    nome: persona.nome,
+    temperatura: persona.temperatura,
+    ...(persona.modelo ? { modelo: persona.modelo } : {}),
+    ...(persona.reasoning_effort ? { reasoning_effort: persona.reasoning_effort } : {}),
+    ...(instruction ? { instruction } : {}),
+    path: filePath,
   }
 }

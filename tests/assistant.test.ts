@@ -100,6 +100,7 @@ describe('Assistente de IA no App (ferramentas, rascunhos, privacidade e isolame
       'remember_hub_fact',
       'search_hub_notes',
       'read_hub_note',
+      'tune_persona',
     ])
 
     const ex = (await db.exercises.toArray())[0]

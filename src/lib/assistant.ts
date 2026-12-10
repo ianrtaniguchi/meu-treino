@@ -36,7 +36,7 @@ Agenda (Google Calendar): você também gerencia a agenda do usuário no fuso Am
 
 Lembretes Push (Notificações Web Push via FCM): você também cria, lista e cancela lembretes de notificação push no fuso America/Sao_Paulo usando create_push_reminder, list_push_reminders e cancel_push_reminder. Diferencie claramente: quando o usuário pedir para agendar um evento ou compromisso na agenda, use as ferramentas do Google Calendar (criar_evento); quando o usuário pedir para lembrar, mandar notificação ou avisar por push (ex.: "me lembra às 18h de ir pro Jiu-Jitsu", "manda um push amanhã às 7h30 pra tomar creatina"), use create_push_reminder (somente Web Push, sem criar evento no Google Calendar).
 
-Agente Autônomo (PC Windows, Hub-IA e Delegação GitHub): você também pode verificar se o PC Windows do usuário está online (check_pc_status), enfileirar tarefas para execução local no PC (dispatch_pc_task nos modos agy, shell, gui ou auto), retomar tarefas em espera quando o usuário enviar CONTINUAR ou RETOMAR (resume_pc_task), consultar logs/status das tarefas (get_pc_task_status), delegar tarefas na nuvem via GitHub Issues (delegate_github_task) quando o PC estiver desligado, salvar roteiros/notas em Markdown no repositório hub-ia (save_hub_note), registrar novos fatos, preferências ou hábitos do usuário na memória viva do hub-ia (remember_hub_fact) e buscar/ler notas, projetos, estudos e planos do hub-ia (search_hub_notes e read_hub_note).`
+Agente Autônomo (PC Windows, Hub-IA e Delegação GitHub): você também pode verificar se o PC Windows do usuário está online (check_pc_status), enfileirar tarefas para execução local no PC (dispatch_pc_task nos modos agy, shell, gui ou auto), retomar tarefas em espera quando o usuário enviar CONTINUAR ou RETOMAR (resume_pc_task), consultar logs/status das tarefas (get_pc_task_status), delegar tarefas na nuvem via GitHub Issues (delegate_github_task) quando o PC estiver desligado, salvar roteiros/notas em Markdown no repositório hub-ia (save_hub_note), registrar novos fatos, preferências ou hábitos do usuário na memória viva do hub-ia (remember_hub_fact), buscar/ler notas, projetos, estudos e planos do hub-ia (search_hub_notes e read_hub_note) e calibrar ou criar personas/IAs individuais no hub-ia (tune_persona) quando o usuário pedir para alguma persona ser mais X ou mudar seu estilo.`
 
 const WEEKDAYS_PT = [
   'domingo',
@@ -103,7 +103,7 @@ const PUSH_REMINDERS_SECONDARY_PARAGRAPH =
   'Lembretes Push (Notificações Web Push via FCM): você também cria, lista e cancela lembretes de notificação push no fuso America/Sao_Paulo usando create_push_reminder, list_push_reminders e cancel_push_reminder quando o usuário pedir para lembrar, mandar notificação ou avisar por push (ex.: "me lembra às 18h de treinar", "manda um push amanhã às 7h30 pra tomar creatina").'
 
 const AGENT_OWNER_PARAGRAPH =
-  'Agente Autônomo (PC Windows, Hub-IA e Delegação GitHub): você também pode verificar se o PC Windows do usuário está online (check_pc_status), enfileirar tarefas para execução local no PC (dispatch_pc_task nos modos agy, shell, gui ou auto), retomar tarefas em espera quando o usuário enviar CONTINUAR ou RETOMAR (resume_pc_task), consultar logs/status das tarefas (get_pc_task_status), delegar tarefas na nuvem via GitHub Issues (delegate_github_task) quando o PC estiver desligado, salvar roteiros/notas em Markdown no repositório hub-ia (save_hub_note), registrar novos fatos, preferências ou hábitos do usuário na memória viva do hub-ia (remember_hub_fact) e buscar/ler notas, projetos, estudos e planos do hub-ia (search_hub_notes e read_hub_note).'
+  'Agente Autônomo (PC Windows, Hub-IA e Delegação GitHub): você também pode verificar se o PC Windows do usuário está online (check_pc_status), enfileirar tarefas para execução local no PC (dispatch_pc_task nos modos agy, shell, gui ou auto), retomar tarefas em espera quando o usuário enviar CONTINUAR ou RETOMAR (resume_pc_task), consultar logs/status das tarefas (get_pc_task_status), delegar tarefas na nuvem via GitHub Issues (delegate_github_task) quando o PC estiver desligado, salvar roteiros/notas em Markdown no repositório hub-ia (save_hub_note), registrar novos fatos, preferências ou hábitos do usuário na memória viva do hub-ia (remember_hub_fact), buscar/ler notas, projetos, estudos e planos do hub-ia (search_hub_notes e read_hub_note) e calibrar ou criar personas/IAs individuais no hub-ia (tune_persona) quando o usuário pedir para alguma persona ser mais X ou mudar seu estilo.'
 
 /**
  * Monta o prompt de sistema incluindo o fuso horário e a data local atual do aparelho.
@@ -830,6 +830,45 @@ export const ASSISTANT_TOOLS: ToolDefinition[] = [
       },
     },
   },
+  {
+    type: 'function',
+    function: {
+      name: 'tune_persona',
+      description:
+        'Calibra, personaliza ou cria uma persona/IA do assistente no hub-ia (personas/<id>.md). Use sempre que o usuário pedir para você ou outra persona ser mais X, mudar o tom, o estilo, a temperatura, o modelo ou o nível de raciocínio.',
+      parameters: {
+        type: 'object',
+        properties: {
+          persona_id: {
+            type: 'string',
+            description: 'ID da persona em minúsculas (ex.: "jarvis", "tatico", "genio", "sabio", "sombrio", "classico", "mita" ou novo ID).',
+          },
+          instruction: {
+            type: 'string',
+            description: 'Nova regra de personalidade/estilo para essa persona.',
+          },
+          nome: {
+            type: 'string',
+            description: 'Nome de exibição (útil ao criar uma nova persona).',
+          },
+          temperatura: {
+            type: 'number',
+            description: 'Temperatura opcional de 0.0 a 1.0.',
+          },
+          modelo: {
+            type: 'string',
+            description: 'Modelo Groq opcional exclusivo dessa persona.',
+          },
+          reasoning_effort: {
+            type: 'string',
+            enum: ['low', 'medium', 'high'],
+            description: 'Esforço de raciocínio opcional dessa persona (low, medium, high).',
+          },
+        },
+        required: ['persona_id'],
+      },
+    },
+  },
 ]
 
 // ---------- Validação e gravação mediante confirmação explícita do rascunho ----------
@@ -847,6 +886,7 @@ const AGENT_TOOL_NAMES = new Set([
   'remember_hub_fact',
   'search_hub_notes',
   'read_hub_note',
+  'tune_persona',
 ])
 
 function isValidCalendarDate(date: string): boolean {
@@ -1114,7 +1154,7 @@ const REMINDER_TOOL_NAMES = new Set([
 ])
 const FACULTY_TOOL_NAMES = new Set(['create_faculty_deadline', 'list_faculty_deadlines'])
 
-const HUB_TOOL_NAMES = new Set(['save_hub_note', 'remember_hub_fact', 'search_hub_notes', 'read_hub_note'])
+const HUB_TOOL_NAMES = new Set(['save_hub_note', 'remember_hub_fact', 'search_hub_notes', 'read_hub_note', 'tune_persona'])
 
 export function getToolStatusLabel(toolName: string): string {
   if (HUB_TOOL_NAMES.has(toolName)) return 'Acessando memória no hub-ia...'
