@@ -3113,8 +3113,15 @@ export async function handleRequest(
     return new Response(null, { status: 204, headers: buildCorsHeaders(origin) })
   }
 
+  const hubSvcHeader = (request.headers.get('X-Hub-Service-Key') ?? '').trim()
+  const hubSvcExpected = ((env as { HUB_SERVICE_KEY?: string }).HUB_SERVICE_KEY ?? '').trim()
+  const isHubServiceBypass =
+    (url.pathname === '/hub/tree' || url.pathname === '/hub/file') &&
+    hubSvcExpected.length >= 16 &&
+    hubSvcHeader === hubSvcExpected
+
   // Bloqueia origens não autorizadas em qualquer requisição
-  if (!originAllowed || !origin) {
+  if (!isHubServiceBypass && (!originAllowed || !origin)) {
     return jsonResponse(403, { error: 'error: origem não permitida pelo CORS.' })
   }
 
@@ -3178,28 +3185,32 @@ export async function handleRequest(
     return jsonResponse(405, { error: 'error: método não permitido (use POST).' }, origin)
   }
 
-  // Validação do cabeçalho Authorization: Bearer <token>
-  const authHeader = request.headers.get('Authorization') ?? ''
-  const match = authHeader.match(/^Bearer\s+([^\s]+)$/i)
-  if (!match) {
-    return jsonResponse(401, { error: 'error: token de autenticação ausente.' }, origin)
-  }
-  const userIdToken = match[1]
+  let userUid = 'hub-service'
+  let jwtPayload: FirebaseJwtPayload | null = null
+  if (!isHubServiceBypass) {
+    // Validação do cabeçalho Authorization: Bearer <token>
+    const authHeader = request.headers.get('Authorization') ?? ''
+    const match = authHeader.match(/^Bearer\s+([^\s]+)$/i)
+    if (!match) {
+      return jsonResponse(401, { error: 'error: token de autenticação ausente.' }, origin)
+    }
+    const userIdToken = match[1]
 
-  const projectId = (env.FIREBASE_PROJECT_ID ?? 'meu-treino-2007').trim() || 'meu-treino-2007'
-  let jwtPayload: FirebaseJwtPayload
-  try {
-    jwtPayload = await verifyFirebaseIdToken(userIdToken, projectId, fetcher, nowMs)
-  } catch {
-    return jsonResponse(401, { error: 'error: token de autenticação inválido ou expirado.' }, origin)
-  }
+    const projectId = (env.FIREBASE_PROJECT_ID ?? 'meu-treino-2007').trim() || 'meu-treino-2007'
+    try {
+      jwtPayload = await verifyFirebaseIdToken(userIdToken, projectId, fetcher, nowMs)
+    } catch {
+      return jsonResponse(401, { error: 'error: token de autenticação inválido ou expirado.' }, origin)
+    }
 
-  if (!isUidAllowed(jwtPayload.sub, env)) {
-    return jsonResponse(403, { error: 'error: usuário não autorizado para este assistente.' }, origin)
+    if (!isUidAllowed(jwtPayload.sub, env)) {
+      return jsonResponse(403, { error: 'error: usuário não autorizado para este assistente.' }, origin)
+    }
+    userUid = jwtPayload.sub
   }
 
   // Rate limiting por UID
-  const withinLimit = await checkRateLimit(jwtPayload.sub, env, nowMs)
+  const withinLimit = await checkRateLimit(userUid, env, nowMs)
   if (!withinLimit) {
     return jsonResponse(
       429,
@@ -3235,7 +3246,7 @@ export async function handleRequest(
 
   if (isPushTest) {
     try {
-      const result = await sendTestPushToUserTokens(jwtPayload.sub, env, { fetcher, nowMs })
+      const result = await sendTestPushToUserTokens(jwtPayload!.sub, env, { fetcher, nowMs })
       return jsonResponse(200, result, origin)
     } catch (e) {
       return jsonResponse(503, { error: `error: ${(e as Error).message}` }, origin)
@@ -3318,7 +3329,7 @@ export async function handleRequest(
   }
 
   if (isHubTree || isHubFile) {
-    if (!isOwnerUid(jwtPayload.sub, env)) {
+    if (!isHubServiceBypass && !isOwnerUid(jwtPayload!.sub, env)) {
       return jsonResponse(403, { error: 'error: acesso ao hub-ia restrito ao proprietário.' }, origin)
     }
     if (isHubTree) {
