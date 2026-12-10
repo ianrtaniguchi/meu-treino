@@ -46,7 +46,7 @@ export default function Heatmap({ days, selected, onSelect }: { days: Map<string
     return { cells, months }
   }, [days, from, today])
 
-  const width = LEFT + WEEKS * STEP
+  const width = LEFT + WEEKS * STEP + 20
   const height = TOP + 7 * STEP
   return (
     <div>

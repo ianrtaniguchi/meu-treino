@@ -617,7 +617,7 @@ export default function Config() {
                 key={navTab}
                 type="button"
                 className={`small ${checked ? 'on' : 'ghost'}`}
-                style={{ minHeight: 44 }}
+                style={{ minHeight: 44, ...(checked ? {} : { border: '1px solid var(--border)' }) }}
                 aria-pressed={checked}
                 disabled={!checked && mainNavTabsDraft.length >= 4}
                 onClick={() => toggleMainNavTab(navTab)}
