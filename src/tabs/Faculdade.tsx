@@ -3,24 +3,7 @@ import { PromptTitle } from '../components/TerminalChrome'
 import { Field, Seg, Sheet, useUi } from '../components/ui'
 import { setSetting, uid } from '../data/db'
 import { today } from '../data/stats'
-import { useSetting, useSyncStatus } from '../hooks'
-import {
-  clearQAcademicoSessionToken,
-  EMPTY_QACADEMICO_CACHE,
-  extractDeadlinesFromTimeline,
-  getQAcademicoAttendanceAlerts,
-  loginQAcademico,
-  normalizeQAcademicoCache,
-  parseQAcademicoHar,
-  QACADEMICO_CACHE_SETTING_KEY,
-  QACADEMICO_SESSION_INVALID_EVENT,
-  readQAcademicoCache,
-  readQAcademicoSessionToken,
-  saveQAcademicoCache,
-  syncQAcademico,
-  type DetectedTimelineDeadline,
-  type QAcademicoCache,
-} from '../lib/qacademico'
+import { useSetting } from '../hooks'
 import {
   clearMoodleToken,
   core_calendar_get_action_events_by_timesort,
@@ -56,20 +39,6 @@ import { cancelFacultyDeadlineReminders, replaceFacultyDeadlineReminders } from 
 const DAY_ORDER = [1, 2, 3, 4, 5, 6, 0]
 const EVENT_TYPES: FacultyEventType[] = ['prova', 'lista', 'trabalho']
 const TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)$/
-const QACADEMICO_DASHBOARD_URL = 'https://academico.ifes.edu.br/webapp/dashboard'
-const QA_AUTO_SYNC_STALE_MS = 15 * 60 * 1000
-const QACADEMICO_SHORTCUTS: ReadonlyArray<{ label: string; url: string }> = [
-  { label: 'Dashboard', url: 'https://academico.ifes.edu.br/webapp/dashboard' },
-  { label: 'Meus diários', url: 'https://academico.ifes.edu.br/webapp/diarios' },
-  { label: 'Boletim', url: 'https://academico.ifes.edu.br/webapp/consulta_dados_alunos' },
-  { label: 'Horário Individual', url: 'https://academico.ifes.edu.br/webapp/horario_individual' },
-  { label: 'Calendário acadêmico', url: 'https://academico.ifes.edu.br/webapp/calendario_academico' },
-  { label: 'Histórico escolar', url: 'https://academico.ifes.edu.br/webapp/consulta_dados_alunos.historico' },
-  { label: 'Identidade Estudantil', url: 'https://academico.ifes.edu.br/webapp/carteirinha_estudantil' },
-  { label: 'Matrizes curriculares', url: 'https://academico.ifes.edu.br/webapp/matriz_curricular' },
-  { label: 'Caixa de mensagens', url: 'https://academico.ifes.edu.br/webapp/caixa_de_mensagens' },
-  { label: 'Solicitar documentos', url: 'https://academico.ifes.edu.br/webapp/documentos' },
-]
 
 interface MoodleCache {
   courses: MoodleCourse[]
@@ -196,11 +165,8 @@ function getMoodleDateParts(timestamp: number): { date: string; time: string } {
 }
 
 export default function Faculdade() {
-  const syncStatus = useSyncStatus()
-  const userUid = syncStatus.user?.uid ?? null
   const data = useSetting<FacultyData>(FACULDADE_SETTING_KEY, EMPTY_FACULTY_DATA) ?? EMPTY_FACULTY_DATA
   const savedMoodleCache = useSetting<unknown>(MOODLE_CACHE_SYNC_SETTING_KEY, EMPTY_MOODLE_CACHE)
-  const savedQaCache = useSetting<unknown>(QACADEMICO_CACHE_SETTING_KEY, EMPTY_QACADEMICO_CACHE)
   const { toast } = useUi()
   const photoInput = useRef<HTMLInputElement>(null)
   const cameraInput = useRef<HTMLInputElement>(null)
@@ -222,20 +188,7 @@ export default function Faculdade() {
   const [moodleDataBusy, setMoodleDataBusy] = useState(false)
   const [showPastMoodleCourses, setShowPastMoodleCourses] = useState(false)
   const moodleDataRequest = useRef(false)
-  const [qaConnected, setQaConnected] = useState(false)
-  const [qaLoginOpen, setQaLoginOpen] = useState(false)
-  const [qaAuthMode, setQaAuthMode] = useState<'credentials' | 'cookie'>('credentials')
-  const [qaUsername, setQaUsername] = useState('')
-  const [qaPassword, setQaPassword] = useState('')
-  const [qaCookie, setQaCookie] = useState('')
-  const [qaBusy, setQaBusy] = useState(false)
-  const [qaSyncBusy, setQaSyncBusy] = useState(false)
-  const [qaError, setQaError] = useState('')
-  const [qaCache, setQaCache] = useState<QAcademicoCache>(() => readQAcademicoCache(userUid))
-  const [qaTab, setQaTab] = useState<'faltas' | 'boletim' | 'horario' | 'atalhos'>('faltas')
-  const [facultyTab, setFacultyTab] = useState<'ava' | 'qacademico' | 'horario' | 'notas'>('ava')
-  const qaSyncRequest = useRef(false)
-  const qaHarRef = useRef<HTMLInputElement>(null)
+  const [facultyTab, setFacultyTab] = useState<'ava' | 'horario' | 'notas'>('ava')
   const moodleCache = useMemo(
     () => liveMoodleCache ?? normalizeMoodleCache(savedMoodleCache),
     [liveMoodleCache, savedMoodleCache],
@@ -246,200 +199,6 @@ export default function Faculdade() {
       : filterMoodleCoursesForCurrentSemester(moodleCache.courses),
     [moodleCache.courses, showPastMoodleCourses],
   )
-
-  const qaAttendanceAlerts = useMemo(
-    () => getQAcademicoAttendanceAlerts(qaCache.disciplines),
-    [qaCache.disciplines],
-  )
-  const qaDetectedDeadlines = useMemo(
-    () => extractDeadlinesFromTimeline(qaCache.timeline),
-    [qaCache.timeline],
-  )
-  const qaScheduleByDay = useMemo(() => {
-    const order = [2, 3, 4, 5, 6, 7, 1]
-    const grouped = new Map<number, { label: string; slots: typeof qaCache.schedule }>()
-    for (const slot of qaCache.schedule) {
-      const existing = grouped.get(slot.diaSem)
-      if (existing) {
-        existing.slots.push(slot)
-      } else {
-        grouped.set(slot.diaSem, { label: slot.descDiaSem || `Dia ${slot.diaSem}`, slots: [slot] })
-      }
-    }
-    return order
-      .filter((day) => grouped.has(day))
-      .map((day) => {
-        const entry = grouped.get(day)!
-        return {
-          diaSem: day,
-          label: entry.label,
-          slots: [...entry.slots].sort((a, b) => a.horaInicio.localeCompare(b.horaInicio)),
-        }
-      })
-  }, [qaCache.schedule])
-
-  const persistQaCache = useCallback(async (nextCache: QAcademicoCache) => {
-    setQaCache(nextCache)
-    saveQAcademicoCache(nextCache, userUid)
-    await setSetting(QACADEMICO_CACHE_SETTING_KEY, nextCache)
-  }, [userUid])
-
-  const refreshQAcademicoData = useCallback(async (showToast = false) => {
-    if (qaSyncRequest.current) return
-    qaSyncRequest.current = true
-    setQaSyncBusy(true)
-    setQaError('')
-    try {
-      const nextCache = await syncQAcademico({ uid: userUid })
-      await persistQaCache(nextCache)
-      if (showToast) toast('Faltas e dados do Q-Acadêmico atualizados.')
-    } catch (error) {
-      setQaError(error instanceof Error ? error.message : 'Não foi possível sincronizar o Q-Acadêmico.')
-    } finally {
-      qaSyncRequest.current = false
-      setQaSyncBusy(false)
-    }
-  }, [persistQaCache, toast, userUid])
-
-  const handleImportHar = async (file?: File) => {
-    if (!file) return
-    setQaError('')
-    try {
-      const text = await file.text()
-      const nextCache = parseQAcademicoHar(text)
-      await persistQaCache(nextCache)
-      setQaLoginOpen(false)
-      toast(
-        `Q-Acadêmico importado (${nextCache.disciplines.length} disciplinas) e sincronizado na nuvem.`,
-      )
-    } catch (error) {
-      setQaError(error instanceof Error ? error.message : 'Não foi possível ler o arquivo .har.')
-    } finally {
-      if (qaHarRef.current) qaHarRef.current.value = ''
-    }
-  }
-
-  useEffect(() => {
-    const cloudCache = normalizeQAcademicoCache(savedQaCache)
-    if (!cloudCache.syncedAt) return
-    const localMs = qaCache.syncedAt ? Date.parse(qaCache.syncedAt) : 0
-    const cloudMs = Date.parse(cloudCache.syncedAt)
-    if (Number.isFinite(cloudMs) && cloudMs > (Number.isFinite(localMs) ? localMs : 0)) {
-      setQaCache(cloudCache)
-      saveQAcademicoCache(cloudCache, userUid)
-    }
-  }, [qaCache.syncedAt, savedQaCache, userUid])
-
-  useEffect(() => {
-    const token = readQAcademicoSessionToken(userUid)
-    const connected = Boolean(token)
-    const cached = readQAcademicoCache(userUid)
-    setQaConnected(connected)
-    setQaLoginOpen(false)
-    setQaCache(cached)
-
-    if (connected) {
-      const syncedMs = cached.syncedAt ? Date.parse(cached.syncedAt) : Number.NaN
-      const isStale = !Number.isFinite(syncedMs) || Date.now() - syncedMs > QA_AUTO_SYNC_STALE_MS
-      if (isStale) {
-        void refreshQAcademicoData(false)
-      }
-    }
-
-    const handleInvalidSession = () => {
-      setQaConnected(false)
-      setQaLoginOpen(true)
-      setQaPassword('')
-      setQaCookie('')
-      setQaError('Sessão do Q-Acadêmico expirada. Reconecte.')
-    }
-    window.addEventListener(QACADEMICO_SESSION_INVALID_EVENT, handleInvalidSession)
-    return () => window.removeEventListener(QACADEMICO_SESSION_INVALID_EVENT, handleInvalidSession)
-  }, [refreshQAcademicoData, userUid])
-
-  async function connectQAcademico(event: FormEvent) {
-    event.preventDefault()
-    if (qaBusy) return
-    setQaBusy(true)
-    setQaError('')
-    try {
-      await loginQAcademico(
-        qaAuthMode === 'cookie'
-          ? { cookie: qaCookie.trim() }
-          : { username: qaUsername.trim(), password: qaPassword },
-        { uid: userUid },
-      )
-      setQaPassword('')
-      setQaCookie('')
-      setQaConnected(true)
-      setQaLoginOpen(false)
-      await refreshQAcademicoData()
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Não foi possível conectar ao Q-Acadêmico.'
-      setQaError(message)
-      if (
-        message.toLowerCase().includes('hcaptcha') ||
-        message.toLowerCase().includes('anti-bot') ||
-        message.toLowerCase().includes('cookie')
-      ) {
-        setQaAuthMode('cookie')
-      }
-    } finally {
-      setQaBusy(false)
-    }
-  }
-
-  function disconnectQAcademico() {
-    clearQAcademicoSessionToken(userUid)
-    setQaConnected(false)
-    setQaLoginOpen(true)
-    setQaError('')
-  }
-
-  async function importTimelineDeadline(item: DetectedTimelineDeadline) {
-    const normalizedHint = item.courseHint.toLowerCase()
-    let targetCourse = data.courses.find(
-      (c) =>
-        normalizedHint.includes(c.name.toLowerCase()) ||
-        c.name.toLowerCase().includes(normalizedHint),
-    )
-    const nextCourses = [...data.courses]
-    if (!targetCourse) {
-      const matchedDiscipline = qaCache.disciplines.find(
-        (d) =>
-          normalizedHint.includes(d.name.toLowerCase()) ||
-          d.name.toLowerCase().includes(normalizedHint),
-      )
-      targetCourse = {
-        id: uid(),
-        name: matchedDiscipline?.name ?? item.title.slice(0, 48),
-        passingAverage: 6,
-      }
-      nextCourses.push(targetCourse)
-    }
-    const duplicate = data.deadlines.some(
-      (d) => d.courseId === targetCourse!.id && d.date === item.date && d.type === item.type,
-    )
-    if (duplicate) {
-      toast('Este prazo já está cadastrado em Faculdade.')
-      return
-    }
-    const deadline: FacultyDeadline = {
-      id: uid(),
-      courseId: targetCourse.id,
-      type: item.type,
-      date: item.date,
-      time: item.time,
-      status: 'pendente',
-    }
-    const nextData: FacultyData = {
-      ...data,
-      courses: nextCourses,
-      deadlines: [...data.deadlines, deadline],
-    }
-    await setSetting(FACULDADE_SETTING_KEY, nextData)
-    toast(`Prazo ${item.type} (${item.date}) importado para ${targetCourse.name}.`)
-  }
 
   const refreshMoodleData = useCallback(async () => {
     if (moodleDataRequest.current) return
@@ -953,12 +712,6 @@ export default function Faculdade() {
       .sort((a, b) => a.startTime.localeCompare(b.startTime)),
   })).filter((group) => group.classes.length > 0)
 
-  const qaHasData =
-    qaCache.disciplines.length > 0 ||
-    qaCache.boletim.length > 0 ||
-    qaCache.schedule.length > 0 ||
-    qaCache.todayClasses.length > 0 ||
-    qaCache.timeline.length > 0
 
   const moodleHasData = Boolean(
     moodleCache.lastSyncedAt ||
@@ -966,6 +719,43 @@ export default function Faculdade() {
       moodleCache.events.length > 0 ||
       moodleCache.assignments.length > 0,
   )
+
+  const upcomingAlerts = useMemo(() => {
+    const nowMs = Date.now()
+    const todayStr = today()
+    const sevenDaysMs = 7 * 24 * 60 * 60 * 1000
+    const twoDaysMs = 2 * 24 * 60 * 60 * 1000
+
+    return displayDeadlines
+      .filter((d) => d.status === 'pendente')
+      .map((d) => {
+        const targetMs = Date.parse(`${d.date}T${d.time || '23:59'}:00`)
+        if (!Number.isFinite(targetMs)) return null
+        const diff = targetMs - nowMs
+        if (diff > sevenDaysMs) return null
+
+        let badge = '7 DIAS'
+        let color = 'var(--accent)'
+        let toneClass = 'green'
+        if (diff < 0) {
+          badge = 'ATRASADO'
+          color = 'var(--red)'
+          toneClass = 'red'
+        } else if (d.date === todayStr) {
+          badge = 'HOJE'
+          color = 'var(--red)'
+          toneClass = 'red'
+        } else if (diff <= twoDaysMs) {
+          badge = '48H'
+          color = 'var(--amber)'
+          toneClass = 'amber'
+        }
+
+        return { ...d, badge, color, toneClass }
+      })
+      .filter((item): item is NonNullable<typeof item> => item !== null)
+      .slice(0, 6)
+  }, [displayDeadlines])
 
   return (
     <>
@@ -978,405 +768,61 @@ export default function Faculdade() {
         }
       />
 
+      {upcomingAlerts.length > 0 && (
+        <section className="card stack" aria-label="Alertas de prazos">
+          <div className="row between">
+            <b>Alertas de prazos</b>
+            <span className="small muted">{upcomingAlerts.length} próximo(s)</span>
+          </div>
+          <div className="stack" style={{ gap: 8 }}>
+            {upcomingAlerts.map((alert) => (
+              <div
+                key={`alert-${alert.id}`}
+                className="row between"
+                style={{
+                  gap: 10,
+                  padding: '8px 10px',
+                  borderRadius: 'var(--radius-sm)',
+                  background: 'var(--bg)',
+                  borderLeft: `3px solid ${alert.color}`,
+                }}
+              >
+                <div className="grow" style={{ minWidth: 0 }}>
+                  <div style={{ fontWeight: 600, fontSize: 13 }}>{alert.name}</div>
+                  <div className="small muted">
+                    {alert.courseName} · {formatDate(alert.date)} {alert.time}
+                  </div>
+                </div>
+                <span
+                  className={`small ${alert.toneClass}`}
+                  style={{
+                    fontFamily: 'var(--mono)',
+                    fontSize: 10,
+                    fontWeight: 700,
+                    padding: '2px 7px',
+                    borderRadius: 'var(--radius-pill)',
+                    border: `1px solid ${alert.color}`,
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {alert.badge}
+                </span>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
       <Seg
         value={facultyTab}
         onChange={setFacultyTab}
         options={[
           ['ava', 'AVA'],
-          ['qacademico', 'Q-Acadêmico'],
           ['horario', 'Horário'],
           ['notas', 'Notas & Prazos'],
         ]}
       />
 
-      {facultyTab === 'qacademico' && (
-      <section className="card stack">
-        <div className="row between" style={{ gap: 8, flexWrap: 'wrap' }}>
-          <b>Q-Acadêmico (IFES)</b>
-          <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
-            <a
-              href={QACADEMICO_DASHBOARD_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="btn small"
-            >
-              abrir portal ↗
-            </a>
-            <button type="button" className="small" onClick={() => qaHarRef.current?.click()}>
-              importar .har
-            </button>
-            <input
-              ref={qaHarRef}
-              type="file"
-              accept=".har,application/json"
-              hidden
-              onChange={(event) => void handleImportHar(event.target.files?.[0])}
-            />
-            {qaConnected && (
-              <button type="button" className="small" onClick={disconnectQAcademico}>
-                reconectar
-              </button>
-            )}
-          </div>
-        </div>
-        {(qaConnected || qaHasData) ? (
-          <>
-            <div className="row between" style={{ gap: 8, flexWrap: 'wrap' }}>
-              <div className="small muted">
-                {qaCache.student ? `${qaCache.student.nome} (${qaCache.student.matricula})` : 'Dados carregados.'}
-                {qaCache.syncedAt
-                  ? ` Atualizado em: ${new Date(qaCache.syncedAt).toLocaleString('pt-BR')}.`
-                  : ''}
-              </div>
-              {qaConnected ? (
-                <button type="button" className="primary small" disabled={qaSyncBusy} onClick={() => void refreshQAcademicoData(true)}>
-                  {qaSyncBusy ? 'atualizando faltas...' : 'Atualizar faltas'}
-                </button>
-              ) : (
-                <button type="button" className="small" onClick={() => setQaLoginOpen((v) => !v)}>
-                  {qaLoginOpen ? 'ocultar login' : 'conectar sessão'}
-                </button>
-              )}
-            </div>
-            {qaError && <div className="small red" role="alert">{qaError}</div>}
-
-            {qaAttendanceAlerts.length > 0 && (
-              <div className="small red" role="alert">
-                Alerta de faltas: {qaAttendanceAlerts.map((d) => `${d.name} (${d.faltasRestante <= 0 ? 'limite atingido' : `restam ${d.faltasRestante}`})`).join(' · ')}
-              </div>
-            )}
-
-            <Seg
-              value={qaTab}
-              onChange={setQaTab}
-              options={[
-                ['faltas', 'Faltas & Hoje'],
-                ['boletim', 'Boletim'],
-                ['horario', 'Horário'],
-                ['atalhos', 'Atalhos'],
-              ]}
-            />
-
-            {qaTab === 'faltas' && (
-              <>
-                <b>Aulas de hoje (Q-Acadêmico)</b>
-            {qaCache.todayClasses.length === 0 ? (
-              <div className="small muted">Nenhuma aula oficial registrada para hoje.</div>
-            ) : (
-              qaCache.todayClasses.map((aula) => (
-                <div key={aula.idAulaMinistrada || `${aula.disciplina}-${aula.horarioInicio}`} className="faculty-item">
-                  <div className="grow">
-                    <b>{aula.disciplina}</b>
-                    <div className="small muted">
-                      {aula.horarioInicio}–{aula.horarioFim} · {aula.sala || 'Sala não informada'}
-                      {aula.professor ? ` · ${aula.professor}` : ''}
-                      {aula.aberta ? ' · Em andamento' : aula.encerrada ? ' · Encerrada' : ''}
-                    </div>
-                  </div>
-                </div>
-              ))
-            )}
-
-            <div className="row between" style={{ gap: 8, flexWrap: 'wrap' }}>
-              <b>Frequência e faltas por disciplina</b>
-              <div className="row small muted" style={{ gap: 10, flexWrap: 'wrap' }}>
-                <span><i style={{ display: 'inline-block', width: 8, height: 8, borderRadius: 2, background: 'var(--green, #3fb950)', marginRight: 4 }} />Presença</span>
-                <span><i style={{ display: 'inline-block', width: 8, height: 8, borderRadius: 2, background: 'var(--red, #e5534b)', marginRight: 4 }} />Faltas</span>
-                <span><i style={{ display: 'inline-block', width: 8, height: 8, borderRadius: 2, background: 'var(--accent, #b89b5e)', marginRight: 4 }} />Abonadas</span>
-                <span><i style={{ display: 'inline-block', width: 8, height: 8, borderRadius: 2, background: 'var(--yellow, #d29922)', marginRight: 4 }} />Pendentes</span>
-                <span><i style={{ display: 'inline-block', width: 8, height: 8, borderRadius: 2, background: 'var(--muted-dim, #555)', marginRight: 4 }} />Futuras</span>
-              </div>
-            </div>
-            {qaCache.disciplines.length === 0 ? (
-              <div className="small muted">Clique em "Atualizar faltas" para carregar suas disciplinas e frequência.</div>
-            ) : (
-              qaCache.disciplines.map((disc) => {
-                const totalSeg = Math.max(
-                  1,
-                  disc.presencas + disc.faltas + disc.faltasAbonadas + disc.aulasPendentes + disc.aulasFuturas,
-                )
-                const segs = [
-                  { key: 'presencas', value: disc.presencas, color: 'var(--green, #3fb950)', label: 'presenças' },
-                  { key: 'faltas', value: disc.faltas, color: 'var(--red, #e5534b)', label: 'faltas' },
-                  { key: 'abonadas', value: disc.faltasAbonadas, color: 'var(--accent, #b89b5e)', label: 'abonadas' },
-                  { key: 'pendentes', value: disc.aulasPendentes, color: 'var(--yellow, #d29922)', label: 'pendentes' },
-                  { key: 'futuras', value: disc.aulasFuturas, color: 'var(--muted-dim, #555)', label: 'futuras' },
-                ]
-                return (
-                  <div key={disc.id} className="faculty-item">
-                    <div className="grow stack" style={{ gap: 5 }}>
-                      <div className="row between" style={{ gap: 8, flexWrap: 'wrap' }}>
-                        <b>{disc.name}</b>
-                        <span className={`small ${disc.overAbsenceLimit ? 'red' : disc.nearAbsenceLimit ? 'yellow' : 'muted'}`}>
-                          {disc.percentualPresencaAtual.toFixed(1)}% · {disc.faltas}/{disc.maxNFaltas} faltas
-                          {disc.overAbsenceLimit
-                            ? ' (limite excedido)'
-                            : ` (restam ${disc.faltasRestante})`}
-                        </span>
-                      </div>
-                      <div
-                        aria-label={`Frequência ${disc.percentualPresencaAtual.toFixed(1)}%, ${disc.presencas} presenças, ${disc.faltas} faltas, ${disc.faltasAbonadas} abonadas, ${disc.aulasPendentes} pendentes, ${disc.aulasFuturas} futuras`}
-                        style={{
-                          display: 'flex',
-                          height: 7,
-                          borderRadius: 4,
-                          background: 'var(--bg-2, #222)',
-                          overflow: 'hidden',
-                          gap: 1,
-                        }}
-                      >
-                        {segs.filter((s) => s.value > 0).map((s) => (
-                          <div
-                            key={s.key}
-                            title={`${s.value} ${s.label}`}
-                            style={{
-                              width: `${(s.value / totalSeg) * 100}%`,
-                              height: '100%',
-                              background: s.color,
-                            }}
-                          />
-                        ))}
-                      </div>
-                      <div className="row small muted" style={{ gap: 10, flexWrap: 'wrap' }}>
-                        <span>{disc.presencas} pres.</span>
-                        <span>{disc.faltas} faltas</span>
-                        {disc.faltasAbonadas > 0 && <span>{disc.faltasAbonadas} abon.</span>}
-                        {disc.aulasPendentes > 0 && <span>{disc.aulasPendentes} pend.</span>}
-                        {disc.aulasFuturas > 0 && <span>{disc.aulasFuturas} fut.</span>}
-                      </div>
-                    </div>
-                  </div>
-                )
-              })
-            )}
-
-            <b>Timeline dos professores</b>
-            {qaCache.timeline.length === 0 ? (
-              <div className="small muted">Nenhum aviso recente na Timeline.</div>
-            ) : (
-              qaCache.timeline.slice(0, 5).map((msg) => {
-                const msgDeadlines = qaDetectedDeadlines.filter((d) => d.messageId === msg.id)
-                return (
-                  <div key={msg.id} className="faculty-item">
-                    <div className="grow stack" style={{ gap: 4 }}>
-                      <b>{msg.assunto || 'Aviso'}</b>
-                      <div className="small muted">
-                        {msg.nomeRemetente} · {msg.dataEnvio ? new Date(msg.dataEnvio).toLocaleDateString('pt-BR') : ''}
-                      </div>
-                      <div className="small">{msg.conteudo.slice(0, 220)}{msg.conteudo.length > 220 ? '…' : ''}</div>
-                      {msgDeadlines.length > 0 && (
-                        <div className="row" style={{ flexWrap: 'wrap', gap: 6 }}>
-                          {msgDeadlines.map((dl) => (
-                            <button
-                              key={dl.key}
-                              type="button"
-                              className="small"
-                              onClick={() => void importTimelineDeadline(dl)}
-                            >
-                              + importar {dl.type} ({dl.date})
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                )
-              })
-            )}
-              </>
-            )}
-
-            {qaTab === 'boletim' && (
-              <>
-                <div className="row between" style={{ gap: 8, flexWrap: 'wrap' }}>
-                  <b>Boletim {qaCache.period ? `(${qaCache.period.anoLetivo}/${qaCache.period.periodoLetivo})` : ''}</b>
-                  <a
-                    href="https://academico.ifes.edu.br/webapp/consulta_dados_alunos"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="btn small"
-                  >
-                    ver no portal ↗
-                  </a>
-                </div>
-                {qaCache.boletim.length === 0 ? (
-                  <div className="small muted">Nenhuma disciplina carregada no boletim. Clique em "Atualizar faltas" para sincronizar.</div>
-                ) : (
-                  qaCache.boletim.map((item) => {
-                    const sitUpper = item.situacaoDisciplina.toUpperCase()
-                    const sitClass = sitUpper.includes('REPROV')
-                      ? 'red'
-                      : sitUpper.includes('APROV')
-                        ? 'green'
-                        : 'muted'
-                    return (
-                      <div key={item.idDiario} className="faculty-item">
-                        <div className="grow stack" style={{ gap: 4 }}>
-                          <div className="row between" style={{ gap: 8, flexWrap: 'wrap' }}>
-                            <b>{item.descricao}</b>
-                            <span className={`small ${sitClass}`}>
-                              {item.situacaoDisciplina || 'CURSANDO'}
-                              {item.percentualFrequencia ? ` · ${item.percentualFrequencia}` : ''}
-                            </span>
-                          </div>
-                          <div className="small muted">
-                            {item.sigla ? `${item.sigla} · ` : ''}{item.professor || 'Docente não informado'}
-                          </div>
-                          {item.etapas.length > 0 && (
-                            <div className="row small" style={{ gap: 8, flexWrap: 'wrap' }}>
-                              {item.etapas.map((et) => (
-                                <span key={`${item.idDiario}-${et.sigla || et.descricao}`} className="chip">
-                                  {et.sigla || et.descricao}: <b>{et.nota !== null ? et.nota.toFixed(1) : '—'}</b>
-                                </span>
-                              ))}
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    )
-                  })
-                )}
-              </>
-            )}
-
-            {qaTab === 'horario' && (
-              <>
-                <div className="row between" style={{ gap: 8, flexWrap: 'wrap' }}>
-                  <b>Horário Individual {qaCache.period ? `(${qaCache.period.anoLetivo}/${qaCache.period.periodoLetivo})` : ''}</b>
-                  <a
-                    href="https://academico.ifes.edu.br/webapp/horario_individual"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="btn small"
-                  >
-                    ver no portal ↗
-                  </a>
-                </div>
-                {qaScheduleByDay.length === 0 ? (
-                  <div className="small muted">Nenhum horário oficial carregado. Clique em "Atualizar faltas" para sincronizar.</div>
-                ) : (
-                  qaScheduleByDay.map((dayGroup) => (
-                    <div key={dayGroup.diaSem} className="stack" style={{ gap: 6 }}>
-                      <div className="small muted" style={{ fontWeight: 600 }}>{dayGroup.label}</div>
-                      {dayGroup.slots.map((slot, idx) => (
-                        <div key={`${dayGroup.diaSem}-${slot.horaInicio}-${slot.siglaDisciplina}-${idx}`} className="faculty-item">
-                          <div className="grow">
-                            <b>{slot.descDisciplina}</b>
-                            <div className="small muted">
-                              {slot.horaInicio}–{slot.horaFinal} · {slot.descSala || slot.siglaSala || 'Sala não informada'}
-                              {slot.siglaTurma ? ` · ${slot.siglaTurma}` : ''}
-                              {slot.nomeProfessor ? ` · ${slot.nomeProfessor}` : ''}
-                            </div>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  ))
-                )}
-              </>
-            )}
-
-            {qaTab === 'atalhos' && (
-              <>
-                <b>Atalhos do Q-Acadêmico</b>
-                <div className="grid2">
-                  {QACADEMICO_SHORTCUTS.map((sc) => (
-                    <a
-                      key={sc.url}
-                      href={sc.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="btn small"
-                      style={{ justifyContent: 'space-between' }}
-                    >
-                      <span>{sc.label}</span>
-                      <span className="muted">↗</span>
-                    </a>
-                  ))}
-                </div>
-              </>
-            )}
-          </>
-        ) : (
-          <div className="small muted">
-            Importe o <code>.har</code> exportado do portal (ou conecte abaixo) para sincronizar faltas, aulas do dia, boletim e horário entre PC e celular.
-          </div>
-        )}
-
-        {!qaConnected && !qaHasData && !qaLoginOpen && (
-          <button type="button" className="small" onClick={() => setQaLoginOpen(true)}>
-            conectar ao Q-Acadêmico
-          </button>
-        )}
-
-        {!qaConnected && qaLoginOpen && (
-          <form className="stack" autoComplete="off" onSubmit={(event) => void connectQAcademico(event)}>
-                <div className="row" style={{ gap: 8 }}>
-                  <button
-                    type="button"
-                    className={`small ${qaAuthMode === 'credentials' ? 'primary' : ''}`}
-                    onClick={() => setQaAuthMode('credentials')}
-                  >
-                    Matrícula e senha
-                  </button>
-                  <button
-                    type="button"
-                    className={`small ${qaAuthMode === 'cookie' ? 'primary' : ''}`}
-                    onClick={() => setQaAuthMode('cookie')}
-                  >
-                    Cookie de sessão
-                  </button>
-                </div>
-                {qaAuthMode === 'credentials' ? (
-                  <>
-                    <label className="f">
-                      Matrícula Q-Acadêmico
-                      <input
-                        type="text"
-                        autoComplete="off"
-                        value={qaUsername}
-                        onChange={(event) => setQaUsername(event.target.value)}
-                        required
-                      />
-                    </label>
-                    <label className="f">
-                      Senha Q-Acadêmico (não é salva)
-                      <input
-                        type="password"
-                        name="qacademico-password"
-                        autoComplete="off"
-                        value={qaPassword}
-                        onChange={(event) => setQaPassword(event.target.value)}
-                        required
-                      />
-                    </label>
-                  </>
-                ) : (
-                  <div className="stack" style={{ gap: 6 }}>
-                    <label className="f">
-                      Cookie de sessão (ASPSESSIONID... / navegador)
-                      <input
-                        type="password"
-                        autoComplete="off"
-                        value={qaCookie}
-                        onChange={(event) => setQaCookie(event.target.value)}
-                        placeholder="ASPSESSIONID...=...; __uzma=..."
-                        required
-                      />
-                    </label>
-                    <div className="small muted">
-                      O portal do IFES usa proteção anti-bot no login direto. Entre pelo botão <b>abrir portal ↗</b> no navegador e cole o cabeçalho <code>Cookie</code> de uma requisição em <code>academico.ifes.edu.br/webapp/</code> (DevTools → Network).
-                    </div>
-                  </div>
-                )}
-                {qaError && <div className="small red" role="alert">{qaError}</div>}
-                <button type="submit" className="primary block" disabled={qaBusy} style={{ minHeight: 44 }}>
-                  {qaBusy ? 'conectando...' : 'conectar'}
-                </button>
-              </form>
-        )}
-      </section>
-      )}
 
       {facultyTab === 'ava' && (
       <section className="card stack">
