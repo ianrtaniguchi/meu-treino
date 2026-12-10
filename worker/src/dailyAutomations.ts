@@ -1,3 +1,5 @@
+import { BRIEFING_SCHEMA } from './assistantSchemas'
+import { generateGeminiJson } from './gemini'
 import {
   decodeFirestoreDoc,
   encodeFirestoreFields,
@@ -13,8 +15,8 @@ export interface DailyAutomationsEnv {
   FIREBASE_PROJECT_ID?: string
   OWNER_UID?: string
   FCM_SERVICE_ACCOUNT?: string
-  GROQ_API_KEY?: string
-  GROQ_MODEL?: string
+  GEMINI_API_KEY?: string
+  GEMINI_BRIEFING_MODEL?: string
   GITHUB_HUB_TOKEN?: string
   GITHUB_TOKEN?: string
   GITHUB_HUB_REPO?: string
@@ -237,38 +239,24 @@ export async function runDailyAutomationsCron(
         bodyText += ` Há ${pendingInbox.length} item(ns) na inbox do hub-ia.`
       }
 
-      if (env.GROQ_API_KEY?.trim()) {
-        try {
-          const groqRes = await fetcher('https://api.groq.com/openai/v1/chat/completions', {
-            method: 'POST',
-            headers: {
-              Authorization: `Bearer ${env.GROQ_API_KEY.trim()}`,
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({
-              model: (env.GROQ_MODEL ?? 'llama-3.3-70b-versatile').trim(),
-              max_tokens: 180,
-              temperature: 0.4,
-              messages: [
-                {
-                  role: 'system',
-                  content:
-                    'Você é Jarvis. Escreva um briefing matinal curto (máximo 220 caracteres) em português para notificação push no celular, chamando Ian de "senhor".',
-                },
-                {
-                  role: 'user',
-                  content: `Data: ${sp.dateStr}\nEventos de hoje: ${JSON.stringify(events)}\nItens na inbox: ${JSON.stringify(pendingInbox)}`,
-                },
-              ],
-            }),
-          })
-          if (groqRes.ok) {
-            const groqData = (await groqRes.json()) as any
-            const generated = groqData?.choices?.[0]?.message?.content?.trim()
+      const apiKey = env.GEMINI_API_KEY?.trim()
+      if (apiKey) {
+        const result = await generateGeminiJson(apiKey, {
+          model: env.GEMINI_BRIEFING_MODEL,
+          systemInstruction:
+            'Você é Jarvis. Escreva um briefing matinal curto (máximo 220 caracteres) em português para notificação push no celular, chamando Ian de "senhor".',
+          prompt: `Data: ${sp.dateStr}\nEventos de hoje: ${JSON.stringify(events)}\nItens na inbox: ${JSON.stringify(pendingInbox)}`,
+          responseSchema: BRIEFING_SCHEMA,
+          maxOutputTokens: 180,
+        }, fetcher)
+        if (result.ok) {
+          try {
+            const parsed = JSON.parse(result.text) as { briefing?: unknown } | null
+            const generated = typeof parsed?.briefing === 'string' ? parsed.briefing.trim() : ''
             if (generated) bodyText = generated.slice(0, 260)
+          } catch {
+            // Preserva o texto determinístico em caso de resposta inválida.
           }
-        } catch {
-          // usa fallback determinístico
         }
       }
 

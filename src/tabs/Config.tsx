@@ -1,6 +1,8 @@
 import { useLiveQuery } from 'dexie-react-hooks'
 import { useEffect, useRef, useState } from 'react'
+import { OWNER_UID } from '../assistantConfig'
 import { PromptTitle } from '../components/TerminalChrome'
+import { ZernioPublishing } from '../components/ZernioPublishing'
 import { Field, Seg, Sheet, useUi } from '../components/ui'
 import {
   BackupError, createSnapshot, exportBackupToFile, importBackup, listSnapshots, parseBackup, previewBackup,
@@ -343,7 +345,7 @@ export default function Config() {
     try {
       const res = await triggerPushTest()
       if (res.totalTokens === 0) {
-        const msg = res.message || 'Nenhum token ativo encontrado. Toque em "$ ativar notificações" primeiro.'
+        const msg = res.message || 'Ative as notificações neste aparelho antes de enviar um teste.'
         setNotifErr(msg)
       } else {
         const summary = res.results
@@ -882,34 +884,36 @@ export default function Config() {
 
         <div className="row between">
           <div className="grow">
-            notícias do Ifes · Campus Vitória
+            Alertas do Meu Treino
             <div className="muted small">
               {fcmDoc
                 ? fcmDoc.enabled
-                  ? 'ativas neste aparelho (Web Push / FCM)'
-                  : 'pausadas (desligadas)'
-                : 'não ativadas neste aparelho'}
+                  ? 'Ativos neste aparelho'
+                  : 'Pausados neste aparelho'
+                : 'Desativados neste aparelho'}
             </div>
           </div>
           <button
             className={fcmDoc?.enabled ? '' : 'primary'}
-            disabled={notifBusy}
+            disabled={notifBusy || (!fcmDoc && iosNotInstalled)}
             onClick={() => void handleToggleFcmEnabled()}
           >
-            {fcmDoc ? (fcmDoc.enabled ? 'desligar' : 'ligar') : 'ligar'}
+            {notifBusy ? 'aguarde…' : fcmDoc?.enabled ? 'pausar' : fcmDoc ? 'reativar' : 'ativar'}
           </button>
         </div>
 
-        <button
-          className="primary block"
-          disabled={notifBusy}
-          onClick={() => void handleEnableNotifications()}
-        >
-          {notifBusy ? 'aguarde…' : 'ativar notificações'}
-        </button>
+        {fcmDoc && (
+          <button
+            className="block"
+            disabled={notifBusy || iosNotInstalled}
+            onClick={() => void handleEnableNotifications()}
+          >
+            renovar inscrição neste aparelho
+          </button>
+        )}
 
         <Field
-          label="palavras-chave (separadas por vírgula; vazio = tudo)"
+          label="Filtro de notícias do Ifes (separe por vírgulas)"
           type="text"
           mode="text"
           value={keywordsText}
@@ -933,8 +937,8 @@ export default function Config() {
           </button>
         </div>
 
-        {notifMsg && <div className="small green">{notifMsg}</div>}
-        {notifErr && <div className="small red">{notifErr}</div>}
+        {notifMsg && <div className="small green" role="status">{notifMsg}</div>}
+        {notifErr && <div className="small red" role="alert">{notifErr}</div>}
 
         <div className="stack" style={{ borderTop: '1px solid var(--border)', paddingTop: 8, marginTop: 4 }}>
           <div className="muted small"><b>diagnóstico de push</b></div>
@@ -1055,6 +1059,8 @@ export default function Config() {
           )}
         </div>
       </div>
+
+      {syncStatus.user?.uid === OWNER_UID && <ZernioPublishing uid={syncStatus.user.uid} />}
 
       <h2>backup</h2>
       <div className="card stack" style={{ borderColor: backupAge === null || backupAge > 7 ? 'var(--amber)' : 'var(--green)' }}>

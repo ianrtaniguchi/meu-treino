@@ -40,6 +40,7 @@ import Faculdade from './tabs/Faculdade'
 import Gastos from './tabs/Gastos'
 import Icon from './components/Icons'
 import FirstLoginPrompt from './components/FirstLoginPrompt'
+import PushBanner from './components/PushBanner'
 import {
   BootOverlay,
   ChromeNavContext,
@@ -61,6 +62,7 @@ import {
   initForegroundPushListener,
   recordLastNotificationReceived,
   subscribeIfesNoticias,
+  type ForegroundPush,
   type IfesNoticia,
 } from './lib/notifications'
 
@@ -121,6 +123,8 @@ const WEEK = 7 * 24 * 3600 * 1000
 export default function App() {
   const { toast } = useUi()
   const [ready, setReady] = useState(false)
+  const [foregroundPush, setForegroundPush] = useState<ForegroundPush | null>(null)
+  const dismissPush = useCallback(() => setForegroundPush(null), [])
   const [error, setError] = useState<string | null>(null)
   const [tab, setTab] = useState<Tab>(() => {
     if (typeof window !== 'undefined') {
@@ -202,14 +206,14 @@ export default function App() {
     hiddenAt: null,
   })
 
-  const selectFitnessSection = (section: FitnessSection) => {
+  const selectFitnessSection = useCallback((section: FitnessSection) => {
     setFitnessSection(section)
     persistFitnessSection(section)
     setLastNonConfigTab('treino')
     setTab('treino')
-  }
+  }, [])
 
-  const selectTab = (next: Tab) => {
+  const selectTab = useCallback((next: Tab) => {
     if (
       (next === 'noticias' || next === 'faculdade' || next === 'gastos') &&
       syncStatus.user?.uid !== OWNER_UID
@@ -224,7 +228,7 @@ export default function App() {
       setLastNonConfigTab(next)
     }
     setTab(next)
-  }
+  }, [selectFitnessSection, syncStatus.user?.uid])
 
   useEffect(() => {
     if (!ready || syncStatus.user?.uid === OWNER_UID) return
@@ -400,36 +404,51 @@ export default function App() {
     return () => unsub()
   }, [ready, syncStatus.user?.uid])
 
+  const canShowPush = Boolean(onboarded && syncStatus.user && !(locked && lockConfig.enabled))
+  const selectPushTab = useCallback((route: unknown) => {
+    selectTab(typeof route === 'string' && (ALL_TABS as string[]).includes(route) ? route as Tab : 'noticias')
+  }, [selectTab])
+
+  useEffect(() => {
+    if (!canShowPush) dismissPush()
+  }, [canShowPush, dismissPush])
+
   useEffect(() => {
     if (!ready || typeof window === 'undefined') return
+
+    const receivePush = (push: ForegroundPush) => {
+      void recordLastNotificationReceived(push.receivedAt)
+      if (!canShowPush || document.visibilityState !== 'visible') return
+      const title = push.title.trim() || 'Meu Treino'
+      const body = push.body.trim()
+      setForegroundPush({ ...push, title, body: body === title ? '' : body })
+    }
 
     const onSwMessage = (event: MessageEvent) => {
       const data = event.data
       if (!data || typeof data !== 'object') return
       if (data.type === 'IFES_OPEN_TAB') {
-        const targetTab =
-          typeof data.tab === 'string' && (ALL_TABS as string[]).includes(data.tab)
-            ? (data.tab as Tab)
-            : 'noticias'
-        selectTab(targetTab)
+        selectPushTab(data.tab)
       } else if (data.type === 'IFES_PUSH_RECEIVED') {
-        const ts = typeof data.receivedAt === 'number' ? data.receivedAt : Date.now()
-        void recordLastNotificationReceived(ts)
-        const title = typeof data.title === 'string' ? data.title : 'Nova notícia do Ifes'
-        toast(`[ifes] ${title}`, { label: 'abrir', run: () => selectTab('noticias') })
+        receivePush({
+          title: typeof data.title === 'string' ? data.title : 'Meu Treino',
+          body: typeof data.body === 'string' ? data.body : '',
+          route: typeof data.route === 'string' ? data.route : 'noticias',
+          receivedAt: typeof data.receivedAt === 'number' && Number.isFinite(new Date(data.receivedAt).getTime())
+            ? data.receivedAt
+            : Date.now(),
+        })
       }
     }
 
     navigator.serviceWorker?.addEventListener?.('message', onSwMessage)
-    const unsubFg = initForegroundPushListener(({ title }) => {
-      toast(`[ifes] ${title}`, { label: 'abrir', run: () => selectTab('noticias') })
-    })
+    const unsubFg = initForegroundPushListener(receivePush)
 
     return () => {
       navigator.serviceWorker?.removeEventListener?.('message', onSwMessage)
       unsubFg()
     }
-  }, [ready, toast])
+  }, [ready, canShowPush, selectPushTab])
 
   useEffect(() => {
     if (!ready || typeof window === 'undefined') return
@@ -600,6 +619,18 @@ export default function App() {
         {isCurrentlyLocked && (
           <LockScreen config={lockConfig} onUnlocked={handleUnlocked} />
         )}
+        <div aria-live="polite" aria-atomic="true">
+          {canShowPush && !bootVisible && foregroundPush && (
+            <PushBanner
+              push={foregroundPush}
+              onOpen={() => {
+                selectPushTab(foregroundPush.route)
+                dismissPush()
+              }}
+              onDismiss={dismissPush}
+            />
+          )}
+        </div>
         <main
           className={`scroll${tab === 'assistente' ? ' scroll-assistant' : ''}`}
           style={isCurrentlyLocked ? { visibility: 'hidden', pointerEvents: 'none' } : undefined}

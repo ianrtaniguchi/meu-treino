@@ -3,6 +3,7 @@ import { useContext, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { OWNER_UID } from '../assistantConfig'
 import { AssistantMarkdown } from '../lib/assistantMarkdown'
+import { observeAssistantKeyboard } from '../lib/assistantViewport'
 import { uid } from '../data/db'
 import { ChromeNavContext, PromptTitle } from '../components/TerminalChrome'
 import { useUi } from '../components/ui'
@@ -520,68 +521,13 @@ export default function Assistente() {
     }
   }, [displayMessages.length, busy, failedTurn?.id, suggestions.length])
 
-  // Ajuste seguro para teclado virtual no mobile/PWA sem puxar a página para cima
   useEffect(() => {
-    if (typeof window === 'undefined') return
-    const vv = window.visualViewport
-    let maxSeenHeight = vv ? vv.height : window.innerHeight
-    let prevKeyboardOpen = false
-
-    const updateViewportLayout = () => {
-      const currentVvHeight = vv ? vv.height : window.innerHeight
-      const currentVvOffsetTop = vv ? vv.offsetTop : 0
-      if (currentVvHeight > maxSeenHeight) {
-        maxSeenHeight = currentVvHeight
-      }
-      const keyboardOffset = Math.max(0, window.innerHeight - currentVvHeight - currentVvOffsetTop)
-      const activeEl = document.activeElement
-      const isComposerFocused = Boolean(
-        activeEl && typeof (activeEl as Element).closest === 'function' && (activeEl as Element).closest('.assistant-composer'),
-      )
-      const isCoarsePointer =
-        typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches
-      const shrunkContentMode =
-        isCoarsePointer && isComposerFocused && maxSeenHeight - currentVvHeight > 120
-      const keyboardOpen = keyboardOffset > 40 || shrunkContentMode
-
-      if (keyboardOffset > 40) {
-        document.documentElement.style.setProperty('--assistant-vv-height', `${Math.round(currentVvHeight)}px`)
-      } else {
-        document.documentElement.style.removeProperty('--assistant-vv-height')
-      }
-
-      if (keyboardOpen) {
-        document.documentElement.setAttribute('data-assistant-keyboard', 'open')
-        document.documentElement.style.setProperty('--assistant-footer-bottom', '8px')
-        if (window.scrollY > 0) {
-          window.scrollTo(0, 0)
-        }
-        if (!prevKeyboardOpen && isNearBottomRef.current) {
-          scrollToBottom('auto')
-        }
-      } else {
-        document.documentElement.removeAttribute('data-assistant-keyboard')
-        document.documentElement.style.removeProperty('--assistant-footer-bottom')
-      }
-      prevKeyboardOpen = keyboardOpen
-    }
-
-    updateViewportLayout()
-    vv?.addEventListener('resize', updateViewportLayout)
-    vv?.addEventListener('scroll', updateViewportLayout)
-    window.addEventListener('resize', updateViewportLayout)
-    document.addEventListener('focusin', updateViewportLayout)
-    document.addEventListener('focusout', updateViewportLayout)
-    return () => {
-      vv?.removeEventListener('resize', updateViewportLayout)
-      vv?.removeEventListener('scroll', updateViewportLayout)
-      window.removeEventListener('resize', updateViewportLayout)
-      document.removeEventListener('focusin', updateViewportLayout)
-      document.removeEventListener('focusout', updateViewportLayout)
-      document.documentElement.removeAttribute('data-assistant-keyboard')
-      document.documentElement.style.removeProperty('--assistant-vv-height')
-      document.documentElement.style.removeProperty('--assistant-footer-bottom')
-    }
+    return observeAssistantKeyboard(
+      () => document.activeElement === textareaRef.current,
+      () => {
+        if (isNearBottomRef.current) scrollToBottom('auto')
+      },
+    )
   }, [])
 
   useEffect(() => {

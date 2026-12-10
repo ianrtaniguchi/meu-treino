@@ -309,7 +309,10 @@ describe('Notícias do Ifes Campus Vitória — Parser, Filtro, Deduplicação, 
       Urgency: 'high',
     })
     expect(fcmMsg.message.webpush.notification.icon).toBe(PWA_APP_ICON_URL)
-    expect(fcmMsg.message.webpush.notification.badge).toBe(PWA_APP_ICON_URL)
+    expect(fcmMsg.message.webpush.notification.badge).toBe(
+      new URL('push-badge.png', PWA_APP_ICON_URL).href,
+    )
+    expect(fcmMsg.message.webpush.notification.tag).toBe('hash123')
     expect(fcmMsg.message.webpush.fcm_options.link).toBe(
       'https://vitoria.ifes.edu.br/noticias/18574-edital',
     )

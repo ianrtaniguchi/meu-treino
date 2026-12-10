@@ -83,7 +83,7 @@ function makeBaseEnv(): Env {
   return {
     GROQ_API_KEY: VALID_FIRESTORE_KEY,
     GROQ_MODEL: 'openai/gpt-oss-120b',
-    GROQ_FALLBACK_MODEL: 'llama-3.3-70b-versatile',
+    GEMINI_API_KEY: 'gemini-test-secret',
     GROQ_REASONING_EFFORT: 'medium',
     FIREBASE_PROJECT_ID: PROJECT_ID,
     OWNER_UID: MY_UID,
@@ -117,8 +117,90 @@ describe('Cloudflare Worker Proxy (/chat)', () => {
     resetWorkerCachesForTest()
   })
 
+  describe('Zernio', () => {
+    const accountId = '66b2e19d8c3f5a7e9d0b1c2d'
+    const postId = '65f1c0a9e2b5af0012ab34cd'
+    const requestId = 'a853aec8-5d99-46f1-aaed-debfb33969fa'
+    const env = { ...makeBaseEnv(), ZERNIO_API_KEY: 'test-zernio-key' }
+    const requestBody = { accountId, requestId, content: 'Novo projeto' }
+
+    async function call(path: string, fetcher: typeof fetch, body?: unknown, uid = MY_UID, bindings: Env = env) {
+      const token = await signTestJwt({
+        iss: `https://securetoken.google.com/${PROJECT_ID}`,
+        aud: PROJECT_ID,
+        iat: nowSec - 1,
+        exp: nowSec + 600,
+        sub: uid,
+      })
+      return handleRequest(new Request(`https://worker.example${path}`, {
+        method: body === undefined ? 'GET' : 'POST',
+        headers: { Origin: ALLOWED_ORIGIN, Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      }), bindings, { nowMs, fetcher: async (input, init) => {
+        if (input === GOOGLE_JWKS_URL) return createMockFetcher()(input, init)
+        return fetcher(input, init)
+      } })
+    }
+
+    function mockZernio(status: 'draft' | 'scheduled' = 'draft') {
+      return vi.fn<typeof fetch>(async (input, init) => {
+        const request = new Request(input, init)
+        expect(request.headers.get('Authorization')).toBe('Bearer test-zernio-key')
+        if (request.url === 'https://zernio.com/api/v1/accounts') {
+          return Response.json({ accounts: [{
+            _id: accountId, platform: 'twitter', username: 'owner', isActive: true, accessToken: 'private',
+          }] })
+        }
+        expect(request.url).toBe('https://zernio.com/api/v1/posts')
+        expect(request.headers.get('Idempotency-Key')).toBe(requestId)
+        expect(await request.json()).toEqual({
+          content: 'Novo projeto', platforms: [{ platform: 'twitter', accountId }],
+          ...(status === 'draft' ? { isDraft: true } : { scheduledFor: new Date(nowMs + 600_000).toISOString() }),
+        })
+        return Response.json({ post: { _id: postId, status } }, { status: 201 })
+      })
+    }
+
+    it('lista contas sem retornar campos privados e bloqueia usuários secundários', async () => {
+      const fetcher = mockZernio()
+      const denied = await call('/zernio/accounts', fetcher, undefined, 'secondary', { ...env, ALLOWED_UIDS: `${MY_UID},secondary` })
+      expect(denied.status).toBe(403)
+      expect(fetcher).not.toHaveBeenCalled()
+      const response = await call('/zernio/accounts', fetcher)
+      expect(response.status).toBe(200)
+      expect(response.headers.get('Cache-Control')).toBe('no-store')
+      expect(await response.json()).toEqual({ accounts: [{ id: accountId, platform: 'twitter', label: 'owner' }] })
+    })
+
+    it.each(['draft', 'scheduled'] as const)('cria uma publicação com status %s', async (status) => {
+      const fetcher = mockZernio(status)
+      const scheduledFor = status === 'scheduled' ? new Date(nowMs + 600_000).toISOString() : undefined
+      const response = await call('/zernio/posts', fetcher, { ...requestBody, scheduledFor })
+      expect(response.status).toBe(201)
+      expect(await response.json()).toEqual({ post: { id: postId, status } })
+    })
+
+    it('bloqueia publicação imediata e horários passados antes de chamar a Zernio', async () => {
+      const fetcher = mockZernio()
+      expect((await call('/zernio/posts', fetcher, { ...requestBody, publishNow: true })).status).toBe(400)
+      expect((await call('/zernio/posts', fetcher, { ...requestBody, scheduledFor: new Date(nowMs - 1000).toISOString() })).status).toBe(400)
+      expect((await call('/zernio/posts', fetcher, { ...requestBody, scheduledFor: new Date(nowMs + 60_000).toISOString() })).status).toBe(400)
+      expect((await call('/zernio/posts', fetcher, { ...requestBody, content: 'a'.repeat(164_000) })).status).toBe(413)
+      expect((await call('/zernio/accounts', fetcher, undefined, MY_UID, makeBaseEnv())).status).toBe(503)
+      expect(fetcher).not.toHaveBeenCalled()
+    })
+
+    it('não encaminha detalhes privados de erros da Zernio', async () => {
+      const fetcher = vi.fn<typeof fetch>(async () => Response.json({ error: 'private-provider-error' }, { status: 401 }))
+      const response = await call('/zernio/accounts', fetcher)
+      expect(response.status).toBe(503)
+      expect(await response.text()).not.toContain('private-provider-error')
+    })
+  })
+
   function createMockFetcher(options?: {
     onFirestoreCall?: (init?: RequestInit) => Response | Promise<Response>
+    onGeminiCall?: (url: string, init?: RequestInit) => Response
     onGroqCall?: (init?: RequestInit) => Response | Promise<Response>
     onMoodleCall?: (url: string, init?: RequestInit) => Response | Promise<Response>
   }): typeof fetch {
@@ -145,6 +227,10 @@ describe('Cloudflare Worker Proxy (/chat)', () => {
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         )
+      }
+      if (url.startsWith('https://generativelanguage.googleapis.com/')) {
+        if (!options?.onGeminiCall) throw new Error('Chamada Gemini inesperada')
+        return options.onGeminiCall(url, init)
       }
       if (url === GROQ_CHAT_URL) {
         if (options?.onGroqCall) return options.onGroqCall(init)
@@ -1027,7 +1113,7 @@ describe('Cloudflare Worker Proxy (/chat)', () => {
     expect(data1.choices[0].message.reasoning).toBeUndefined()
   })
 
-  it('tenta GROQ_FALLBACK_MODEL (sem reasoning_effort) uma vez se o modelo principal retornar 404 ou 5xx', async () => {
+  it('tenta o fallback GPT-OSS 20B quando o modelo principal retorna 404', async () => {
     const env = makeBaseEnv()
     const calledModels: Array<{ model: string; reasoning_effort?: string }> = []
 
@@ -1075,7 +1161,7 @@ describe('Cloudflare Worker Proxy (/chat)', () => {
     expect(res.status).toBe(200)
     expect(calledModels).toEqual([
       { model: 'openai/gpt-oss-120b', reasoning_effort: 'medium' },
-      { model: 'llama-3.3-70b-versatile', reasoning_effort: undefined },
+      { model: 'openai/gpt-oss-20b', reasoning_effort: 'medium' },
     ])
   })
 
@@ -1378,15 +1464,18 @@ describe('Cloudflare Worker Proxy (/chat)', () => {
     expect(deleteCalls).toBe(1)
   })
 
-  it('/analyze-meal: força o modelo de visão, desliga o raciocínio, aceita foto > 64 KB e valida a entrada', async () => {
-    const env = makeBaseEnv()
-    let groqBody: any = null
+  it('/analyze-meal: força o modelo de visão, envia um schema ao Gemini, aceita foto > 64 KB e valida a entrada', async () => {
+    const env = { ...makeBaseEnv(), GROQ_API_KEY: undefined }
+    let geminiBody: any = null
+    let geminiUrl = ''
     const fetcher = createMockFetcher({
-      onGroqCall: (init) => {
-        groqBody = JSON.parse(String(init?.body ?? '{}'))
+      onGeminiCall: (url, init) => {
+        geminiUrl = url
+        expect(new Headers(init?.headers).get('x-goog-api-key')).toBe('gemini-test-secret')
+        geminiBody = JSON.parse(String(init?.body ?? '{}'))
         return new Response(
           JSON.stringify({
-            choices: [{ message: { content: '```json\n{"itens":[{"nome":"Arroz","gramas":150,"kcal":195,"proteina_g":4,"carbo_g":42,"gordura_g":0.5,"confianca":"alta"}]}\n```' } }],
+            candidates: [{ finishReason: 'STOP', content: { parts: [{ text: '```json\n{"itens":[{"nome":"Arroz","gramas":150,"kcal":195,"proteina_g":4,"carbo_g":42,"gordura_g":0.5,"confianca":"alta"}]}\n```' }] } }],
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         )
@@ -1413,10 +1502,13 @@ describe('Cloudflare Worker Proxy (/chat)', () => {
     expect(res.status).toBe(200)
     const data = (await res.json()) as { itens: any[] }
     expect(data.itens[0].nome).toBe('Arroz')
-    expect(groqBody.model).toBe('qwen/qwen3.6-27b')
-    expect(groqBody.reasoning_effort).toBe('none')
-    expect(groqBody.response_format).toEqual({ type: 'json_object' })
-    expect(groqBody.messages[0].content[1]).toEqual({ type: 'image_url', image_url: { url: image } })
+    expect(geminiUrl).toBe('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent')
+    expect(geminiBody.generationConfig.responseMimeType).toBe('application/json')
+    expect(geminiBody.generationConfig.responseSchema.properties.itens.items.required)
+      .toEqual(['nome', 'gramas', 'kcal', 'proteina_g', 'carbo_g', 'gordura_g', 'confianca'])
+    expect(geminiBody.contents[0].parts[1]).toEqual({
+      inlineData: { mimeType: 'image/jpeg', data: 'A'.repeat(200_000) },
+    })
 
     // entrada inválida e campos extras
     expect((await handleRequest(post({ image: 'http://evil/x.jpg' }), env, { fetcher, nowMs })).status).toBe(400)
@@ -1424,11 +1516,34 @@ describe('Cloudflare Worker Proxy (/chat)', () => {
 
     // resposta não-JSON da IA vira 502 limpo
     const badFetcher = createMockFetcher({
-      onGroqCall: () =>
-        new Response(JSON.stringify({ choices: [{ message: { content: 'não sei' } }] }), { status: 200 }),
+      onGeminiCall: () =>
+        new Response(JSON.stringify({ candidates: [{ finishReason: 'STOP', content: { parts: [{ text: 'não sei' }] } }] }), { status: 200 }),
     })
     const bad = await handleRequest(post({ image }), env, { fetcher: badFetcher, nowMs })
     expect(bad.status).toBe(502)
+
+    const truncatedFetcher = createMockFetcher({
+      onGeminiCall: () => Response.json({
+        candidates: [{ finishReason: 'MAX_TOKENS', content: { parts: [{ text: '{"itens":[]}' }] } }],
+      }),
+    })
+    const truncated = await handleRequest(post({ image }), env, { fetcher: truncatedFetcher, nowMs })
+    expect(truncated.status).toBe(502)
+    expect(await truncated.json()).toEqual({ error: 'error: a IA devolveu uma resposta inválida. Tente outra foto.' })
+
+    const limitedFetcher = createMockFetcher({
+      onGeminiCall: () => Response.json({ error: { message: 'texto privado do provedor' } }, { status: 429 }),
+    })
+    const limited = await handleRequest(post({ image }), env, { fetcher: limitedFetcher, nowMs })
+    expect(limited.status).toBe(429)
+    expect(await limited.json()).toEqual({
+      error: 'error: limite de uso da API de IA atingido (429). Tente novamente em instantes.',
+    })
+
+    const missingKey = await handleRequest(
+      post({ image }), { ...makeBaseEnv(), GEMINI_API_KEY: ' ' }, { fetcher: createMockFetcher(), nowMs },
+    )
+    expect(missingKey.status).toBe(503)
 
     // o chat continua limitado a 64 KB
     const bigChat = new Request('https://worker.example.com/chat', {
@@ -1441,14 +1556,17 @@ describe('Cloudflare Worker Proxy (/chat)', () => {
 
   it('/analyze-assistant-photo: roteia refeição, gasto e evento para propostas seguras e restringe módulos pessoais', async () => {
     const secondaryUid = 'uid-conta-secundaria-777'
-    const env: Env = { ...makeBaseEnv(), ALLOWED_UIDS: `${MY_UID},${secondaryUid}` }
+    const env: Env = { ...makeBaseEnv(), ALLOWED_UIDS: `${MY_UID},${secondaryUid}`, GEMINI_ASSISTANT_PHOTO_MODEL: 'gemini-photo-test' }
     let visionContent = ''
-    let groqBody: any = null
+    let geminiBody: any = null
+    let geminiUrl = ''
     const fetcher = createMockFetcher({
-      onGroqCall: (init) => {
-        groqBody = JSON.parse(String(init?.body ?? '{}'))
+      onGeminiCall: (url, init) => {
+        geminiUrl = url
+        expect(new Headers(init?.headers).get('x-goog-api-key')).toBe('gemini-test-secret')
+        geminiBody = JSON.parse(String(init?.body ?? '{}'))
         return new Response(
-          JSON.stringify({ choices: [{ message: { content: visionContent } }] }),
+          JSON.stringify({ candidates: [{ finishReason: 'STOP', content: { parts: [{ text: visionContent }] } }] }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         )
       },
@@ -1488,9 +1606,9 @@ describe('Cloudflare Worker Proxy (/chat)', () => {
     const mealRes = await post(MY_UID, 'registre meu almoço')
     expect(mealRes.status).toBe(200)
     expect((await mealRes.json()).intent).toBe('meal')
-    expect(groqBody.model).toBe('qwen/qwen3.6-27b')
-    expect(groqBody.messages[0].content[1].image_url.url).toBe(image)
-    expect(groqBody.messages[0].content[0].text).toContain('registre meu almoço')
+    expect(geminiUrl).toContain('/gemini-photo-test:generateContent')
+    expect(geminiBody.contents[0].parts[1].inlineData.data).toBe('A'.repeat(100))
+    expect(geminiBody.contents[0].parts[0].text).toContain('registre meu almoço')
 
     visionContent = JSON.stringify({
       intent: 'expense',
@@ -1521,6 +1639,7 @@ describe('Cloudflare Worker Proxy (/chat)', () => {
     })
     const eventRes = await post(MY_UID, 'foto do aviso da prova')
     expect(eventRes.status).toBe(200)
+    expect(geminiBody.contents[0].parts[0].text).toContain('ISO 8601 com o deslocamento do fuso America/Sao_Paulo')
     expect(await eventRes.json()).toEqual({
       intent: 'event',
       event: {
@@ -1541,13 +1660,16 @@ describe('Cloudflare Worker Proxy (/chat)', () => {
 
   it('/analyze-faculty-schedule: analisa a grade usando a cota de fotos e valida o JSON', async () => {
     const env = makeBaseEnv()
-    let groqBody: any = null
+    let geminiBody: any = null
+    let geminiUrl = ''
     const fetcher = createMockFetcher({
-      onGroqCall: (init) => {
-        groqBody = JSON.parse(String(init?.body ?? '{}'))
+      onGeminiCall: (url, init) => {
+        geminiUrl = url
+        expect(new Headers(init?.headers).get('x-goog-api-key')).toBe('gemini-test-secret')
+        geminiBody = JSON.parse(String(init?.body ?? '{}'))
         return new Response(
           JSON.stringify({
-            choices: [{ message: { content: '{"aulas":[{"disciplina":"Cálculo II","dia":"segunda-feira","inicio":"08:00","fim":"10:00","sala":"A-101","professor":null}]}' } }],
+            candidates: [{ finishReason: 'STOP', content: { parts: [{ text: '{"aulas":[{"disciplina":"Cálculo II","dia":"segunda-feira","inicio":"08:00","fim":"10:00","sala":"A-101","professor":null}]}' }] } }],
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         )
@@ -1573,13 +1695,59 @@ describe('Cloudflare Worker Proxy (/chat)', () => {
     expect(await response.json()).toEqual({
       aulas: [{ disciplina: 'Cálculo II', dia: 'segunda-feira', inicio: '08:00', fim: '10:00', sala: 'A-101', professor: null }],
     })
-    expect(groqBody.messages[0].content[1]).toEqual({ type: 'image_url', image_url: { url: image } })
-    expect(groqBody.response_format).toEqual({ type: 'json_object' })
+    expect(geminiUrl).toContain('/gemini-3.5-flash-lite:generateContent')
+    expect(geminiBody.generationConfig.responseSchema.properties.aulas.items.properties.professor)
+      .toMatchObject({ type: 'STRING', nullable: true })
 
     const invalid = await handleRequest(post({ image, extra: true }), env, { fetcher, nowMs })
     expect(invalid.status).toBe(400)
     expect(parseFacultyScheduleContent('{"aulas":[]}')).toEqual({ aulas: [] })
     expect(() => parseFacultyScheduleContent('{"items":[]}')).toThrow('formato inesperado')
+  })
+
+  it('/suggestions: preserva o retorno do PWA, filtra o contexto e mantém o cache', async () => {
+    const env = { ...makeBaseEnv(), GROQ_API_KEY: undefined, GEMINI_SUGGESTIONS_MODEL: 'gemini-suggestions-test' }
+    const token = await signTestJwt({
+      iss: `https://securetoken.google.com/${PROJECT_ID}`,
+      aud: PROJECT_ID,
+      sub: MY_UID,
+      iat: nowSec - 10,
+      exp: nowSec + 3600,
+    })
+    const suggestions = ['Ver meus treinos', 'Planejar o almoço', 'Revisar a semana', 'Registrar meu peso']
+    let calls = 0
+    const fetcher = createMockFetcher({
+      onGeminiCall: (url, init) => {
+        calls++
+        expect(url).toContain('/gemini-suggestions-test:generateContent')
+        const request = JSON.parse(String(init?.body))
+        expect(request.contents[0].parts[0].text).not.toContain('texto privado')
+        expect(request.generationConfig.responseSchema.properties.suggestions).toMatchObject({
+          type: 'ARRAY',
+          items: { type: 'STRING' },
+        })
+        return Response.json({
+          candidates: [{ finishReason: 'STOP', content: { parts: [
+            { thought: true, text: 'interno' },
+            { text: '{"suggestions":' },
+            { text: JSON.stringify(suggestions) + '}' },
+          ] } }],
+        })
+      },
+    })
+    const post = () => new Request('https://worker.example.com/suggestions', {
+      method: 'POST',
+      headers: { Origin: ALLOWED_ORIGIN, Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        context: { timeOfDay: 'manhã', workoutLogged: false, mealsLogged: 0, lastMessages: [{ content: 'texto privado' }] },
+      }),
+    })
+    for (let i = 0; i < 2; i++) {
+      const res = await handleRequest(post(), env, { fetcher, nowMs })
+      expect(res.status).toBe(200)
+      expect(await res.json()).toEqual({ suggestions })
+    }
+    expect(calls).toBe(1)
   })
 
   it('/transcribe: transcreve multipart/form-data com whisper-large-v3-turbo (language=pt, response_format=json, temperature=0) e valida limites', async () => {
