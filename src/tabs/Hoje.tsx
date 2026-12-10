@@ -269,14 +269,14 @@ export default function Hoje({
                   if (onNavigateTab) onNavigateTab(mod.targetTab)
                 }}
               >
-                <span className="row between" style={{ marginBottom: 8 }}>
+                <span className="today-card-heading">
                   <span className="row" style={{ gap: 8 }}>
                     <span style={{ display: 'block', flexShrink: 0, width: 18, height: 18, color: 'var(--accent)' }}>
                       <Icon name={mod.icon} />
                     </span>
                     <b>{mod.title}</b>
                   </span>
-                  <span className="muted small">abrir →</span>
+                  <span className="muted small today-card-link">abrir →</span>
                 </span>
 
                 {mod.id === 'treino' && (

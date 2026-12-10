@@ -277,7 +277,6 @@ export default function Assistente() {
     maxHeight: 420,
   })
   const personaTriggerRef = useRef<HTMLButtonElement | null>(null)
-  const suggestionsRef = useRef<HTMLDivElement | null>(null)
   const activePersona = personas.find((p) => p.id === selectedPersonaId) ?? personas[0] ?? DEFAULT_PERSONAS[0]
 
   const updatePersonaMenuPosition = () => {
@@ -1602,48 +1601,20 @@ export default function Assistente() {
             </div>
           )}
 
-          <div className="assistant-suggestions-row">
-            <div
-              ref={suggestionsRef}
-              className="assistant-suggestions"
-              aria-label="Sugestões rápidas"
-              onWheel={(e) => {
-                const el = e.currentTarget
-                if (el.scrollWidth > el.clientWidth && Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
-                  el.scrollLeft += e.deltaY
-                }
-              }}
-            >
-              {suggestions.length === 0
-                ? [0, 1, 2].map((index) => <span className="assistant-chip-skeleton" key={index} />)
-                : suggestions.map((q) => (
-                    <button
-                      key={q}
-                      type="button"
-                      className="assistant-chip"
-                      disabled={!canUse || busy}
-                      onClick={() => void handleSend(q)}
-                    >
-                      {q}
-                    </button>
-                  ))}
-            </div>
-            {suggestions.length > 0 && (
-              <button
-                type="button"
-                className="assistant-suggestions-next"
-                aria-label="Ver mais sugestões"
-                title="Rolar sugestões"
-                onClick={() => {
-                  const el = suggestionsRef.current
-                  if (!el) return
-                  const atEnd = el.scrollLeft + el.clientWidth >= el.scrollWidth - 8
-                  el.scrollTo({ left: atEnd ? 0 : el.scrollLeft + 180, behavior: 'smooth' })
-                }}
-              >
-                ›
-              </button>
-            )}
+          <div className="assistant-suggestions" role="group" aria-label="Sugestões rápidas">
+            {suggestions.length === 0
+              ? [0, 1, 2].map((index) => <span className="assistant-chip-skeleton" key={index} />)
+              : suggestions.map((q) => (
+                  <button
+                    key={q}
+                    type="button"
+                    className="assistant-chip"
+                    disabled={!canUse || busy}
+                    onClick={() => void handleSend(q)}
+                  >
+                    {q}
+                  </button>
+                ))}
           </div>
 
           {mediaMenuOpen && (
@@ -1707,13 +1678,13 @@ export default function Assistente() {
           )}
 
           {voiceState === 'idle' && !irisStatus && (
-            <div className="assistant-iris-controls">
+            <div className="assistant-iris-controls" role="group" aria-label="Conversas por voz com Iris">
               <button
                 type="button"
                 disabled={!canUse || busy || Boolean(input.trim() || selectedPhoto || selectedVideo)}
                 onClick={() => void startIris(false)}
               >
-                Conversar com Iris
+                <Icon name="mic" /> Conversar com Iris
               </button>
               {canWakeIris && (
                 <button
@@ -1787,7 +1758,7 @@ export default function Assistente() {
                     }
                   }}
                   aria-label="Mensagem para o assistente"
-                  placeholder={busy ? 'Aguardando resposta…' : 'Pergunte sobre treinos, dieta…'}
+                  placeholder={busy ? 'Aguarde…' : 'Faça uma pergunta'}
                 />
                 {input.trim() || selectedPhoto || selectedVideo ? (
                   <button

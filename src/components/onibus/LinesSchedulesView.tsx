@@ -313,18 +313,21 @@ function BusStopsMap({
     for (const { hub, stops } of terminalHubs) {
       const icon = L.divIcon({
         className: `bus-terminal-hub-pin${hub.kind === 'aquaviario' ? ' aqua' : ''}`,
-        html: `<span><b>${hub.shortName}</b><i>${stops.length}</i></span>`,
-        iconSize: [132, 30],
-        iconAnchor: [66, 15],
+        html: `<span>${stops.length}</span>`,
+        iconSize: [28, 28],
+        iconAnchor: [14, 14],
       })
-      L.marker([hub.lat, hub.lon], {
+      const label = `${hub.name} (${stops.length} pontos)`
+      const marker = L.marker([hub.lat, hub.lon], {
         icon,
         keyboard: true,
         zIndexOffset: 300,
-        title: `${hub.name} (${stops.length} pontos)`,
+        title: label,
       })
+        .bindTooltip(hub.name, { direction: 'top', offset: [0, -12] })
         .on('click', () => onSelectTerminalHub(hub, stops))
         .addTo(layer)
+      marker.getElement()?.setAttribute('aria-label', label)
     }
 
     const addStopMarker = (stop: BusStop, favorite: boolean) => {

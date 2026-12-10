@@ -1052,22 +1052,20 @@ export default function Faculdade() {
       <section className="card stack">
         <div className="row between" style={{ gap: 8, flexWrap: 'wrap' }}>
           <b>Horário das aulas</b>
-          <div className="faculty-actions">
-            {duplicateClassCount > 0 && (
-              <button type="button" className="small" style={{ minHeight: 44 }} onClick={() => void deduplicateClasses()}>
-                limpar {duplicateClassCount} duplicada(s)
-              </button>
-            )}
-            <button type="button" className="small" style={{ minHeight: 44 }} disabled={photoBusy} onClick={() => photoInput.current?.click()}>
-              galeria / arquivo
+          <button type="button" className="small primary" onClick={() => openClassEditor()}>+ aula</button>
+        </div>
+        <div className="faculty-actions">
+          {duplicateClassCount > 0 && (
+            <button type="button" className="small" style={{ minHeight: 44 }} onClick={() => void deduplicateClasses()}>
+              limpar {duplicateClassCount} duplicada(s)
             </button>
-            <button type="button" className="small" style={{ minHeight: 44 }} disabled={photoBusy} onClick={() => cameraInput.current?.click()}>
-              câmera
-            </button>
-            <button type="button" className="small" style={{ minHeight: 44 }} onClick={() => openClassEditor()}>
-              + aula
-            </button>
-          </div>
+          )}
+          <button type="button" className="small" style={{ minHeight: 44 }} disabled={photoBusy} onClick={() => photoInput.current?.click()}>
+            galeria / arquivo
+          </button>
+          <button type="button" className="small" style={{ minHeight: 44 }} disabled={photoBusy} onClick={() => cameraInput.current?.click()}>
+            câmera
+          </button>
         </div>
         <input
           ref={photoInput}
@@ -1283,9 +1281,6 @@ export default function Faculdade() {
       <section className="card stack">
         <div className="row between">
           <b>Notas e média</b>
-          <button type="button" className="small" style={{ minHeight: 44 }} onClick={() => openCourseEditor()}>
-            + disciplina
-          </button>
         </div>
         {data.courses.length === 0 ? (
           <div className="small muted">Cadastre uma disciplina para registrar avaliações e calcular a média.</div>

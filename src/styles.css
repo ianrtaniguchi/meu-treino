@@ -119,7 +119,7 @@
   --sat: env(safe-area-inset-top, 0px);
   --sab: env(safe-area-inset-bottom, 0px);
   --tabbar-h: 62px;
-  --orb-size: 66px;
+  --orb-size: 42px;
 }
 
 [data-theme="light"] {
@@ -420,12 +420,14 @@ button, input, select, textarea { font-family: var(--sans); font-variant-numeric
   z-index: 1;
   flex: 1;
   min-width: 0;
+  height: 50px;
   min-height: 50px;
-  padding: 0;
+  padding: 0 2px;
   background: transparent;
   border: 0;
   color: var(--tabbar-icon-idle);
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
   border-radius: var(--radius-pill);
@@ -469,6 +471,19 @@ button, input, select, textarea { font-family: var(--sans); font-variant-numeric
   justify-content: center;
   width: 28px;
   height: 28px;
+  flex: 0 0 28px;
+}
+.tabbar-label {
+  max-width: 100%;
+  color: var(--text-secondary);
+  font-size: 10px;
+  line-height: 14px;
+  white-space: nowrap;
+}
+
+.tabbar button.on .tabbar-label {
+  color: var(--text);
+  font-weight: 600;
 }
 /* Esfera central do Assistente: toda a geometria e o Liquid Glass derivam exclusivamente de --orb-size */
 .tabbar button.ai-center {
@@ -1170,8 +1185,11 @@ details[open] > summary::after { content: '▾'; color: var(--accent); }
 }
 
 /* Heatmap */
-.heat-scroll { width: 100%; max-width: 100%; overflow: hidden; padding-bottom: 4px; }
-.heat-scroll svg { display: block; width: 100%; max-width: 440px; height: auto; }
+.heatmap { display: grid; grid-template-columns: auto minmax(0, 1fr); }
+.heatmap svg { display: block; height: 136px; }
+.heat-days { width: 28px; }
+.heat-scroll { overflow-x: auto; padding-bottom: 4px; }
+.heat-scroll svg { width: 456px; }
 .cell { stroke: var(--cell-stroke); stroke-width: 1; cursor: pointer; }
 .cell.today { stroke: var(--accent); stroke-width: 1.35; }
 .cell.sel { stroke: var(--text); stroke-width: 1.5; }
@@ -1856,28 +1874,16 @@ html[data-theme="dark"] .bus-stops-map .leaflet-tile-pane {
   border: 0;
 }
 .bus-terminal-hub-pin span {
-  display: inline-flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  padding: 4px 9px;
-  border-radius: var(--radius-pill);
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
   background: var(--surface);
   border: 1.5px solid var(--accent);
   color: var(--text);
-  font-size: 11px;
-  white-space: nowrap;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.36);
-}
-.bus-terminal-hub-pin span i {
-  font-style: normal;
-  font-family: var(--mono);
-  font-size: 10px;
-  font-weight: 700;
-  padding: 1px 5px;
-  border-radius: var(--radius-pill);
-  background: var(--accent);
-  color: var(--on-accent);
+  font: 700 11px var(--mono);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.36);
 }
 .bus-terminal-hub-pin.aqua span {
   border-color: #38bdf8;
@@ -2000,9 +2006,6 @@ html[data-theme="dark"] .bus-stops-map .leaflet-tile-pane {
 .bus-stops-map .leaflet-tooltip-top::before {
   border-top-color: var(--border);
 }
-.assistant-suggestions {
-  text-align: center;
-}
 .assistant-header-actions {
   display: flex;
   align-items: center;
@@ -2020,9 +2023,6 @@ html[data-theme="dark"] .bus-stops-map .leaflet-tile-pane {
 .assistant-config-button svg {
   width: 20px;
   height: 20px;
-}
-.assistant-suggestions .chips {
-  justify-content: center;
 }
 .assistant-media-actions {
   justify-content: center;
@@ -2081,8 +2081,13 @@ html[data-theme="dark"] .bus-stops-map .leaflet-tile-pane {
 }
 html[data-assistant-keyboard="open"] .tabbar {
   opacity: 0;
+  visibility: hidden;
   pointer-events: none;
   transform: translateX(-50%) translateY(16px);
+}
+html[data-assistant-keyboard="open"] .assistant-suggestions,
+html[data-assistant-keyboard="open"] .assistant-iris-controls {
+  display: none;
 }
 
 .assistant-page {
@@ -2110,10 +2115,8 @@ html[data-assistant-keyboard="open"] .tabbar {
   padding: 14px 18px 28px;
   -webkit-overflow-scrolling: touch;
 }
-.assistant-messages::-webkit-scrollbar,
-.assistant-suggestions::-webkit-scrollbar {
-  display: none;
-}
+.assistant-messages::-webkit-scrollbar { display: none; }
+
 .assistant-empty {
   height: 100%;
   min-height: 180px;
@@ -2434,54 +2437,16 @@ html[data-assistant-keyboard="open"] .tabbar {
 html[data-theme] .assistant-composer-wrap > input.assistant-file-input[hidden] {
   display: none !important;
 }
-.assistant-suggestions-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
 .assistant-suggestions {
-  flex: 1 1 auto;
-  min-width: 0;
   display: flex;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   gap: 6px;
-  overflow-x: auto;
-  overflow-y: hidden;
-  scrollbar-width: none;
-  padding: 2px 4px;
-  touch-action: pan-x;
-  -webkit-overflow-scrolling: touch;
-  scroll-behavior: smooth;
-  mask-image: linear-gradient(to right, black calc(100% - 14px), transparent 100%);
-  -webkit-mask-image: linear-gradient(to right, black calc(100% - 14px), transparent 100%);
 }
-.assistant-suggestions::-webkit-scrollbar { display: none; }
-button.assistant-suggestions-next {
-  flex: 0 0 auto;
-  width: 28px;
-  height: 32px;
-  min-height: 32px;
-  padding: 0;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--border);
-  background: var(--surface);
-  box-shadow: none;
-  color: var(--muted);
-  font-size: 16px;
-  line-height: 1;
-}
-button.assistant-suggestions-next:hover:not(:disabled) {
-  color: var(--text);
-  background: var(--surface2, var(--surface));
-  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
-}
+
 .assistant-chip,
 .assistant-chip-skeleton {
-  flex: 0 0 auto;
-  min-height: 34px;
+  min-height: 36px;
   border-radius: var(--radius-pill);
-  white-space: nowrap;
 }
 
 /* Seletor interativo de personas / agentes */
@@ -2655,17 +2620,15 @@ button.assistant-persona-card.is-selected:hover:not(:disabled) {
   margin-left: auto;
 }
 .assistant-chip {
-  min-height: 34px;
-  max-width: 220px;
+  max-width: 100%;
   padding: 5px 10px;
   border: 1px solid color-mix(in srgb, var(--accent) 42%, var(--border));
   background: color-mix(in srgb, var(--surface) 92%, var(--accent) 8%);
   color: var(--text);
   font-size: 12px;
   line-height: 1.25;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: normal;
+  overflow-wrap: anywhere;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
 }
 .assistant-chip-skeleton {
@@ -2861,6 +2824,30 @@ button.assistant-persona-card.is-selected:hover:not(:disabled) {
   background: transparent;
   color: var(--text);
 }
+@media (max-width: 460px) {
+  .scroll-assistant .prompt-header-top:has(.assistant-persona-trigger) {
+    flex-wrap: wrap;
+    gap: 4px 8px;
+  }
+
+  .scroll-assistant .prompt-heading-group {
+    flex-shrink: 0;
+  }
+
+  .assistant-header-actions {
+    gap: 4px;
+  }
+
+  .assistant-suggestions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .bus-fare-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 .assistant-icon-button svg { width: 20px; height: 20px; }
 .assistant-icon-button.is-active {
   color: var(--accent);
@@ -2928,24 +2915,48 @@ button.assistant-persona-card.is-selected:hover:not(:disabled) {
 .assistant-iris-controls {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px 14px;
-  padding: 0 4px 8px;
+  gap: 6px;
+  padding-bottom: 8px;
 }
 
 .assistant-iris-controls button {
-  background: none;
-  border: 0;
-  color: inherit;
-  font: inherit;
-  font-size: 0.8rem;
-  text-decoration: underline;
-  text-underline-offset: 3px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 40px;
+  padding: 6px 10px;
+  border-radius: var(--radius-md);
+  font-size: 12px;
 }
 
-.assistant-iris-controls button:disabled {
-  opacity: 0.45;
+.assistant-iris-controls button:first-child {
+  border-color: var(--accent);
+  background: var(--btn-on-bg);
+  color: var(--text);
+}
+
+.assistant-iris-controls button svg {
+  width: 16px;
+  height: 16px;
 }
 
 .assistant-iris-session {
   justify-content: space-between;
+}
+
+.today-card-heading,
+.expense-limit-controls {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+}
+
+.today-card-heading {
+  margin-bottom: 8px;
+}
+
+.today-card-link {
+  white-space: nowrap;
 }

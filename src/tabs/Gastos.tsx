@@ -497,7 +497,7 @@ function GastosDashboard() {
                   {percent >= 80 && percent < 100 && <div className="small amber">Você chegou a 80% do limite.</div>}
                 </>
               )}
-              <div className="row">
+              <div className="expense-limit-controls">
                 <input
                   inputMode="decimal"
                   type="text"

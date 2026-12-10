@@ -66,6 +66,13 @@ import {
 
 type Tab = 'hoje' | 'treino' | 'dieta' | 'corpo' | 'assistente' | 'noticias' | 'onibus' | 'faculdade' | 'gastos' | 'config'
 const ALL_TABS: Tab[] = ['hoje', 'treino', 'dieta', 'corpo', 'assistente', 'noticias', 'onibus', 'faculdade', 'gastos', 'config']
+const TAB_SHORT_LABELS: Partial<Record<Tab, string>> = {
+  treino: 'Treino',
+  config: 'Ajustes',
+  onibus: 'Ônibus',
+  noticias: 'Notícias',
+}
+
 const TAB_LABELS: Record<Tab, string> = {
   hoje: 'Hoje',
   treino: 'Treino, Dieta e Corpo',
@@ -691,7 +698,7 @@ export default function App() {
                 className={`${isActive ? 'on' : ''}${isAi ? ' ai-center' : ''}`.trim()}
                 style={{ flex: `0 0 ${width * 100}%` }}
                 onClick={() => selectTab(k)}
-                aria-label={label}
+                aria-label={k === 'config' ? TAB_SHORT_LABELS.config : label}
                 aria-current={isActive ? 'page' : undefined}
                 title={label}
               >
@@ -703,6 +710,7 @@ export default function App() {
                     </span>
                   )}
                 </span>
+                <span className="tabbar-label" aria-hidden="true">{TAB_SHORT_LABELS[k] ?? label}</span>
               </button>
             )
           })}

@@ -135,9 +135,11 @@ export default function Noticias({
       <div className="card stack">
         <div className="row between">
           <b>Ifes · Campus Vitória</b>
-          <span className={`chip ${unreadCount > 0 ? 'green' : ''}`}>
-            {unreadCount > 0 ? `${unreadCount} não lida(s)` : 'tudo lido'}
-          </span>
+          {items.length > 0 && (
+            <span className={`chip ${unreadCount > 0 ? 'green' : ''}`}>
+              {unreadCount > 0 ? `${unreadCount} não lida(s)` : 'tudo lido'}
+            </span>
+          )}
         </div>
 
         <div className="row wrap">

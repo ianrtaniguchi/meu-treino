@@ -120,7 +120,7 @@ export default function IntegrationsFaresView() {
           <span className="chip">{fares.updatedAt}</span>
         </div>
 
-        <div className="grid2">
+        <div className="grid2 bus-fare-grid">
           {fares.modals.map((m) => (
             <div
               key={m.id}
