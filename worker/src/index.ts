@@ -33,6 +33,7 @@ import {
   writeHubNoteFile,
 } from './hubIa'
 import { runDailyAutomationsCron } from './dailyAutomations'
+import { runMoodleSyncCron } from './moodleCron'
 
 export { MoodleAttemptLimiter } from './moodle'
 
@@ -125,6 +126,11 @@ export interface Env {
   GITHUB_HUB_REPO?: string
   /** Webhook opcional do Discord para alertas de saúde e falhas do cron */
   DISCORD_HEALTH_WEBHOOK_URL?: string
+  /** Credenciais opcionais do AVA (Moodle) para sincronização automática no cron */
+  MOODLE_BASE_URL?: string
+  MOODLE_USERNAME?: string
+  MOODLE_PASSWORD?: string
+  MOODLE_TOKEN?: string
 }
 
 export const GOOGLE_JWKS_URL =
@@ -3644,6 +3650,7 @@ export default {
         ? ((event as any).scheduledTime as number)
         : Date.now()
     const shouldRunIfes = new Date(scheduledMs).getUTCMinutes() % 20 === 0
+    const shouldRunMoodle = new Date(scheduledMs).getUTCMinutes() % 30 === 0
 
     const task = (async () => {
       await processDuePushReminders(env, { nowMs: scheduledMs }).catch(async (err) => {
@@ -3659,6 +3666,16 @@ export default {
           console.error('[ifes-cron] erro não tratado:', err)
           await notifyDiscordHealthWebhook(env.DISCORD_HEALTH_WEBHOOK_URL, {
             title: '🚨 Erro crítico no cron IFES (meu-treino)',
+            description: err instanceof Error ? err.message : String(err),
+            color: 0xef4444,
+          })
+        })
+      }
+      if (shouldRunMoodle) {
+        await runMoodleSyncCron(env, { nowMs: scheduledMs }).catch(async (err) => {
+          console.error('[moodle-cron] erro não tratado:', err)
+          await notifyDiscordHealthWebhook(env.DISCORD_HEALTH_WEBHOOK_URL, {
+            title: '🚨 Erro crítico no cron AVA (meu-treino)',
             description: err instanceof Error ? err.message : String(err),
             color: 0xef4444,
           })
