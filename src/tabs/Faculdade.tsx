@@ -233,6 +233,7 @@ export default function Faculdade() {
   const [qaError, setQaError] = useState('')
   const [qaCache, setQaCache] = useState<QAcademicoCache>(() => readQAcademicoCache(userUid))
   const [qaTab, setQaTab] = useState<'faltas' | 'boletim' | 'horario' | 'atalhos'>('faltas')
+  const [facultyTab, setFacultyTab] = useState<'ava' | 'qacademico' | 'horario' | 'notas'>('ava')
   const qaSyncRequest = useRef(false)
   const qaHarRef = useRef<HTMLInputElement>(null)
   const moodleCache = useMemo(
@@ -334,7 +335,7 @@ export default function Faculdade() {
     const connected = Boolean(token)
     const cached = readQAcademicoCache(userUid)
     setQaConnected(connected)
-    setQaLoginOpen(!token)
+    setQaLoginOpen(false)
     setQaCache(cached)
 
     if (connected) {
@@ -508,10 +509,10 @@ export default function Faculdade() {
     try {
       const token = readMoodleToken()
       setMoodleConnected(Boolean(token))
-      setMoodleLoginOpen(!token)
+      setMoodleLoginOpen(false)
     } catch {
       setMoodleError('serviço não respondeu')
-      setMoodleLoginOpen(true)
+      setMoodleLoginOpen(false)
     }
 
     const handleInvalidToken = () => {
@@ -959,6 +960,13 @@ export default function Faculdade() {
     qaCache.todayClasses.length > 0 ||
     qaCache.timeline.length > 0
 
+  const moodleHasData = Boolean(
+    moodleCache.lastSyncedAt ||
+      moodleCache.courses.length > 0 ||
+      moodleCache.events.length > 0 ||
+      moodleCache.assignments.length > 0,
+  )
+
   return (
     <>
       <PromptTitle
@@ -970,6 +978,18 @@ export default function Faculdade() {
         }
       />
 
+      <Seg
+        value={facultyTab}
+        onChange={setFacultyTab}
+        options={[
+          ['ava', 'AVA'],
+          ['qacademico', 'Q-Acadêmico'],
+          ['horario', 'Horário'],
+          ['notas', 'Notas & Prazos'],
+        ]}
+      />
+
+      {facultyTab === 'qacademico' && (
       <section className="card stack">
         <div className="row between" style={{ gap: 8, flexWrap: 'wrap' }}>
           <b>Q-Acadêmico (IFES)</b>
@@ -1356,28 +1376,79 @@ export default function Faculdade() {
               </form>
         )}
       </section>
+      )}
 
+      {facultyTab === 'ava' && (
       <section className="card stack">
         <div className="row between">
-          <b>AVA</b>
-          {moodleConnected && (
-            <button type="button" className="small" onClick={reconnectMoodle}>
-              reconectar
-            </button>
-          )}
+          <b>AVA (Cefor · IFES)</b>
+          <div className="row" style={{ gap: 8 }}>
+            {moodleConnected ? (
+              <button type="button" className="small" onClick={reconnectMoodle}>
+                trocar conta
+              </button>
+            ) : (
+              <button type="button" className="small" onClick={() => setMoodleLoginOpen((v) => !v)}>
+                {moodleLoginOpen ? 'ocultar login' : 'conectar'}
+              </button>
+            )}
+          </div>
         </div>
-        {moodleConnected ? (
+        {!moodleConnected && moodleLoginOpen && (
+          <form className="stack" autoComplete="off" onSubmit={(event) => void connectMoodle(event)}>
+            <label className="f">
+              Endereço base do Moodle
+              <input
+                type="url"
+                autoComplete="off"
+                value={moodleBaseUrl}
+                onChange={(event) => setMoodleBaseUrl(event.target.value)}
+                placeholder={MOODLE_BASE_URL}
+                required
+              />
+            </label>
+            <label className="f">
+              Usuário AVA
+              <input
+                type="text"
+                autoComplete="off"
+                value={moodleUsername}
+                onChange={(event) => setMoodleUsername(event.target.value)}
+                required
+              />
+            </label>
+            <label className="f">
+              Senha AVA
+              <input
+                ref={moodlePasswordInput}
+                type="password"
+                name="moodle-password"
+                autoComplete="off"
+                value={moodlePassword}
+                onChange={(event) => setMoodlePassword(event.target.value)}
+                required
+              />
+            </label>
+            {moodleError && <div className="small red" role="alert">{moodleError}</div>}
+            <button type="submit" className="primary block" disabled={moodleBusy} style={{ minHeight: 44 }}>
+              {moodleBusy ? 'conectando...' : 'conectar'}
+            </button>
+          </form>
+        )}
+        {(moodleConnected || moodleHasData) ? (
           <>
-            <div className="row between">
+            <div className="row between" style={{ gap: 8, flexWrap: 'wrap' }}>
               <div className="small muted">
-                Conectado. O token fica somente neste aparelho.
+                {moodleConnected ? 'Conectado neste aparelho.' : 'Sincronizado automaticamente.'}
                 {moodleCache.lastSyncedAt
                   ? ` Última sincronização: ${new Date(moodleCache.lastSyncedAt).toLocaleString('pt-BR')}.`
                   : ''}
               </div>
-              <button type="button" className="small" disabled={moodleDataBusy} onClick={() => void refreshMoodleData()}>
-                {moodleDataBusy ? 'sincronizando...' : 'Sincronizar AVA'}
-              </button>
+              {moodleConnected && (
+                <button type="button" className="small" disabled={moodleDataBusy} onClick={() => void refreshMoodleData()}>
+                  {moodleDataBusy ? 'sincronizando...' : 'Sincronizar AVA'}
+                </button>
+              )}
             </div>
             {moodleError && <div className="small red" role="alert">{moodleError}</div>}
             <b>Disciplinas no AVA</b>
@@ -1432,57 +1503,14 @@ export default function Faculdade() {
             )}
           </>
         ) : (
-          <>
-            {!moodleLoginOpen && (
-              <button type="button" className="small" onClick={() => setMoodleLoginOpen(true)}>
-                conectar ao AVA
-              </button>
-            )}
-            {moodleLoginOpen && (
-              <form className="stack" autoComplete="off" onSubmit={(event) => void connectMoodle(event)}>
-                <label className="f">
-                  Endereço base do Moodle
-                  <input
-                    type="url"
-                    autoComplete="off"
-                    value={moodleBaseUrl}
-                    onChange={(event) => setMoodleBaseUrl(event.target.value)}
-                    placeholder={MOODLE_BASE_URL}
-                    required
-                  />
-                </label>
-                <label className="f">
-                  Usuário AVA
-                  <input
-                    type="text"
-                    autoComplete="off"
-                    value={moodleUsername}
-                    onChange={(event) => setMoodleUsername(event.target.value)}
-                    required
-                  />
-                </label>
-                <label className="f">
-                  Senha AVA
-                  <input
-                    ref={moodlePasswordInput}
-                    type="password"
-                    name="moodle-password"
-                    autoComplete="off"
-                    value={moodlePassword}
-                    onChange={(event) => setMoodlePassword(event.target.value)}
-                    required
-                  />
-                </label>
-                {moodleError && <div className="small red" role="alert">{moodleError}</div>}
-                <button type="submit" className="primary block" disabled={moodleBusy} style={{ minHeight: 44 }}>
-                  {moodleBusy ? 'conectando...' : 'conectar'}
-                </button>
-              </form>
-            )}
-          </>
+          <div className="small muted">
+            Nenhum dado do AVA sincronizado ainda. Aguarde a sincronização automática ou clique em <b>conectar</b> acima.
+          </div>
         )}
       </section>
+      )}
 
+      {facultyTab === 'horario' && (
       <section className="card stack">
         <div className="row between">
           <b>Horário das aulas</b>
@@ -1540,7 +1568,10 @@ export default function Faculdade() {
           ))
         )}
       </section>
+      )}
 
+      {facultyTab === 'notas' && (
+      <>
       <section className="card stack">
         <div className="row between">
           <b>Provas e prazos</b>
@@ -1669,6 +1700,8 @@ export default function Faculdade() {
           })
         )}
       </section>
+      </>
+      )}
 
       {editor && (
         <Sheet
