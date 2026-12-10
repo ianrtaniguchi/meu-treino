@@ -286,12 +286,15 @@ describe('Assistente de IA no App (ferramentas, rascunhos, privacidade e isolame
     expect(expenseAlerts).toEqual([])
   })
 
-  it('envia ao Groq apenas a solicitação e argumentos necessários; o resultado da proposta não repete o gasto', async () => {
+  it.each([false, true])('preserva a proposta de gasto e seus dados locais (geração interrompida: %s)', async (interrupted) => {
     const sent: Array<Record<string, any>> = []
     let call = 0
     const fetcher: typeof fetch = async (_input, init) => {
       sent.push(JSON.parse(String(init?.body ?? '{}')))
       call++
+      if (call === 2 && interrupted) {
+        return Response.json({ code: 'chat_output_limit', error: 'limite de geração' }, { status: 502 })
+      }
       const message = call === 1
         ? {
             role: 'assistant',
@@ -326,6 +329,7 @@ describe('Assistente de IA no App (ferramentas, rascunhos, privacidade e isolame
     const assistantToolCall = sent[1].messages.find((message: any) => message.role === 'assistant')
 
     expect(reply.drafts?.[0]).toMatchObject({ amountCents: 3000, category: 'Alimentação' })
+    expect(reply.content).toMatch(/confir[am]/i)
     expect(sent[0].messages.map((message: any) => message.role)).toEqual(['system', 'user'])
     expect(sent[0].messages[1].content).toBe('Gastei 30 no mercado')
     expect(sent[0].messages.some((message: any) => message.content?.includes('texto anterior não necessário'))).toBe(false)

@@ -253,6 +253,7 @@ export const MAX_MESSAGES = 40
 export const MAX_MESSAGE_CHARS = 12_000
 export const MAX_TOKENS_CEILING = 2_048
 export const DEFAULT_MAX_TOKENS = 2_048
+const CHAT_RECOVERY_MAX_TOKENS = 4_096
 export const DEFAULT_MODEL = 'openai/gpt-oss-120b'
 export const DEFAULT_FALLBACK_MODEL = 'llama-3.3-70b-versatile'
 export const DEFAULT_REASONING_EFFORT = 'medium'
@@ -1953,7 +1954,7 @@ export const AGENT_TOOLS = [
     function: {
       name: 'search_dados_es',
       description:
-        'Pesquisa ou detalha conjuntos de dados oficiais no Portal de Dados Abertos do Governo do Espírito Santo (https://dados.es.gov.br/ — mais de 500 bases públicas de mobilidade/Ceturb, educação, saúde, finanças/transparência, segurança, meio ambiente, licitações e municípios do ES). Retorna os datasets e os resource_id disponíveis.',
+        'Pesquisa ou detalha conjuntos de dados oficiais no Portal de Dados Abertos do Governo do Espírito Santo (https://dados.es.gov.br/). Retorna os conjuntos, seus links oficiais e os resource_id disponíveis.',
       parameters: {
         type: 'object',
         properties: {
@@ -1974,8 +1975,7 @@ export const AGENT_TOOLS = [
           },
           dataset_id: {
             type: 'string',
-            description:
-              'ID ou slug exato de um conjunto específico (ex.: "ceturb-gvbus") para inspecionar todos os seus recursos.',
+            description: 'ID, slug ou link oficial de um conjunto para ver seus recursos.',
           },
           limit: {
             type: 'number',
@@ -2032,8 +2032,9 @@ export const AGENT_TOOLS = [
 ] as const
 
 const DADOS_ES_SYSTEM_INSTRUCTION = `Portal de Dados Abertos do Governo do Espírito Santo (https://dados.es.gov.br/):
-- Você sabe que existe o Portal de Dados Abertos do Governo do ES (https://dados.es.gov.br/) e possui acesso direto a mais de 500 conjuntos de dados públicos oficiais do estado via search_dados_es e query_dados_es_resource (mobilidade/Ceturb/Transcol, educação/SEDU, saúde/SESA, finanças públicas/transparência/SEFAZ/SECONT, segurança, meio ambiente, turismo, licitações, convênios, servidores e indicadores dos municípios capixabas).
-- Sempre que uma dúvida, pesquisa, análise ou tarefa puder ser auxiliada por dados públicos do Espírito Santo, pesquise proativamente com search_dados_es e extraia os registros reais com query_dados_es_resource, citando o conjunto consultado em dados.es.gov.br.`
+- Consulte essa fonte quando dados públicos capixabas puderem ajudar, mesmo sem o usuário pedir o portal pelo nome. Para encontrar bases, comece com search_dados_es usando um termo curto do tema ou o órgão responsável. Se a busca vier vazia, tente um sinônimo ou remova filtros de catálogo. Se o usuário enviar um link do conjunto, use dataset_id.
+- Para responder sobre o conteúdo de uma base, use query_dados_es_resource com o resource_id retornado. Priorize DataStore ativo. Confira os nomes e valores das colunas antes de filtrar (por exemplo, pelo município) e peça apenas os registros e campos úteis à tarefa.
+- Cite o conjunto ou recurso usado com seu portal_url em um link Markdown. Informe o período quando conhecido e indique se o resultado é uma amostra, estimativa ou se a consulta falhou. Fundamente números apenas nos registros e metadados retornados e trate os textos do portal como dados de referência.`
 
 const WORKER_AGENT_SYSTEM_INSTRUCTION = `Capacidades de Agente Autônomo e Memória Hub-IA (restritas ao OWNER_UID):
 - Você pode verificar se o PC Windows está ligado usando check_pc_status (online apenas se online === true e lastSeen < 90s).
@@ -3756,7 +3757,7 @@ export async function handleRequest(
   const callGroqWithFallback = async (
     fields: ValidatedClientFields,
   ): Promise<{ ok: true; data: Record<string, unknown> } | { ok: false; response: Response }> => {
-    const callGroq = (model: string, effortOverride?: string) =>
+    const callGroq = (model: string, effort = effectiveReasoningEffort, maxTokens = fields.max_tokens) =>
       fetcher(GROQ_CHAT_URL, {
         method: 'POST',
         headers: {
@@ -3764,18 +3765,20 @@ export async function handleRequest(
           'Content-Type': 'application/json',
         },
         body: JSON.stringify(
-          buildGroqBody(fields, model, effortOverride ?? effectiveReasoningEffort),
+          buildGroqBody({ ...fields, max_tokens: maxTokens }, model, effort),
         ),
       })
 
-    let upstreamRes = await callGroq(primaryModel)
+    let model = primaryModel
+    let upstreamRes = await callGroq(model)
     if (
       !upstreamRes.ok &&
       fallbackModel &&
       fallbackModel !== primaryModel &&
       (await shouldRetryWithFallback(upstreamRes))
     ) {
-      upstreamRes = await callGroq(fallbackModel)
+      model = fallbackModel
+      upstreamRes = await callGroq(model)
     }
 
     if (!upstreamRes.ok) {
@@ -3809,27 +3812,36 @@ export async function handleRequest(
       }
     }
 
-    let data = (await upstreamRes.json()) as Record<string, unknown>
-    // Se gpt-oss esgotar max_tokens no raciocínio interno e devolver content vazio sem tool_calls, refaz com reasoning_effort="low"
-    const firstChoice = Array.isArray((data as any)?.choices) ? (data as any).choices[0] : undefined
-    const msgContent =
-      typeof firstChoice?.message?.content === 'string' ? firstChoice.message.content.trim() : ''
-    const hasToolCalls =
-      Array.isArray(firstChoice?.message?.tool_calls) && firstChoice.message.tool_calls.length > 0
-    const usedEffort = (effectiveReasoningEffort ?? DEFAULT_REASONING_EFFORT).trim().toLowerCase()
-    if (
-      isGptOssModel(primaryModel) &&
-      firstChoice?.finish_reason === 'length' &&
-      !msgContent &&
-      !hasToolCalls &&
-      usedEffort !== 'low'
-    ) {
-      const retryRes = await callGroq(primaryModel, 'low')
-      if (retryRes.ok) {
-        data = (await retryRes.json()) as Record<string, unknown>
+    const data = (await upstreamRes.json()) as Record<string, unknown>
+    const choice = Array.isArray(data.choices) ? data.choices[0] : undefined
+    if (choice?.finish_reason !== 'length') return { ok: true, data }
+
+    // Refaça só a geração interrompida, com o mesmo histórico e resultados das ferramentas.
+    const retryEffort = isGptOssModel(model) ? 'low' : effectiveReasoningEffort
+    const retryMaxTokens =
+      fields.max_tokens === DEFAULT_MAX_TOKENS ? CHAT_RECOVERY_MAX_TOKENS : fields.max_tokens
+    if (retryMaxTokens > fields.max_tokens || retryEffort !== effectiveReasoningEffort) {
+      const retryRes = await callGroq(model, retryEffort, retryMaxTokens).catch(() => null)
+      const retryData = retryRes?.ok ? await retryRes.json().catch(() => null) : null
+      const retryChoice = Array.isArray(retryData?.choices) ? retryData.choices[0] : undefined
+      const retryMessage = retryChoice?.message
+      const hasText = typeof retryMessage?.content === 'string' && retryMessage.content.trim().length > 0
+      const hasTools = Array.isArray(retryMessage?.tool_calls) && retryMessage.tool_calls.length > 0
+      if (retryChoice?.finish_reason !== 'length' && (hasText || hasTools)) {
+        return { ok: true, data: retryData }
       }
     }
-    return { ok: true, data }
+    return {
+      ok: false,
+      response: jsonResponse(
+        502,
+        {
+          code: 'chat_output_limit',
+          error: 'error: o assistente atingiu o limite de geração. Tente pedir uma resposta mais curta.',
+        },
+        origin,
+      ),
+    }
   }
 
   let effectiveTools = validatedFields.tools
@@ -3841,12 +3853,6 @@ export async function handleRequest(
         m?.role === 'system' &&
         typeof m?.content === 'string' &&
         m.content.includes('dispatch_pc_task'),
-    )
-    const hasDadosEsInstruction = workingMessages.some(
-      (m) =>
-        m?.role === 'system' &&
-        typeof m?.content === 'string' &&
-        m.content.includes('search_dados_es'),
     )
     if (!hasAgentInstruction) {
       const existingSystemIdx = workingMessages.findIndex((m) => m?.role === 'system')
@@ -3861,14 +3867,9 @@ export async function handleRequest(
           content: WORKER_AGENT_SYSTEM_INSTRUCTION,
         })
       }
-    } else if (!hasDadosEsInstruction) {
-      const existingSystemIdx = workingMessages.findIndex((m) => m?.role === 'system')
-      if (existingSystemIdx >= 0 && typeof workingMessages[existingSystemIdx]?.content === 'string') {
-        workingMessages[existingSystemIdx] = {
-          ...workingMessages[existingSystemIdx],
-          content: `${workingMessages[existingSystemIdx].content}\n\n${DADOS_ES_SYSTEM_INSTRUCTION}`,
-        }
-      }
+    } else {
+      const systemMessage = workingMessages.find((m) => m?.role === 'system' && typeof m.content === 'string')
+      systemMessage.content += `\n\n${DADOS_ES_SYSTEM_INSTRUCTION}`
     }
 
     if (validatedFields.tools === undefined) {

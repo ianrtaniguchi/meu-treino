@@ -113,25 +113,29 @@ export function isAllowedEsGovResourceUrl(rawUrl: string): URL | null {
   return parsed
 }
 
-function normalizeResourceSummary(raw: Record<string, any>) {
+function normalizeResourceSummary(raw: Record<string, any>, datasetUrl: string) {
+  const resourceId = String(raw.id ?? '')
   return {
-    resource_id: String(raw.id ?? ''),
+    resource_id: resourceId,
     name: truncateText(raw.name || raw.description || 'Recurso sem nome', 120),
     description: truncateText(raw.description ?? '', 160),
     format: String(raw.format ?? '').trim().toUpperCase() || 'DESCONHECIDO',
     datastore_active: Boolean(raw.datastore_active),
     last_modified: raw.last_modified || raw.created || null,
     url: typeof raw.url === 'string' ? raw.url.trim() : '',
+    portal_url: resourceId ? `${datasetUrl}/resource/${encodeURIComponent(resourceId)}` : datasetUrl,
   }
 }
 
 function normalizeDatasetSummary(raw: Record<string, any>, maxResources: number) {
   const slug = String(raw.name ?? '').trim()
+  const datasetId = slug || String(raw.id ?? '').trim()
+  const portalUrl = datasetId ? `${DADOS_ES_BASE_URL}/dataset/${encodeURIComponent(datasetId)}` : DADOS_ES_BASE_URL
   const resources = Array.isArray(raw.resources)
     ? raw.resources
         .filter((r): r is Record<string, any> => Boolean(r && typeof r === 'object'))
         .slice(0, maxResources)
-        .map(normalizeResourceSummary)
+        .map((resource: Record<string, any>) => normalizeResourceSummary(resource, portalUrl))
     : []
   const totalResources = Array.isArray(raw.resources) ? raw.resources.length : 0
 
@@ -155,7 +159,7 @@ function normalizeDatasetSummary(raw: Record<string, any>, maxResources: number)
           .slice(0, 10)
       : [],
     metadata_modified: raw.metadata_modified || null,
-    portal_url: slug ? `${DADOS_ES_BASE_URL}/dataset/${encodeURIComponent(slug)}` : DADOS_ES_BASE_URL,
+    portal_url: portalUrl,
     total_resources: totalResources,
     resources,
   }
@@ -176,7 +180,9 @@ export async function searchDadosEs(
   const fetcher = deps.fetcher ?? fetch
   const nowMs = deps.nowMs ?? Date.now()
 
-  const datasetId = typeof args.dataset_id === 'string' ? args.dataset_id.trim() : ''
+  const datasetInput = typeof args.dataset_id === 'string' ? args.dataset_id.trim() : ''
+  const datasetId =
+    datasetInput.match(/^https?:\/\/dados\.es\.gov\.br\/dataset\/([\w-]+)(?=[/?#]|$)/i)?.[1] ?? datasetInput
   if (datasetId) {
     const cacheKey = `show:${datasetId.toLowerCase()}`
     const cached = getCached(cacheKey, nowMs)
@@ -322,11 +328,6 @@ async function readBoundedBytes(
       }
       chunks.push(value)
       total += value.byteLength
-      if (total >= maxBytes) {
-        truncated = true
-        await reader.cancel().catch(() => {})
-        break
-      }
     }
   } finally {
     try {
@@ -381,11 +382,11 @@ function detectCsvDelimiter(headerLine: string): string {
   return best
 }
 
-function parseCsvRows(text: string, maxRowsToParse = 2_500): { fields: string[]; records: Record<string, string>[] } {
+function parseCsvRows(text: string, includeLastRow: boolean, maxRowsToParse = 2_500) {
   const normalized = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n')
   const firstNewline = normalized.indexOf('\n')
   const headerSample = firstNewline >= 0 ? normalized.slice(0, firstNewline) : normalized
-  if (!headerSample.trim()) return { fields: [], records: [] }
+  if (!headerSample.trim()) return { fields: [], records: [], rowLimitReached: false }
 
   const delimiter = detectCsvDelimiter(headerSample)
   const rows: string[][] = []
@@ -419,27 +420,27 @@ function parseCsvRows(text: string, maxRowsToParse = 2_500): { fields: string[];
       currentCell = ''
       if (currentRow.some((cell) => cell.length > 0)) {
         rows.push(currentRow)
-        if (rows.length > maxRowsToParse + 1) break
       }
       currentRow = []
+      if (rows.length > maxRowsToParse + 1) break
     } else {
       currentCell += ch
     }
   }
 
-  if (!inQuotes && (currentCell.trim().length > 0 || currentRow.length > 0)) {
+  if (includeLastRow && !inQuotes && (currentCell.trim().length > 0 || currentRow.length > 0)) {
     currentRow.push(currentCell.trim())
     if (currentRow.some((cell) => cell.length > 0)) {
       rows.push(currentRow)
     }
   }
 
-  if (rows.length === 0) return { fields: [], records: [] }
+  if (rows.length === 0) return { fields: [], records: [], rowLimitReached: false }
   const rawHeaders = rows[0]
   const fields = rawHeaders.map((h, idx) => h || `col_${idx + 1}`)
   const records: Record<string, string>[] = []
 
-  for (let r = 1; r < rows.length; r++) {
+  for (let r = 1; r < rows.length && r <= maxRowsToParse; r++) {
     const row = rows[r]
     const obj: Record<string, string> = {}
     for (let c = 0; c < fields.length; c++) {
@@ -448,7 +449,7 @@ function parseCsvRows(text: string, maxRowsToParse = 2_500): { fields: string[];
     records.push(obj)
   }
 
-  return { fields, records }
+  return { fields, records, rowLimitReached: rows.length > maxRowsToParse + 1 }
 }
 
 function filterTabularRecords(
@@ -568,7 +569,8 @@ export async function queryDadosEsResource(
       portal: DADOS_ES_BASE_URL,
       source: 'ckan_datastore',
       resource_id: resourceId,
-      total: Number(dsBody.result.total) || records.length,
+      total: dsBody.result.total ?? null,
+      total_is_estimated: dsBody.result.total_was_estimated === true,
       offset,
       limit,
       returned: records.length,
@@ -655,10 +657,13 @@ export async function queryDadosEsResource(
   }
 
   const { bytes, truncated } = await readBoundedBytes(fileRes, MAX_FALLBACK_DOWNLOAD_BYTES)
-  let decoded = decodeSmartText(bytes)
+  const range = fileRes.headers.get('Content-Range')?.match(/^bytes 0-(\d+)\/(\d+)$/i)
+  const partialDownload =
+    truncated || (fileRes.status === 206 && (!range || Number(range[1]) + 1 < Number(range[2])))
+  const decoded = decodeSmartText(bytes)
 
   if (isJsonLike) {
-    if (truncated) {
+    if (partialDownload) {
       return {
         ok: false,
         portal: DADOS_ES_BASE_URL,
@@ -666,8 +671,7 @@ export async function queryDadosEsResource(
         datastore_active: false,
         format: format || 'JSON',
         download_url: safeUrl.toString(),
-        message:
-          'Arquivo JSON acima de 256 KB sem DataStore ativo; verifique se há versão CSV no conjunto ou forneça o link oficial.',
+        message: 'O download trouxe apenas parte do JSON. Verifique se há uma versão CSV ou DataStore no conjunto.',
       }
     }
     try {
@@ -718,15 +722,7 @@ export async function queryDadosEsResource(
     }
   }
 
-  // Para CSV truncado em 256 KB, descarta a última linha incompleta
-  if (truncated) {
-    const lastNl = decoded.lastIndexOf('\n')
-    if (lastNl > 0) {
-      decoded = decoded.slice(0, lastNl)
-    }
-  }
-
-  const parsedCsv = parseCsvRows(decoded)
+  const parsedCsv = parseCsvRows(decoded, !partialDownload)
   const filtered = filterTabularRecords(parsedCsv.records, q, filters)
   const sliced = filtered
     .slice(offset, offset + limit)
@@ -736,7 +732,8 @@ export async function queryDadosEsResource(
     ok: true,
     portal: DADOS_ES_BASE_URL,
     source: 'direct_csv_download',
-    partial_sample_256kb: truncated || fileRes.status === 206,
+    partial_sample_256kb: partialDownload,
+    partial_sample: partialDownload || parsedCsv.rowLimitReached,
     resource_id: resourceId,
     name: truncateText(meta.name ?? '', 120),
     download_url: safeUrl.toString(),

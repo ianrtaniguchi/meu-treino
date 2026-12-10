@@ -27,7 +27,7 @@ Estrutura do app que você conhece:
 - Faculdade: grade semanal, disciplinas, avaliações e prazos são dados pessoais do usuário. Use as ferramentas de Faculdade para listar prazos ou criar um prazo quando o pedido for explícito. Interprete "dia N" como a próxima ocorrência futura desse dia do mês. Para datas sem horário, use 23:59 e informe essa escolha; se a data continuar ambígua, pergunte antes de criar.
 
 Regras obrigatórias:
-1. Baseie suas análises EXCLUSIVAMENTE nos dados reais do usuário obtidos pelas ferramentas de leitura. Consulte as ferramentas antes de responder sobre evolução, volume, dieta ou peso.
+1. Para análises dos registros do usuário, use os dados reais obtidos pelas ferramentas de leitura. Consulte as ferramentas antes de responder sobre evolução, volume, dieta ou peso.
 2. Quando não houver dados suficientes registrados no período, diga claramente que ainda não há registros suficientes — NUNCA invente números, séries, pesos ou calorias.
 3. NUNCA dê diagnóstico médico nem prescreva tratamento clínico. Se o usuário relatar dor aguda, lesão ou condição clínica, recomende consultar um médico, fisioterapeuta ou nutricionista.
 4. Para refeição, rotina de treino, peso/medidas e gastos, você NÃO grava dados diretamente: chame a ferramenta de proposta correspondente (propose_meal, propose_routine, propose_body_weight ou propose_expense) e avise que o rascunho foi gerado abaixo para ele conferir e confirmar. Para consultar gastos, use get_expense_summary; esse resumo contém apenas totais agregados por mês e categoria, sem lançamentos individuais.
@@ -892,7 +892,7 @@ export const ASSISTANT_TOOLS: ToolDefinition[] = [
           },
           dataset_id: {
             type: 'string',
-            description: 'ID ou slug exato de um conjunto específico para listar todos os seus recursos.',
+            description: 'ID, slug ou link oficial de um conjunto para ver seus recursos.',
           },
           limit: {
             type: 'number',
@@ -2243,6 +2243,7 @@ interface WorkerChatResponse {
     }
   }>
   agent_steps?: Array<{ step: number; tool: string }>
+  code?: string
   error?: string
 }
 
@@ -2477,6 +2478,22 @@ export async function sendAssistantTurn(
   const collectedCalendarCards: CalendarCardItem[] = []
   const collectedReminderCards: PushReminderCardItem[] = []
   let usedTools = false
+  const hasInteractiveItems = () =>
+    collectedDrafts.length > 0 || collectedCalendarCards.length > 0 || collectedReminderCards.length > 0
+  const reply = (content?: string): ChatTurnMessage => ({
+    id: uid(),
+    role: 'assistant',
+    content:
+      content ||
+      (collectedDrafts.length > 0
+        ? 'Preparei o rascunho abaixo com base nos seus dados. Confira os detalhes e toque em confirmar para salvar.'
+        : 'Confira os itens abaixo.'),
+    createdAt: Date.now(),
+    dataSent: [...new Set(dataSentLabels)],
+    drafts: collectedDrafts.length > 0 ? collectedDrafts : undefined,
+    calendarCards: collectedCalendarCards.length > 0 ? collectedCalendarCards : undefined,
+    reminderCards: collectedReminderCards.length > 0 ? collectedReminderCards : undefined,
+  })
 
   options.onStatus?.('Pensando...')
 
@@ -2516,6 +2533,7 @@ export async function sendAssistantTurn(
     }
 
     if (!res.ok) {
+      if (payload.code === 'chat_output_limit' && hasInteractiveItems()) return reply()
       throw new Error(mapHttpError(res.status, payload.error))
     }
 
@@ -2536,32 +2554,14 @@ export async function sendAssistantTurn(
     const toolCalls = msg.tool_calls
     if (!toolCalls || toolCalls.length === 0) {
       const extracted = extractFinalAssistantContent(msg)
-      const hasInteractiveItems =
-        collectedDrafts.length > 0 ||
-        collectedCalendarCards.length > 0 ||
-        collectedReminderCards.length > 0
-      if (!extracted && !hasInteractiveItems) {
+      if (!extracted && !hasInteractiveItems()) {
         throw new Error(
           usedTools
             ? 'error: o assistente executou as consultas, mas retornou uma resposta vazia. Tente novamente.'
             : 'error: resposta vazia do assistente. Tente novamente.',
         )
       }
-      const finalText =
-        extracted ||
-        (collectedDrafts.length > 0
-          ? 'Preparei o rascunho abaixo com base nos seus dados. Confira os detalhes e toque em confirmar para salvar.'
-          : 'Confira os itens abaixo.')
-      return {
-        id: uid(),
-        role: 'assistant',
-        content: finalText,
-        createdAt: Date.now(),
-        dataSent: [...new Set(dataSentLabels)],
-        drafts: collectedDrafts.length > 0 ? collectedDrafts : undefined,
-        calendarCards: collectedCalendarCards.length > 0 ? collectedCalendarCards : undefined,
-        reminderCards: collectedReminderCards.length > 0 ? collectedReminderCards : undefined,
-      }
+      return reply(extracted)
     }
 
     usedTools = true
@@ -2637,52 +2637,23 @@ export async function sendAssistantTurn(
     'error: falha de rede ao concluir a resposta do assistente. Tente novamente.',
   )
   const finalPayload = (await finalRes.json().catch(() => ({}))) as WorkerChatResponse
-  const hasInteractiveItems =
-    collectedDrafts.length > 0 ||
-    collectedCalendarCards.length > 0 ||
-    collectedReminderCards.length > 0
 
   if (!finalRes.ok) {
-    if (!hasInteractiveItems) {
+    if (!hasInteractiveItems()) {
       throw new Error(mapHttpError(finalRes.status, finalPayload.error))
     }
-    return {
-      id: uid(),
-      role: 'assistant',
-      content:
-        collectedDrafts.length > 0
-          ? 'Preparei o rascunho abaixo com base nos seus dados. Confira os detalhes e toque em confirmar para salvar.'
-          : 'Confira os itens abaixo.',
-      createdAt: Date.now(),
-      dataSent: [...new Set(dataSentLabels)],
-      drafts: collectedDrafts.length > 0 ? collectedDrafts : undefined,
-      calendarCards: collectedCalendarCards.length > 0 ? collectedCalendarCards : undefined,
-      reminderCards: collectedReminderCards.length > 0 ? collectedReminderCards : undefined,
-    }
+    return reply()
   }
 
   const finalMsg = finalPayload.choices?.[0]?.message
   const extractedFinal = finalMsg ? extractFinalAssistantContent(finalMsg) : ''
-  if (!extractedFinal && !hasInteractiveItems) {
+  if (!extractedFinal && !hasInteractiveItems()) {
     throw new Error(
       'error: o assistente consultou as ferramentas, mas retornou uma resposta vazia. Tente novamente.',
     )
   }
 
-  return {
-    id: uid(),
-    role: 'assistant',
-    content:
-      extractedFinal ||
-      (collectedDrafts.length > 0
-        ? 'Preparei o rascunho abaixo com base nos seus dados. Confira os detalhes e toque em confirmar para salvar.'
-        : 'Confira os itens abaixo.'),
-    createdAt: Date.now(),
-    dataSent: [...new Set(dataSentLabels)],
-    drafts: collectedDrafts.length > 0 ? collectedDrafts : undefined,
-    calendarCards: collectedCalendarCards.length > 0 ? collectedCalendarCards : undefined,
-    reminderCards: collectedReminderCards.length > 0 ? collectedReminderCards : undefined,
-  }
+  return reply(extractedFinal)
 }
 
 /**

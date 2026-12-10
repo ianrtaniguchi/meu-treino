@@ -135,11 +135,14 @@ describe('Portal de Dados Abertos do ES (dados.es.gov.br) + Resiliência gpt-oss
     expect((searchOut.datasets as any[])[0].resources[0].resource_id).toBe('res-ds-1')
 
     const detailOut = await searchDadosEs(
-      { dataset_id: 'ceturb-gvbus' },
+      { dataset_id: 'https://dados.es.gov.br/dataset/ceturb-gvbus?view=all' },
       { fetcher: mockFetch, nowMs: 2_000 },
     )
     expect(detailOut.ok).toBe(true)
     expect((detailOut.dataset as any).portal_url).toBe('https://dados.es.gov.br/dataset/ceturb-gvbus')
+    expect((detailOut.dataset as any).resources[0].portal_url).toBe(
+      'https://dados.es.gov.br/dataset/ceturb-gvbus/resource/res-ds-1',
+    )
   })
 
   it('consulta DataStore ativo e faz fallback seguro de CSV (UTF-8 e Latin-1) quando DataStore está inativo', async () => {
@@ -158,6 +161,7 @@ describe('Portal de Dados Abertos do ES (dados.es.gov.br) + Resiliência gpt-oss
             success: true,
             result: {
               total: 2,
+              total_was_estimated: true,
               fields: [{ id: '_id' }, { id: 'linha' }, { id: 'passageiros' }, { id: '_full_count' }],
               records: [
                 { _id: 1, linha: '501', passageiros: 18400, _full_count: 2 },
@@ -201,6 +205,7 @@ describe('Portal de Dados Abertos do ES (dados.es.gov.br) + Resiliência gpt-oss
     )
     expect(dsOut.ok).toBe(true)
     expect(dsOut.source).toBe('ckan_datastore')
+    expect(dsOut.total_is_estimated).toBe(true)
     expect(dsOut.fields).toEqual(['_id', 'linha', 'passageiros'])
     expect((dsOut.records as any[])[0]).toEqual({ _id: 1, linha: '501', passageiros: 18400 })
 
@@ -233,7 +238,35 @@ describe('Portal de Dados Abertos do ES (dados.es.gov.br) + Resiliência gpt-oss
     expect(isAllowedEsGovResourceUrl('file:///etc/passwd')).toBeNull()
   })
 
-  it('executa search_dados_es no loop multi-step do /chat e recupera resposta vazia por finish_reason="length" no gpt-oss', async () => {
+  it('só usa linhas completas de um CSV recebido em uma resposta parcial', async () => {
+    const csvUrl = 'https://dados.es.gov.br/recurso.csv'
+    const fragment = 'Municipio;Escola\nSerra;Escola A\nVitoria;Escola B'
+    const fetcher: typeof fetch = async (input) => {
+      const url = String(input)
+      if (url.includes('/datastore_search?')) return new Response(null, { status: 404 })
+      if (url.includes('/resource_show?')) {
+        return Response.json({ success: true, result: { format: 'CSV', url: csvUrl } })
+      }
+      if (url === csvUrl) {
+        return new Response(fragment, {
+          status: 206,
+          headers: { 'Content-Range': `bytes 0-${fragment.length - 1}/${fragment.length + 100}` },
+        })
+      }
+      throw new Error(`URL inesperada: ${url}`)
+    }
+
+    const output = await queryDadosEsResource({ resource_id: 'res-csv' }, { fetcher })
+    expect(output.partial_sample_256kb).toBe(true)
+    expect(output.records).toEqual([{ Municipio: 'Serra', Escola: 'Escola A' }])
+  })
+
+  it.each([
+    { personaId: 'jarvis', initialEffort: 'medium', cutText: '', retryFinishes: true },
+    { personaId: 'jarvis', initialEffort: 'medium', cutText: 'Fonte: [Despesas', retryFinishes: true },
+    { personaId: 'tatico', initialEffort: 'low', cutText: 'Fonte: [Despesas', retryFinishes: true },
+    { personaId: 'tatico', initialEffort: 'low', cutText: 'Fonte: [Despesas', retryFinishes: false },
+  ])('recupera resposta de $personaId cortada no limite após consultar dados do ES (retry termina: $retryFinishes)', async ({ personaId, initialEffort, cutText, retryFinishes }) => {
     const { token, jwks } = await createTestJwtFixture()
     const env: Env = {
       GROQ_API_KEY: 'gsk_test_valid_groq_secret_key_1234567890',
@@ -313,7 +346,6 @@ describe('Portal de Dados Abertos do ES (dados.es.gov.br) + Resiliência gpt-oss
         }
 
         if (groqTurn === 2) {
-          // 2º turno: simula esgotamento de tokens no raciocínio (finish_reason: "length" e content vazio)
           return new Response(
             JSON.stringify({
               choices: [
@@ -321,7 +353,7 @@ describe('Portal de Dados Abertos do ES (dados.es.gov.br) + Resiliência gpt-oss
                   finish_reason: 'length',
                   message: {
                     role: 'assistant',
-                    content: '',
+                    content: cutText,
                     reasoning: 'pensamento longo demais...',
                   },
                 },
@@ -336,10 +368,12 @@ describe('Portal de Dados Abertos do ES (dados.es.gov.br) + Resiliência gpt-oss
           JSON.stringify({
             choices: [
               {
-                finish_reason: 'stop',
+                finish_reason: retryFinishes ? 'stop' : 'length',
                 message: {
                   role: 'assistant',
-                  content: 'Encontrei o conjunto **Despesas Orçamentárias do Estado do ES** (SEFAZ-ES) em dados.es.gov.br.',
+                  content: retryFinishes
+                    ? 'Encontrei o conjunto **Despesas Orçamentárias do Estado do ES** (SEFAZ-ES) em dados.es.gov.br.'
+                    : cutText,
                 },
               },
             ],
@@ -358,6 +392,7 @@ describe('Portal de Dados Abertos do ES (dados.es.gov.br) + Resiliência gpt-oss
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
+        persona_id: personaId,
         messages: [
           // Simula cliente com prompt legado que já tinha dispatch_pc_task mas ainda não tinha search_dados_es
           { role: 'system', content: 'Sistema base com dispatch_pc_task habilitado.' },
@@ -367,17 +402,27 @@ describe('Portal de Dados Abertos do ES (dados.es.gov.br) + Resiliência gpt-oss
     })
 
     const res = await handleRequest(req, env, { fetcher: mockFetch })
-    expect(res.status).toBe(200)
     const json = (await res.json()) as Record<string, any>
 
-    expect(json.choices[0].message.content).toContain('Despesas Orçamentárias do Estado do ES')
-    expect(json.agent_steps).toHaveLength(1)
-    expect(json.agent_steps[0].tool).toBe('search_dados_es')
+    if (retryFinishes) {
+      expect(res.status).toBe(200)
+      expect(json.choices[0].message.content).toContain('Despesas Orçamentárias do Estado do ES')
+      expect(json.choices[0].message).not.toHaveProperty('reasoning')
+      expect(json.agent_steps).toHaveLength(1)
+      expect(json.agent_steps[0].tool).toBe('search_dados_es')
+    } else {
+      expect(res.status).toBe(502)
+      expect(json.code).toBe('chat_output_limit')
+      expect(json.error).toContain('limite de geração')
+      expect(json).not.toHaveProperty('choices')
+    }
 
-    // Garante que a instrução de dados.es.gov.br foi injetada e o retry usou reasoning_effort="low"
     expect(groqBodies[0].messages[0].content).toContain('https://dados.es.gov.br/')
-    expect(groqBodies[1].reasoning_effort).toBe('medium')
+    expect(groqBodies[1].reasoning_effort).toBe(initialEffort)
     expect(groqBodies[2].reasoning_effort).toBe('low')
+    expect(groqBodies[2].max_tokens).toBeGreaterThan(groqBodies[1].max_tokens)
+    expect(groqBodies[2].messages).toEqual(groqBodies[1].messages)
+    expect(mockFetch.mock.calls.filter(([url]) => String(url).includes('/package_search?'))).toHaveLength(1)
   })
 
   it('humaniza expressões LaTeX no sanitizeTtsText do Worker', () => {
