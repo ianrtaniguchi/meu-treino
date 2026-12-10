@@ -640,6 +640,28 @@ describe('Cloudflare Worker Proxy (/chat)', () => {
     expect(resOpt.headers.get('Access-Control-Allow-Origin')).toBe(ALLOWED_ORIGIN)
   })
 
+  it('mantém a credencial de serviço restrita ao Hub e preserva CORS e métodos', async () => {
+    const key = 'chave-sintetica-do-teste'
+    const env = { ...makeBaseEnv(), HUB_SERVICE_KEY: key }
+    const fetcher = createMockFetcher()
+    const run = (path: string, method: string, origin: string, value = key) => handleRequest(
+      new Request(`https://worker.example.com${path}`, {
+        method,
+        headers: { Origin: origin, 'X-Hub-Service-Key': value },
+      }),
+      env,
+      { fetcher, nowMs },
+    )
+
+    const externalOrigin = 'https://externo.example.com'
+    const hub = await run('/hub/tree', 'GET', externalOrigin)
+    expect(hub.status).toBe(502) // fixture sem repositório configurado
+    expect(hub.headers.get('Access-Control-Allow-Origin')).toBeNull()
+    expect((await run('/hub/tree', 'POST', ALLOWED_ORIGIN)).status).toBe(405)
+    expect((await run('/hub/tree', 'GET', ALLOWED_ORIGIN, 'incorreta')).status).toBe(401)
+    expect((await run('/chat', 'POST', ALLOWED_ORIGIN)).status).toBe(401)
+  })
+
   it('recusa token inválido ou malformado com 401', async () => {
     const env = makeBaseEnv()
     const fetcher = createMockFetcher()

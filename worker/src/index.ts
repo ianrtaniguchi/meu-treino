@@ -3120,20 +3120,22 @@ export async function handleRequest(
     hubSvcExpected.length >= 16 &&
     hubSvcHeader === hubSvcExpected
 
-  // Bloqueia origens não autorizadas em qualquer requisição
+  const responseOrigin = originAllowed ? origin : null
+
+  // O serviço do Hub não depende de uma origem do navegador.
   if (!isHubServiceBypass && (!originAllowed || !origin)) {
     return jsonResponse(403, { error: 'error: origem não permitida pelo CORS.' })
   }
 
   // Rotas públicas de proxy com cache da Ceturb-ES (/ceturb/lines, /ceturb/schedules, /ceturb/schedules/bulk, /ceturb/aquaviario, /ceturb/itinerary, /ceturb/integrations, /ceturb/fares, /ceturb/sitrip)
-  if (url.pathname.startsWith('/ceturb/')) {
+  if (origin && url.pathname.startsWith('/ceturb/')) {
     return handleCeturbProxyRequest(url, request, buildCorsHeaders(origin), {
       fetcher,
       nowMs,
       env,
     })
   }
-  if (url.pathname.startsWith('/geocontrol/')) {
+  if (origin && url.pathname.startsWith('/geocontrol/')) {
     return handleGeocontrolProxyRequest(url, request, buildCorsHeaders(origin), { fetcher, nowMs })
   }
 
@@ -3170,41 +3172,40 @@ export async function handleRequest(
     !isQAcademicoLogin &&
     !isQAcademicoSync
   ) {
-    return jsonResponse(404, { error: 'error: rota não encontrada.' }, origin)
+    return jsonResponse(404, { error: 'error: rota não encontrada.' }, responseOrigin)
   }
 
   if (isIfesStatus || isPersonas || isHubTree) {
     if (request.method !== 'GET') {
-      return jsonResponse(405, { error: 'error: método não permitido (use GET).' }, origin)
+      return jsonResponse(405, { error: 'error: método não permitido (use GET).' }, responseOrigin)
     }
   } else if (isHubFile) {
     if (request.method !== 'GET' && request.method !== 'PUT' && request.method !== 'DELETE') {
-      return jsonResponse(405, { error: 'error: método não permitido (use GET, PUT ou DELETE).' }, origin)
+      return jsonResponse(405, { error: 'error: método não permitido (use GET, PUT ou DELETE).' }, responseOrigin)
     }
   } else if (request.method !== 'POST') {
-    return jsonResponse(405, { error: 'error: método não permitido (use POST).' }, origin)
+    return jsonResponse(405, { error: 'error: método não permitido (use POST).' }, responseOrigin)
   }
 
+  const authHeader = request.headers.get('Authorization') ?? ''
+  const userIdToken = authHeader.match(/^Bearer\s+([^\s]+)$/i)?.[1]
   let userUid = 'hub-service'
   let jwtPayload: FirebaseJwtPayload | null = null
   if (!isHubServiceBypass) {
     // Validação do cabeçalho Authorization: Bearer <token>
-    const authHeader = request.headers.get('Authorization') ?? ''
-    const match = authHeader.match(/^Bearer\s+([^\s]+)$/i)
-    if (!match) {
-      return jsonResponse(401, { error: 'error: token de autenticação ausente.' }, origin)
+    if (!userIdToken) {
+      return jsonResponse(401, { error: 'error: token de autenticação ausente.' }, responseOrigin)
     }
-    const userIdToken = match[1]
 
     const projectId = (env.FIREBASE_PROJECT_ID ?? 'meu-treino-2007').trim() || 'meu-treino-2007'
     try {
       jwtPayload = await verifyFirebaseIdToken(userIdToken, projectId, fetcher, nowMs)
     } catch {
-      return jsonResponse(401, { error: 'error: token de autenticação inválido ou expirado.' }, origin)
+      return jsonResponse(401, { error: 'error: token de autenticação inválido ou expirado.' }, responseOrigin)
     }
 
     if (!isUidAllowed(jwtPayload.sub, env)) {
-      return jsonResponse(403, { error: 'error: usuário não autorizado para este assistente.' }, origin)
+      return jsonResponse(403, { error: 'error: usuário não autorizado para este assistente.' }, responseOrigin)
     }
     userUid = jwtPayload.sub
   }
@@ -3215,8 +3216,59 @@ export async function handleRequest(
     return jsonResponse(
       429,
       { error: 'error: limite de requisições por minuto atingido. Aguarde um instante.' },
-      origin,
+      responseOrigin,
     )
+  }
+
+  if (isHubTree || isHubFile) {
+    if (!isHubServiceBypass && (!jwtPayload || !isOwnerUid(jwtPayload.sub, env))) {
+      return jsonResponse(403, { error: 'error: acesso ao hub-ia restrito ao proprietário.' }, responseOrigin)
+    }
+    if (isHubTree) {
+      const treeRes = await listHubNotesTree(env, { fetcher })
+      return jsonResponse(treeRes.ok ? 200 : 502, treeRes, responseOrigin)
+    }
+    if (request.method === 'GET') {
+      const filePath = url.searchParams.get('path') ?? ''
+      const readRes = await readHubNoteFile(filePath, env, { fetcher })
+      return jsonResponse(readRes.ok ? 200 : 400, readRes, responseOrigin)
+    }
+    const rawBuf = await request.arrayBuffer()
+    if (rawBuf.byteLength > 256 * 1024) {
+      return jsonResponse(413, { error: 'error: nota excede 256 KB.' }, responseOrigin)
+    }
+    let bodyJson: Record<string, unknown> = {}
+    try {
+      bodyJson = JSON.parse(new TextDecoder().decode(rawBuf)) as Record<string, unknown>
+    } catch {
+      return jsonResponse(400, { error: 'error: JSON inválido.' }, responseOrigin)
+    }
+    if (request.method === 'PUT') {
+      const writeRes = await writeHubNoteFile(
+        {
+          path: String(bodyJson.path ?? ''),
+          content: String(bodyJson.content ?? ''),
+          sha: typeof bodyJson.sha === 'string' ? bodyJson.sha : undefined,
+          message: typeof bodyJson.message === 'string' ? bodyJson.message : undefined,
+        },
+        env,
+        { fetcher },
+      )
+      return jsonResponse(writeRes.ok ? 200 : 400, writeRes, responseOrigin)
+    }
+    const delRes = await deleteHubNoteFile(
+      {
+        path: String(bodyJson.path ?? ''),
+        sha: String(bodyJson.sha ?? ''),
+      },
+      env,
+      { fetcher },
+    )
+    return jsonResponse(delRes.ok ? 200 : 400, delRes, responseOrigin)
+  }
+
+  if (!origin || !jwtPayload?.sub || !userIdToken) {
+    return jsonResponse(401, { error: 'error: autenticação de usuário necessária.' }, responseOrigin)
   }
 
   if (isMoodleToken) {
@@ -3246,7 +3298,7 @@ export async function handleRequest(
 
   if (isPushTest) {
     try {
-      const result = await sendTestPushToUserTokens(jwtPayload!.sub, env, { fetcher, nowMs })
+      const result = await sendTestPushToUserTokens(jwtPayload.sub, env, { fetcher, nowMs })
       return jsonResponse(200, result, origin)
     } catch (e) {
       return jsonResponse(503, { error: `error: ${(e as Error).message}` }, origin)
@@ -3326,53 +3378,6 @@ export async function handleRequest(
       quando_usar: p.quando_usar,
     }))
     return jsonResponse(200, { personas, source: hubCtx.source }, origin)
-  }
-
-  if (isHubTree || isHubFile) {
-    if (!isHubServiceBypass && !isOwnerUid(jwtPayload!.sub, env)) {
-      return jsonResponse(403, { error: 'error: acesso ao hub-ia restrito ao proprietário.' }, origin)
-    }
-    if (isHubTree) {
-      const treeRes = await listHubNotesTree(env, { fetcher })
-      return jsonResponse(treeRes.ok ? 200 : 502, treeRes, origin)
-    }
-    if (request.method === 'GET') {
-      const filePath = url.searchParams.get('path') ?? ''
-      const readRes = await readHubNoteFile(filePath, env, { fetcher })
-      return jsonResponse(readRes.ok ? 200 : 400, readRes, origin)
-    }
-    const rawBuf = await request.arrayBuffer()
-    if (rawBuf.byteLength > 256 * 1024) {
-      return jsonResponse(413, { error: 'error: nota excede 256 KB.' }, origin)
-    }
-    let bodyJson: Record<string, unknown> = {}
-    try {
-      bodyJson = JSON.parse(new TextDecoder().decode(rawBuf)) as Record<string, unknown>
-    } catch {
-      return jsonResponse(400, { error: 'error: JSON inválido.' }, origin)
-    }
-    if (request.method === 'PUT') {
-      const writeRes = await writeHubNoteFile(
-        {
-          path: String(bodyJson.path ?? ''),
-          content: String(bodyJson.content ?? ''),
-          sha: typeof bodyJson.sha === 'string' ? bodyJson.sha : undefined,
-          message: typeof bodyJson.message === 'string' ? bodyJson.message : undefined,
-        },
-        env,
-        { fetcher },
-      )
-      return jsonResponse(writeRes.ok ? 200 : 400, writeRes, origin)
-    }
-    const delRes = await deleteHubNoteFile(
-      {
-        path: String(bodyJson.path ?? ''),
-        sha: String(bodyJson.sha ?? ''),
-      },
-      env,
-      { fetcher },
-    )
-    return jsonResponse(delRes.ok ? 200 : 400, delRes, origin)
   }
 
   if (isTts) {
