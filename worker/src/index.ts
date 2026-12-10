@@ -27,9 +27,12 @@ import {
   fetchHubIaContext,
   listHubNotesTree,
   readHubNoteFile,
+  readHubNoteForAssistant,
+  rememberHubFact,
   resetHubIaCachesForTest,
   resolvePersona,
   saveHubNote,
+  searchHubNotes,
   writeHubNoteFile,
 } from './hubIa'
 import { runDailyAutomationsCron } from './dailyAutomations'
@@ -59,6 +62,9 @@ export const AGENT_TOOL_NAMES = new Set([
   'get_pc_task_status',
   'delegate_github_task',
   'save_hub_note',
+  'remember_hub_fact',
+  'search_hub_notes',
+  'read_hub_note',
 ])
 const OWNER_ONLY_TOOL_NAMES = new Set([
   'propose_expense',
@@ -1760,15 +1766,105 @@ export const AGENT_TOOLS = [
       },
     },
   },
+  {
+    type: 'function',
+    function: {
+      name: 'save_hub_note',
+      description:
+        'Salva um roteiro de vídeo, nota rápida ou resposta estruturada em Markdown diretamente na pasta notas/ do repositório hub-ia.',
+      parameters: {
+        type: 'object',
+        properties: {
+          title: { type: 'string', description: 'Título da nota ou roteiro.' },
+          content: { type: 'string', description: 'Conteúdo em Markdown para salvar no arquivo.' },
+          category: { type: 'string', description: 'Categoria opcional (ex.: Roteiro, Estudo, Ideia).' },
+        },
+        required: ['title', 'content'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'remember_hub_fact',
+      description:
+        'Registra um novo fato, preferência, hábito, objetivo ou regra pessoal do Ian na memória viva do hub-ia (memoria.md ou preferencias.md) para lembrar em conversas futuras.',
+      parameters: {
+        type: 'object',
+        properties: {
+          fact: {
+            type: 'string',
+            description: 'Fato ou preferência objetiva para lembrar (ex.: "Prefere treinar calistenia à noite após 19h").',
+          },
+          category: {
+            type: 'string',
+            description: 'Categoria curta: preferencia, rotina, objetivo, projeto, saude, estudo ou aprendizado.',
+          },
+          target: {
+            type: 'string',
+            enum: ['memoria', 'preferencias'],
+            description: 'Arquivo alvo (padrão: memoria; use preferencias para preferências permanentes).',
+          },
+        },
+        required: ['fact'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'search_hub_notes',
+      description:
+        'Busca ou lista notas, projetos, estudos, planos e itens da inbox no repositório hub-ia.',
+      parameters: {
+        type: 'object',
+        properties: {
+          query: {
+            type: 'string',
+            description: 'Termo de busca opcional (procura no nome do arquivo e conteúdo). Se omitido, lista arquivos recentes.',
+          },
+          folder: {
+            type: 'string',
+            enum: ['notas', 'projetos', 'estudos', 'planos', 'inbox'],
+            description: 'Pasta específica para filtrar (opcional).',
+          },
+          limit: {
+            type: 'number',
+            description: 'Quantidade máxima de resultados (padrão 10, máx. 20).',
+          },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'read_hub_note',
+      description:
+        'Lê o conteúdo completo de uma nota, projeto, estudo, plano ou inbox.md do repositório hub-ia.',
+      parameters: {
+        type: 'object',
+        properties: {
+          path: {
+            type: 'string',
+            description: 'Caminho exato no hub-ia (ex.: "projetos/meu-treino.md", "inbox.md", "notas/2026-12-09-ideia.md").',
+          },
+        },
+        required: ['path'],
+      },
+    },
+  },
 ] as const
 
-const WORKER_AGENT_SYSTEM_INSTRUCTION = `Capacidades de Agente Autônomo (restritas ao OWNER_UID):
+const WORKER_AGENT_SYSTEM_INSTRUCTION = `Capacidades de Agente Autônomo e Memória Hub-IA (restritas ao OWNER_UID):
 - Você pode verificar se o PC Windows está ligado usando check_pc_status (online apenas se online === true e lastSeen < 90s).
 - Para executar comandos, tarefas de código no Antigravity (agy) ou ações na interface desktop (gui) no PC, use dispatch_pc_task.
 - Se a solicitação vier do celular (source: "mobile") e o PC estiver offline, dispatch_pc_task salvará como waiting_pc_power; avise o usuário que o PC está offline, oriente-o a ligar o PC e enviar CONTINUAR ou RETOMAR (ou ofereça delegate_github_task na nuvem).
 - Quando o usuário enviar "CONTINUAR", "RETOMAR" ou pedir para retomar tarefa pendente, chame resume_pc_task imediatamente.
 - Use get_pc_task_status para acompanhar logs, output ou erro de tarefas recentes.
-- Para tarefas executáveis na nuvem mesmo com o PC desligado, use delegate_github_task.`
+- Para tarefas executáveis na nuvem mesmo com o PC desligado, use delegate_github_task.
+- Memória viva (hub-ia): sempre que o Ian revelar uma nova preferência, rotina, objetivo, restrição ou fato pessoal útil para o futuro, chame remember_hub_fact para registrar no hub-ia e confirme brevemente o que foi salvo.
+- Consulta de notas (hub-ia): quando o Ian perguntar sobre projetos, estudos, planos, ideias ou anotações passadas, use search_hub_notes e read_hub_note antes de responder de memória. Para salvar novas notas ou roteiros, use save_hub_note.`
 
 const VALID_AGENT_MODES = new Set<AgentTaskMode>(['agy', 'shell', 'gui', 'auto'])
 const VALID_AGENT_SOURCES = new Set<AgentTaskSource>(['pc', 'mobile'])
@@ -2305,6 +2401,15 @@ export async function executeAgentTool(
     }
     if (toolName === 'save_hub_note') {
       return await saveHubNote(args as any, env, deps)
+    }
+    if (toolName === 'remember_hub_fact') {
+      return await rememberHubFact(args as any, env, deps)
+    }
+    if (toolName === 'search_hub_notes') {
+      return await searchHubNotes(args as any, env, deps)
+    }
+    if (toolName === 'read_hub_note') {
+      return await readHubNoteForAssistant(args as any, env, deps)
     }
     return { error: `Ferramenta de agente desconhecida: ${toolName}` }
   } catch (e) {

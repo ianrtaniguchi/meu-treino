@@ -97,6 +97,9 @@ describe('Assistente de IA no App (ferramentas, rascunhos, privacidade e isolame
       'get_pc_task_status',
       'delegate_github_task',
       'save_hub_note',
+      'remember_hub_fact',
+      'search_hub_notes',
+      'read_hub_note',
     ])
 
     const ex = (await db.exercises.toArray())[0]

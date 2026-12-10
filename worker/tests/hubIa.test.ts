@@ -4,9 +4,12 @@ import {
   fetchHubIaContext,
   isAllowedHubNotePath,
   parsePersonaMarkdown,
+  readHubNoteForAssistant,
+  rememberHubFact,
   resetHubIaCachesForTest,
   resolvePersona,
   saveHubNote,
+  searchHubNotes,
 } from '../src/hubIa'
 
 describe('hub-ia — parser de personas e leitura via GitHub API', () => {
@@ -142,5 +145,142 @@ Responda com máxima concisão.`
     expect(isAllowedHubNotePath('privado/segredo.md')).toBeNull()
     expect(isAllowedHubNotePath('.obsidian/app.json')).toBeNull()
     expect(isAllowedHubNotePath('../perfil.md')).toBeNull()
+  })
+
+  it('injeta memoria.md, itens pendentes da inbox e projetos ativos no contexto do hub-ia', async () => {
+    const mockFetch: typeof fetch = async (input) => {
+      const url = String(input)
+      if (url.endsWith('/contents/perfil.md')) {
+        return new Response('# Perfil\n- Nome: Ian', { status: 200 })
+      }
+      if (url.endsWith('/contents/memoria.md')) {
+        return new Response('# Memória Viva\n- [2026-12-09] [rotina] [aprendido] Treina calistenia à noite.', {
+          status: 200,
+        })
+      }
+      if (url.endsWith('/contents/inbox.md')) {
+        return new Response('- [ ] Revisar projeto hub-ia\n- [x] Tarefa concluída', { status: 200 })
+      }
+      if (url.includes('/git/trees/main')) {
+        return new Response(
+          JSON.stringify({
+            tree: [
+              { path: 'projetos/meu-treino.md', type: 'blob', sha: 's1' },
+              { path: 'privado/segredo.md', type: 'blob', sha: 's2' },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
+      return new Response('Not found', { status: 404 })
+    }
+
+    const ctx = await fetchHubIaContext(
+      { GITHUB_HUB_TOKEN: 'ghp_test', GITHUB_HUB_REPO: 'ianrtaniguchi/hub-ia' },
+      { fetcher: mockFetch, nowMs: 50_000 },
+    )
+    expect(ctx.memoryPrompt).toContain('Treina calistenia à noite.')
+    expect(ctx.memoryPrompt).toContain('- [ ] Revisar projeto hub-ia')
+    expect(ctx.memoryPrompt).not.toContain('Tarefa concluída')
+    expect(ctx.memoryPrompt).toContain('projetos/meu-treino.md')
+    expect(ctx.memoryPrompt).not.toContain('privado/segredo.md')
+  })
+
+  it('registra novo fato em memoria.md via rememberHubFact e evita duplicatas', async () => {
+    let putBody: any = null
+    const existingMd = '# Memória Viva do Ian\n\n- [2026-12-09] [rotina] [aprendido] Prefere café sem açúcar.\n'
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = String(input)
+      if (url.endsWith('/contents/memoria.md') && (!init?.method || init.method === 'GET')) {
+        return new Response(
+          JSON.stringify({
+            sha: 'sha-mem-1',
+            content: btoa(unescape(encodeURIComponent(existingMd))),
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
+      if (url.endsWith('/contents/memoria.md') && init?.method === 'PUT') {
+        putBody = JSON.parse(String(init.body))
+        return new Response(JSON.stringify({ content: { path: 'memoria.md' } }), { status: 200 })
+      }
+      return new Response('Not found', { status: 404 })
+    }
+
+    const dupRes = await rememberHubFact(
+      { fact: 'Prefere café sem açúcar.', category: 'preferencia' },
+      { GITHUB_HUB_TOKEN: 'ghp_test', GITHUB_HUB_REPO: 'ianrtaniguchi/hub-ia' },
+      { fetcher: mockFetch, nowMs: Date.UTC(2026, 11, 10, 15, 0, 0) },
+    )
+    expect(dupRes.ok).toBe(true)
+    expect(dupRes.status).toBe('already_known')
+    expect(putBody).toBeNull()
+
+    const addRes = await rememberHubFact(
+      { fact: 'Estuda Engenharia no IFES.', category: 'estudo' },
+      { GITHUB_HUB_TOKEN: 'ghp_test', GITHUB_HUB_REPO: 'ianrtaniguchi/hub-ia' },
+      { fetcher: mockFetch, nowMs: Date.UTC(2026, 11, 10, 15, 0, 0) },
+    )
+    expect(addRes.ok).toBe(true)
+    expect(addRes.status).toBe('remembered')
+    expect(putBody.sha).toBe('sha-mem-1')
+    const decoded = decodeURIComponent(escape(atob(putBody.content)))
+    expect(decoded).toContain('- [2026-12-10] [estudo] [aprendido] Estuda Engenharia no IFES.')
+  })
+
+  it('busca notas por nome/conteúdo e lê nota respeitando restrição de caminhos', async () => {
+    const noteText = '# Plano de Calistenia\nMeta: front lever em 2027.'
+    const mockFetch: typeof fetch = async (input) => {
+      const url = String(input)
+      if (url.includes('/git/trees/main')) {
+        return new Response(
+          JSON.stringify({
+            tree: [
+              { path: 'planos/calistenia.md', type: 'blob', sha: 'p1' },
+              { path: 'notas/2026-12-09-ideia.md', type: 'blob', sha: 'n1' },
+              { path: 'privado/chaves.md', type: 'blob', sha: 'x1' },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
+      if (url.endsWith('/contents/planos/calistenia.md')) {
+        return new Response(
+          JSON.stringify({ sha: 'p1', content: btoa(unescape(encodeURIComponent(noteText))) }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
+      if (url.endsWith('/contents/notas/2026-12-09-ideia.md')) {
+        return new Response(
+          JSON.stringify({ sha: 'n1', content: btoa(unescape(encodeURIComponent('Ideia de vídeo.'))) }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
+      return new Response('Not found', { status: 404 })
+    }
+
+    const searchRes = await searchHubNotes(
+      { query: 'front lever' },
+      { GITHUB_HUB_TOKEN: 'ghp_test', GITHUB_HUB_REPO: 'ianrtaniguchi/hub-ia' },
+      { fetcher: mockFetch },
+    )
+    expect(searchRes.ok).toBe(true)
+    expect((searchRes.results as any[])[0].path).toBe('planos/calistenia.md')
+    expect((searchRes.results as any[])[0].excerpt).toContain('front lever')
+
+    const readOk = await readHubNoteForAssistant(
+      { path: 'planos/calistenia.md' },
+      { GITHUB_HUB_TOKEN: 'ghp_test', GITHUB_HUB_REPO: 'ianrtaniguchi/hub-ia' },
+      { fetcher: mockFetch },
+    )
+    expect(readOk.ok).toBe(true)
+    expect(readOk.content).toContain('front lever')
+
+    const readBlocked = await readHubNoteForAssistant(
+      { path: 'privado/chaves.md' },
+      { GITHUB_HUB_TOKEN: 'ghp_test', GITHUB_HUB_REPO: 'ianrtaniguchi/hub-ia' },
+      { fetcher: mockFetch },
+    )
+    expect(readBlocked.ok).toBe(false)
   })
 })
