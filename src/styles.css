@@ -2963,3 +2963,12 @@ button.assistant-persona-card.is-selected:hover:not(:disabled) {
 .today-card-link {
   white-space: nowrap;
 }
+
+.config-security-heading {
+  scroll-margin-top: 16px;
+}
+
+.bus-terminal-hub-pin.grouped span {
+  background: var(--accent);
+  color: var(--on-accent);
+}

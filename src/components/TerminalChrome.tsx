@@ -1,5 +1,5 @@
 import { useLiveQuery } from 'dexie-react-hooks'
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { DB_VERSION, db } from '../data/db'
 import { useSyncStatus } from '../hooks'
 import {
@@ -219,10 +219,15 @@ export function PromptTitle({
 export function LockScreen({
   config,
   onUnlocked,
+  title = 'Sessão bloqueada',
+  inline = false,
 }: {
   config: LockConfig
   onUnlocked: () => void
+  title?: string
+  inline?: boolean
 }) {
+  const titleId = useId()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [showPin, setShowPin] = useState(false)
@@ -309,9 +314,9 @@ export function LockScreen({
   }
 
   return (
-    <div className="lock-screen" role="dialog" aria-modal="true" aria-labelledby="lock-title">
+    <div className={inline ? undefined : 'lock-screen'} role={inline ? 'region' : 'dialog'} aria-modal={inline ? undefined : true} aria-labelledby={titleId}>
       <div className="lock-panel stack">
-        <div className="lock-cmd" id="lock-title">Sessão bloqueada</div>
+        <div className="lock-cmd" id={titleId}>{title}</div>
         {error && <div className="lock-err" role="alert">{error}</div>}
         <button ref={unlockButtonRef} className="primary block" disabled={busy} onClick={() => void handleBiometric()}>
           {busy ? 'Verificando…' : 'Desbloquear'}

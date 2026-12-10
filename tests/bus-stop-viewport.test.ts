@@ -3,6 +3,7 @@ import {
   buildTerminalAwareClusters,
   busStopDistanceMeters,
   clusterProjectedBusStops,
+  groupTerminalMarkers,
   findNearbyBusStops,
   getBusStopsForAggregation,
   getVisibleBusStops,
@@ -121,4 +122,17 @@ describe('bus stop viewport rendering helpers', () => {
     expect(highZoom.terminalHubs).toHaveLength(0)
     expect(highZoom.clusters).toHaveLength(10)
   })
+})
+
+it('agrupa terminais cujos marcadores se sobrepõem e preserva todos após aproximar', () => {
+  const overview = [
+    { value: 'terminal', x: 20, y: 30 },
+    { value: 'aquaviário', x: 46, y: 56 },
+    { value: 'outro', x: 95, y: 72 },
+  ]
+  expect(groupTerminalMarkers(overview, 28).map((group) => group.values))
+    .toEqual([['terminal', 'aquaviário'], ['outro']])
+  const zoomed = overview.map((point) => ({ ...point, x: point.x * 2, y: point.y * 2 }))
+  expect(groupTerminalMarkers(zoomed, 28).map((group) => group.values))
+    .toEqual([['terminal'], ['aquaviário'], ['outro']])
 })

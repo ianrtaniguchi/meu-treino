@@ -555,6 +555,7 @@ export interface SyncUser {
 }
 
 export interface SyncStatus {
+  authReady: boolean
   user: SyncUser | null
   syncing: boolean
   error: string | null
@@ -564,6 +565,7 @@ export interface SyncStatus {
 type Listener = (s: SyncStatus) => void
 const listeners = new Set<Listener>()
 let currentStatus: SyncStatus = {
+  authReady: false,
   user: null,
   syncing: false,
   error: null,
@@ -752,11 +754,23 @@ export function initSyncManager(): void {
     onAuthStateChanged(auth, async (fbUser: User | null) => {
       if (!fbUser) {
         persistActiveUidToLocalStorage(null)
-        setStatus({ user: null, syncing: false, error: null, firstLoginPreview: null })
+        setStatus({ authReady: true, user: null, syncing: false, error: null, firstLoginPreview: null })
         return
       }
-      await isolateAccountOnSwitch(fbUser.uid)
+      if (currentStatus.user && currentStatus.user.uid !== fbUser.uid) {
+        setStatus({ authReady: false, user: null, syncing: false, firstLoginPreview: null })
+      }
+      try {
+        await isolateAccountOnSwitch(fbUser.uid)
+      } catch {
+        if (auth.currentUser?.uid === fbUser.uid) {
+          setStatus({ authReady: true, error: 'Não foi possível preparar os dados locais da conta.' })
+        }
+        return
+      }
+      if (auth.currentUser?.uid !== fbUser.uid) return
       setStatus({
+        authReady: true,
         user: {
           uid: fbUser.uid,
           email: fbUser.email,
@@ -766,9 +780,12 @@ export function initSyncManager(): void {
         error: null,
       })
       await triggerBackgroundSync(false)
+    }, () => {
+      setStatus({ authReady: true, user: null, syncing: false, firstLoginPreview: null })
     })
   } catch {
-    // Modo local caso Firebase falhe ao inicializar offline
+    // Mantém o modo local quando a autenticação não está disponível.
+    setStatus({ authReady: true })
   }
 }
 

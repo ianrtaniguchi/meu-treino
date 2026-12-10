@@ -58,6 +58,8 @@ import {
   findNearbyBusStops,
   getBusStopsForAggregation,
   getVisibleBusStops,
+  groupTerminalMarkers,
+  type TerminalHubStops,
 } from './busStopViewport'
 import {
   extractGeocontrolStopIds,
@@ -145,6 +147,7 @@ function BusStopsMap({
   liveVehicles,
   onSelectBusStop,
   onSelectTerminalHub,
+  onSelectTerminalGroup,
   onSelectClusterStops,
   onUserLocationFound,
   onClearRoute,
@@ -159,6 +162,7 @@ function BusStopsMap({
   liveVehicles: GeocontrolVehiclePosition[]
   onSelectBusStop: (stop: BusStop) => void
   onSelectTerminalHub: (hub: GvTerminalHub, stops: BusStop[]) => void
+  onSelectTerminalGroup: (group: TerminalHubStops[]) => void
   onSelectClusterStops: (stops: BusStop[], label: string) => void
   onUserLocationFound: (location: [number, number]) => void
   onClearRoute: () => void
@@ -309,23 +313,35 @@ function BusStopsMap({
       selectedBusStop?.id,
     )
 
-    // 1. Marcadores consolidados de Terminal Urbano / Estação (zoom < 17)
-    for (const { hub, stops } of terminalHubs) {
+    const terminalMarkerSize = 28
+    const terminalGroups = groupTerminalMarkers(
+      terminalHubs.map((entry) => {
+        const { x, y } = map.latLngToContainerPoint([entry.hub.lat, entry.hub.lon])
+        return { value: entry, x, y }
+      }),
+      terminalMarkerSize,
+    )
+    for (const { values, x, y } of terminalGroups) {
+      const { hub, stops } = values[0]
+      const grouped = values.length > 1
+      const label = grouped ? `${values.length} terminais próximos` : `${hub.name} (${stops.length} pontos)`
       const icon = L.divIcon({
-        className: `bus-terminal-hub-pin${hub.kind === 'aquaviario' ? ' aqua' : ''}`,
-        html: `<span>${stops.length}</span>`,
-        iconSize: [28, 28],
-        iconAnchor: [14, 14],
+        className: `bus-terminal-hub-pin${grouped ? ' grouped' : hub.kind === 'aquaviario' ? ' aqua' : ''}`,
+        html: `<span>${grouped ? values.length : stops.length}</span>`,
+        iconSize: [terminalMarkerSize, terminalMarkerSize],
+        iconAnchor: [terminalMarkerSize / 2, terminalMarkerSize / 2],
       })
-      const label = `${hub.name} (${stops.length} pontos)`
-      const marker = L.marker([hub.lat, hub.lon], {
+      const marker = L.marker(map.containerPointToLatLng([x, y]), {
         icon,
         keyboard: true,
         zIndexOffset: 300,
         title: label,
       })
-        .bindTooltip(hub.name, { direction: 'top', offset: [0, -12] })
-        .on('click', () => onSelectTerminalHub(hub, stops))
+        .bindTooltip(label, { direction: 'top', offset: [0, -12] })
+        .on('click', () => {
+          if (grouped) onSelectTerminalGroup(values)
+          else onSelectTerminalHub(hub, stops)
+        })
         .addTo(layer)
       marker.getElement()?.setAttribute('aria-label', label)
     }
@@ -399,6 +415,7 @@ function BusStopsMap({
     mapVersion,
     onSelectBusStop,
     onSelectClusterStops,
+    onSelectTerminalGroup,
     onSelectTerminalHub,
     routeStops,
     selectedBusStop?.id,
@@ -553,6 +570,7 @@ function LiveStopsMapWorkspace({
     title: string
     stops: BusStop[]
     hub?: GvTerminalHub
+    terminals?: TerminalHubStops[]
   } | null>(null)
   const [sheetSnap, setSheetSnap] = useState<SheetSnap>('half')
   const [userLocation, setUserLocation] = useState<[number, number] | null>(null)
@@ -1163,6 +1181,13 @@ function LiveStopsMapWorkspace({
     setSheetSnap('half')
   }, [])
 
+  const handleSelectTerminalGroup = useCallback((terminals: TerminalHubStops[]) => {
+    setSelectedBusStop(null)
+    setActiveRouteRef(null)
+    setClusterPicker({ title: 'Terminais próximos', stops: [], terminals })
+    setSheetSnap('half')
+  }, [])
+
   const handleSelectClusterStops = useCallback((stops: BusStop[], title: string) => {
     setSelectedBusStop(null)
     setClusterPicker({ title, stops })
@@ -1322,6 +1347,7 @@ function LiveStopsMapWorkspace({
         liveVehicles={liveVehicles}
         onSelectBusStop={selectBusStop}
         onSelectTerminalHub={handleSelectTerminalHub}
+        onSelectTerminalGroup={handleSelectTerminalGroup}
         onSelectClusterStops={handleSelectClusterStops}
         onUserLocationFound={handleUserLocationFound}
         onClearRoute={() => setActiveRouteRef(null)}
@@ -1391,6 +1417,24 @@ function LiveStopsMapWorkspace({
               onRefreshLive={() => setLiveRefreshNonce((n) => n + 1)}
               onBrowseMunicipalityLines={onBrowseMunicipality}
             />
+          ) : clusterPicker?.terminals ? (
+            <div className="stack">
+              <div className="row between">
+                <b>{clusterPicker.title}</b>
+                <button type="button" className="small ghost" onClick={() => setClusterPicker(null)} aria-label="Fechar seleção">×</button>
+              </div>
+              {clusterPicker.terminals.map(({ hub, stops }) => (
+                <button
+                  key={hub.id}
+                  type="button"
+                  className="item tap plain-action"
+                  onClick={() => handleSelectTerminalHub(hub, stops)}
+                >
+                  <span className="grow">{hub.name}</span>
+                  <span className="muted small">{stops.length} paradas</span>
+                </button>
+              ))}
+            </div>
           ) : clusterPicker ? (
             <div className="stack">
               <div className="row between" style={{ gap: 8 }}>

@@ -7,7 +7,7 @@ import { ensureSeed } from './data/seed'
 import { getFirebaseAuth, initSyncManager, subscribeLoginSuccess } from './data/sync'
 import { firebaseConfig } from './firebaseConfig'
 import { useSetting, useSyncStatus } from './hooks'
-import { DEFAULT_MAIN_NAV_TABS, getMainNavTabsSettingKey, normalizeMainNavTabs } from './lib/navigation'
+import { DEFAULT_MAIN_NAV_TABS, getMainNavTabsSettingKey, getTabAccess, normalizeMainNavTabs } from './lib/navigation'
 import {
   DEFAULT_LOCK_TIMEOUT_MINUTES,
   getLockConfig,
@@ -138,6 +138,7 @@ export default function App() {
     getSavedFitnessSection(),
   )
   const [lastNonConfigTab, setLastNonConfigTab] = useState<Tab>('hoje')
+  const [configFromGastos, setConfigFromGastos] = useState(false)
   // Saudação: com a trava ativa ela NÃO abre na carga (aparece após o desbloqueio); sem trava, segue o intervalo mínimo.
   const initialSplashRef = useRef<boolean>(
     !getLockedState() && shouldShowSplash(Date.now(), SPLASH_MIN_INTERVAL_MS),
@@ -168,6 +169,7 @@ export default function App() {
   const ifesReadIds = Array.isArray(ifesReadIdsRaw) ? ifesReadIdsRaw : []
   const unreadNoticiasCount = countUnreadNoticias(noticiasItems, ifesReadIds)
   const syncStatus = useSyncStatus()
+  const tabAccess = getTabAccess(tab, syncStatus.authReady, syncStatus.user?.uid)
   const mainNavTabsSetting = useSetting<unknown>(
     getMainNavTabsSettingKey(syncStatus.user?.uid),
     DEFAULT_MAIN_NAV_TABS,
@@ -210,12 +212,8 @@ export default function App() {
   }
 
   const selectTab = (next: Tab) => {
-    if (
-      (next === 'noticias' || next === 'faculdade' || next === 'gastos') &&
-      syncStatus.user?.uid !== OWNER_UID
-    ) {
-      return
-    }
+    if (getTabAccess(next, syncStatus.authReady, syncStatus.user?.uid) !== 'allowed') return
+    setConfigFromGastos(false)
     if (next === 'dieta' || next === 'corpo') {
       selectFitnessSection(next)
       return
@@ -227,15 +225,15 @@ export default function App() {
   }
 
   useEffect(() => {
-    if (!ready || syncStatus.user?.uid === OWNER_UID) return
-    if (tab === 'noticias' || tab === 'faculdade' || tab === 'gastos') setTab('hoje')
-  }, [ready, syncStatus.user?.uid, tab])
+    if (ready && tabAccess === 'denied') setTab('hoje')
+  }, [ready, tabAccess])
 
   useEffect(() => {
     if (locked || syncStatus.user?.uid !== OWNER_UID || tab !== 'gastos') setGastosSummaryUnlocked(false)
   }, [locked, syncStatus.user?.uid, tab])
 
   const toggleConfigTab = () => {
+    setConfigFromGastos(false)
     if (tab === 'config') {
       setTab(lastNonConfigTab)
     } else {
@@ -627,7 +625,8 @@ export default function App() {
             {tab === 'dieta' && <Dieta />}
             {tab === 'corpo' && <Corpo />}
             {tab === 'assistente' && <Assistente />}
-            {tab === 'noticias' && (
+            {tabAccess === 'pending' && <div className="card muted" role="status">Restaurando sessão…</div>}
+            {tab === 'noticias' && tabAccess === 'allowed' && (
               <Noticias
                 items={noticiasItems}
                 loading={noticiasLoading}
@@ -636,16 +635,24 @@ export default function App() {
               />
             )}
             {tab === 'onibus' && <Onibus />}
-            {tab === 'faculdade' && <Faculdade />}
-            {tab === 'gastos' && syncStatus.user?.uid === OWNER_UID && (
+            {tab === 'faculdade' && tabAccess === 'allowed' && <Faculdade />}
+            {tab === 'gastos' && tabAccess === 'allowed' && (
               <Gastos
                 lockConfig={lockConfig}
                 globalLocked={isCurrentlyLocked}
                 onUnlocked={() => setGastosSummaryUnlocked(true)}
-                onOpenConfig={() => selectTab('config')}
+                onOpenConfig={() => {
+                  setLastNonConfigTab('gastos')
+                  setConfigFromGastos(true)
+                  setTab('config')
+                }}
               />
             )}
-            {tab === 'config' && <Config />}
+            {tab === 'config' && (
+              <Config onBackToGastos={
+                configFromGastos && syncStatus.user?.uid === OWNER_UID ? () => selectTab('gastos') : undefined
+              } />
+            )}
           </div>
         </main>
         <nav

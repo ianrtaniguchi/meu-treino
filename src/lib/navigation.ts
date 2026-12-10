@@ -15,7 +15,17 @@ export const MAIN_NAV_TABS_SETTING = 'mainNavTabs'
 export const DEFAULT_MAIN_NAV_TABS: MainNavTab[] = ['hoje', 'treino', 'onibus', 'config']
 
 const PUBLIC_MAIN_NAV_TABS: MainNavTab[] = ['hoje', 'treino', 'dieta', 'corpo', 'onibus', 'config']
-const OWNER_MAIN_NAV_TABS: MainNavTab[] = ['noticias', 'faculdade', 'gastos']
+const OWNER_MAIN_NAV_TABS: readonly MainNavTab[] = ['noticias', 'faculdade', 'gastos']
+
+export function getTabAccess(
+  tab: MainNavTab | 'assistente',
+  authReady: boolean,
+  uid?: string | null,
+): 'allowed' | 'pending' | 'denied' {
+  if (tab === 'assistente' || !OWNER_MAIN_NAV_TABS.includes(tab)) return 'allowed'
+  if (!authReady) return 'pending'
+  return uid === OWNER_UID ? 'allowed' : 'denied'
+}
 
 export function getMainNavTabsSettingKey(uid?: string | null): string {
   return `${MAIN_NAV_TABS_SETTING}:${uid?.trim() || 'guest'}`

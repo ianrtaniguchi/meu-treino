@@ -80,8 +80,10 @@ export default function Gastos({
       <>
         <PromptTitle path="~/gastos" />
         <div className="card stack">
-          <b>Gastos exige proteção biométrica.</b>
-          <div className="muted small">Ative a trava com Face ID em Configurações para abrir este módulo.</div>
+          <b>Proteja Gastos neste navegador</b>
+          <div className="muted small">
+            Ative a proteção do aparelho em Segurança e configure um PIN de reserva para abrir Gastos.
+          </div>
           <button className="primary" onClick={onOpenConfig}>Configurar proteção</button>
         </div>
       </>
@@ -111,7 +113,17 @@ function GastosUnlock({
     return () => document.removeEventListener('visibilitychange', onHidden)
   }, [])
   if (!unlocked || globalLocked) {
-    return <LockScreen config={lockConfig} onUnlocked={() => { setUnlocked(true); onUnlocked() }} />
+    return (
+      <>
+        <PromptTitle path="~/gastos" />
+        <LockScreen
+          config={lockConfig}
+          title="Gastos bloqueado"
+          inline
+          onUnlocked={() => { setUnlocked(true); onUnlocked() }}
+        />
+      </>
+    )
   }
   return <GastosDashboard />
 }

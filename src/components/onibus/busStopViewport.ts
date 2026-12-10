@@ -162,8 +162,38 @@ export function clusterProjectedBusStops(
   return merged.map(({ stops, x, y }) => ({ stops, x, y }))
 }
 
+export interface TerminalHubStops {
+  hub: GvTerminalHub
+  stops: BusStop[]
+}
+
+export function groupTerminalMarkers<T>(
+  points: Array<{ value: T; x: number; y: number }>,
+  markerSize: number,
+): Array<{ values: T[]; x: number; y: number }> {
+  const groups = points.map(({ value, x, y }) => ({ values: [value], x, y }))
+  for (let i = 0; i < groups.length; i++) {
+    const first = groups[i]
+    const match = groups.findIndex((other, j) =>
+      j > i && Math.abs(first.x - other.x) < markerSize && Math.abs(first.y - other.y) < markerSize,
+    )
+    if (match === -1) continue
+
+    const [other] = groups.splice(match, 1)
+    const firstCount = first.values.length
+    const otherCount = other.values.length
+    const total = firstCount + otherCount
+    first.x = (first.x * firstCount + other.x * otherCount) / total
+    first.y = (first.y * firstCount + other.y * otherCount) / total
+    first.values.push(...other.values)
+    // O novo centro pode tocar um grupo que já foi examinado.
+    i = -1
+  }
+  return groups
+}
+
 export interface TerminalAwareClusterResult {
-  terminalHubs: Array<{ hub: GvTerminalHub; stops: BusStop[] }>
+  terminalHubs: TerminalHubStops[]
   clusters: BusStopCluster[]
 }
 
@@ -178,7 +208,7 @@ export function buildTerminalAwareClusters(
   project: (stop: BusStop) => { x: number; y: number },
   selectedStopId?: string,
 ): TerminalAwareClusterResult {
-  const terminalBuckets = new Map<string, { hub: GvTerminalHub; stops: BusStop[] }>()
+  const terminalBuckets = new Map<string, TerminalHubStops>()
   const streetPoints: ProjectedBusStop[] = []
   const collapseTerminals = zoom < 17
 

@@ -76,8 +76,17 @@ function authErrorMsg(err: unknown): string {
   return 'Não foi possível concluir a operação. Verifique a conexão e tente novamente.'
 }
 
-export default function Config() {
+export default function Config({ onBackToGastos }: { onBackToGastos?: () => void }) {
   const { toast, confirm } = useUi()
+  const securityHeading = useRef<HTMLHeadingElement>(null)
+  const focusSecurity = Boolean(onBackToGastos)
+
+  useEffect(() => {
+    if (!focusSecurity) return
+    const heading = securityHeading.current
+    heading?.focus({ preventScroll: true })
+    heading?.scrollIntoView({ block: 'start' })
+  }, [focusSecurity])
   const [theme, setTheme] = useTheme()
   const lastBackup = useSetting<number | null>('lastBackupAt', null)
   const lastSyncAt = useSetting<number | null>('lastSyncAt', null)
@@ -764,7 +773,10 @@ export default function Config() {
         </div>
       )}
 
-      <h2>segurança</h2>
+      <h2 ref={securityHeading} tabIndex={-1} className="config-security-heading">segurança</h2>
+      {onBackToGastos && (
+        <button type="button" className="small" onClick={onBackToGastos}>Voltar a Gastos</button>
+      )}
       <div className="card stack">
         <div className="row between">
           <div className="grow">
