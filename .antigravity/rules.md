@@ -33,3 +33,13 @@ Após concluir todas as alterações validadas por testes/typecheck (e o deploy 
 2. Execute `git add -A`.
 3. Crie um commit seguindo **Conventional Commits** (ex.: `feat(agent): ...`, `fix(worker): ...`, `chore(scripts): ...`).
 4. Execute `git push` na branch ativa (`git push origin HEAD`).
+
+## 5. Portal de Dados Abertos do Governo do ES (`https://dados.es.gov.br/`)
+
+Sempre que uma tarefa envolver dados públicos, serviços estaduais, mobilidade/Ceturb, educação (SEDU), saúde (SESA), finanças públicas/transparência (SEFAZ/SECONT), segurança, meio ambiente, licitações ou indicadores dos municípios capixabas, saiba que o catálogo oficial CKAN v3 está disponível sem autenticação:
+
+- **Busca de conjuntos:** `GET https://dados.es.gov.br/api/3/action/package_search?q=<termo>&fq=groups:<grupo>&rows=10`
+- **Detalhes e recursos de um conjunto:** `GET https://dados.es.gov.br/api/3/action/package_show?id=<slug-ou-id>`
+- **Consulta tabular (DataStore):** `GET https://dados.es.gov.br/api/3/action/datastore_search?resource_id=<id>&q=<termo>&limit=20`
+- **Metadados/URL de arquivo estático (CSV/JSON):** `GET https://dados.es.gov.br/api/3/action/resource_show?id=<id>`
+- No Cloudflare Worker (`worker/src/dadosEs.ts`), as personas do assistente possuem as ferramentas `search_dados_es` e `query_dados_es_resource` para consultar essas bases em tempo real.

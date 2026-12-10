@@ -41,6 +41,18 @@ export default defineConfig({
       },
     }),
   ],
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          firebase: ['firebase/app', 'firebase/auth', 'firebase/firestore', 'firebase/messaging'],
+          charts: ['recharts'],
+          maps: ['leaflet'],
+          katex: ['katex'],
+        },
+      },
+    },
+  },
   test: {
     environment: 'node',
     setupFiles: ['fake-indexeddb/auto'],

@@ -101,6 +101,8 @@ describe('Assistente de IA no App (ferramentas, rascunhos, privacidade e isolame
       'search_hub_notes',
       'read_hub_note',
       'tune_persona',
+      'search_dados_es',
+      'query_dados_es_resource',
     ])
 
     const ex = (await db.exercises.toArray())[0]
@@ -1293,6 +1295,34 @@ describe('Assistente de IA no App (ferramentas, rascunhos, privacidade e isolame
     expect(mdHtml).toContain('<strong>Barra fixa</strong>')
     expect(mdHtml).toContain('assistant-md-inline-code')
     expect(mdHtml).toContain('assistant-md-p')
+
+    // 5. Renderização de LaTeX (display/inline/dentro de negrito), tabelas, links e proteção de moedas R$
+    const mathAndTableContent = [
+      '### Integração por partes – resumo rápido',
+      '1. **Fórmula básica**',
+      '\\[',
+      '\\int u\\,dv = uv - \\int v\\,du',
+      '\\]',
+      '2. **Escolha de \\(u\\) e \\(dv\\)**',
+      '- **\\(u\\)**: função que simplifica ao derivar (ex.: \\(\\arctan x\\)).',
+      '- Casos recorrentes: \\(\\int e^{ax}\\sin bx\\,dx\\).',
+      '- Tarifas em moeda não viram equação: R$ 5,10 e R$ 4,50 ou US$ 10 e $100 e $200.',
+      '',
+      '| Órgão | Portal |',
+      '| --- | --- |',
+      '| CETURB | [Dados ES](https://dados.es.gov.br) |',
+    ].join('\n')
+    const richHtml = renderToStaticMarkup(
+      createElement(AssistantMarkdown, { content: mathAndTableContent }),
+    )
+    expect(richHtml).toContain('assistant-math-block')
+    expect(richHtml).toContain('assistant-math-inline')
+    expect(richHtml).toContain('<math')
+    expect(richHtml).not.toContain('\\[')
+    expect(richHtml).not.toContain('\\(u\\)')
+    expect(richHtml).toContain('R$ 5,10 e R$ 4,50')
+    expect(richHtml).toContain('assistant-md-table')
+    expect(richHtml).toContain('href="https://dados.es.gov.br"')
   })
 
   it('preserva respostas do histórico com datas, horários e caminhos de notas, mas bloqueia cartão/conta', async () => {

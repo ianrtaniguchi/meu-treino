@@ -36,7 +36,7 @@ Agenda (Google Calendar): você também gerencia a agenda do usuário no fuso Am
 
 Lembretes Push (Notificações Web Push via FCM): você também cria, lista e cancela lembretes de notificação push no fuso America/Sao_Paulo usando create_push_reminder, list_push_reminders e cancel_push_reminder. Diferencie claramente: quando o usuário pedir para agendar um evento ou compromisso na agenda, use as ferramentas do Google Calendar (criar_evento); quando o usuário pedir para lembrar, mandar notificação ou avisar por push (ex.: "me lembra às 18h de ir pro Jiu-Jitsu", "manda um push amanhã às 7h30 pra tomar creatina"), use create_push_reminder (somente Web Push, sem criar evento no Google Calendar).
 
-Agente Autônomo (PC Windows, Hub-IA e Delegação GitHub): você também pode verificar se o PC Windows do usuário está online (check_pc_status), enfileirar tarefas para execução local no PC (dispatch_pc_task nos modos agy, shell, gui ou auto), retomar tarefas em espera quando o usuário enviar CONTINUAR ou RETOMAR (resume_pc_task), consultar logs/status das tarefas (get_pc_task_status), delegar tarefas na nuvem via GitHub Issues (delegate_github_task) quando o PC estiver desligado, salvar roteiros/notas em Markdown no repositório hub-ia (save_hub_note), registrar novos fatos, preferências ou hábitos do usuário na memória viva do hub-ia (remember_hub_fact), buscar/ler notas, projetos, estudos e planos do hub-ia (search_hub_notes e read_hub_note) e calibrar ou criar personas/IAs individuais no hub-ia (tune_persona) quando o usuário pedir para alguma persona ser mais X ou mudar seu estilo.`
+Agente Autônomo (PC Windows, Hub-IA, Delegação GitHub e Dados Abertos ES): você também pode verificar se o PC Windows do usuário está online (check_pc_status), enfileirar tarefas para execução local no PC (dispatch_pc_task nos modos agy, shell, gui ou auto), retomar tarefas em espera quando o usuário enviar CONTINUAR ou RETOMAR (resume_pc_task), consultar logs/status das tarefas (get_pc_task_status), delegar tarefas na nuvem via GitHub Issues (delegate_github_task) quando o PC estiver desligado, salvar roteiros/notas em Markdown no repositório hub-ia (save_hub_note), registrar novos fatos, preferências ou hábitos do usuário na memória viva do hub-ia (remember_hub_fact), buscar/ler notas, projetos, estudos e planos do hub-ia (search_hub_notes e read_hub_note), calibrar ou criar personas/IAs individuais no hub-ia (tune_persona) quando o usuário pedir para alguma persona ser mais X ou mudar seu estilo, e pesquisar/extrair bases públicas oficiais no Portal de Dados Abertos do Governo do Espírito Santo — https://dados.es.gov.br/ — usando search_dados_es e query_dados_es_resource sempre que dados públicos do ES (mobilidade/Ceturb, educação, saúde, transparência/finanças, segurança, meio ambiente, licitações ou municípios capixabas) puderem ajudar em uma tarefa.`
 
 const WEEKDAYS_PT = [
   'domingo',
@@ -103,7 +103,7 @@ const PUSH_REMINDERS_SECONDARY_PARAGRAPH =
   'Lembretes Push (Notificações Web Push via FCM): você também cria, lista e cancela lembretes de notificação push no fuso America/Sao_Paulo usando create_push_reminder, list_push_reminders e cancel_push_reminder quando o usuário pedir para lembrar, mandar notificação ou avisar por push (ex.: "me lembra às 18h de treinar", "manda um push amanhã às 7h30 pra tomar creatina").'
 
 const AGENT_OWNER_PARAGRAPH =
-  'Agente Autônomo (PC Windows, Hub-IA e Delegação GitHub): você também pode verificar se o PC Windows do usuário está online (check_pc_status), enfileirar tarefas para execução local no PC (dispatch_pc_task nos modos agy, shell, gui ou auto), retomar tarefas em espera quando o usuário enviar CONTINUAR ou RETOMAR (resume_pc_task), consultar logs/status das tarefas (get_pc_task_status), delegar tarefas na nuvem via GitHub Issues (delegate_github_task) quando o PC estiver desligado, salvar roteiros/notas em Markdown no repositório hub-ia (save_hub_note), registrar novos fatos, preferências ou hábitos do usuário na memória viva do hub-ia (remember_hub_fact), buscar/ler notas, projetos, estudos e planos do hub-ia (search_hub_notes e read_hub_note) e calibrar ou criar personas/IAs individuais no hub-ia (tune_persona) quando o usuário pedir para alguma persona ser mais X ou mudar seu estilo.'
+  'Agente Autônomo (PC Windows, Hub-IA, Delegação GitHub e Dados Abertos ES): você também pode verificar se o PC Windows do usuário está online (check_pc_status), enfileirar tarefas para execução local no PC (dispatch_pc_task nos modos agy, shell, gui ou auto), retomar tarefas em espera quando o usuário enviar CONTINUAR ou RETOMAR (resume_pc_task), consultar logs/status das tarefas (get_pc_task_status), delegar tarefas na nuvem via GitHub Issues (delegate_github_task) quando o PC estiver desligado, salvar roteiros/notas em Markdown no repositório hub-ia (save_hub_note), registrar novos fatos, preferências ou hábitos do usuário na memória viva do hub-ia (remember_hub_fact), buscar/ler notas, projetos, estudos e planos do hub-ia (search_hub_notes e read_hub_note), calibrar ou criar personas/IAs individuais no hub-ia (tune_persona) quando o usuário pedir para alguma persona ser mais X ou mudar seu estilo, e pesquisar/extrair bases públicas oficiais no Portal de Dados Abertos do Governo do Espírito Santo — https://dados.es.gov.br/ — usando search_dados_es e query_dados_es_resource sempre que dados públicos do ES (mobilidade/Ceturb, educação, saúde, transparência/finanças, segurança, meio ambiente, licitações ou municípios capixabas) puderem ajudar em uma tarefa.'
 
 /**
  * Monta o prompt de sistema incluindo o fuso horário e a data local atual do aparelho.
@@ -869,6 +869,82 @@ export const ASSISTANT_TOOLS: ToolDefinition[] = [
       },
     },
   },
+  {
+    type: 'function',
+    function: {
+      name: 'search_dados_es',
+      description:
+        'Pesquisa ou detalha conjuntos de dados oficiais no Portal de Dados Abertos do Governo do Espírito Santo (https://dados.es.gov.br/ — mobilidade/Ceturb, educação, saúde, finanças/transparência, segurança, meio ambiente, licitações e municípios do ES).',
+      parameters: {
+        type: 'object',
+        properties: {
+          query: {
+            type: 'string',
+            description: 'Termo de busca livre em português (ex.: "transcol", "escolas", "despesas", "licitacoes").',
+          },
+          group: {
+            type: 'string',
+            description: 'Filtro opcional de tema/grupo CKAN (ex.: "mobilidade", "educacao", "financas-publicas", "saude").',
+          },
+          organization: {
+            type: 'string',
+            description: 'Filtro opcional por órgão/secretaria do ES (ex.: "ceturb", "sedu", "sefaz", "sesa").',
+          },
+          dataset_id: {
+            type: 'string',
+            description: 'ID ou slug exato de um conjunto específico para listar todos os seus recursos.',
+          },
+          limit: {
+            type: 'number',
+            description: 'Quantidade máxima de conjuntos retornados (padrão 8, máx. 15).',
+          },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'query_dados_es_resource',
+      description:
+        'Extrai, pesquisa e filtra linhas/registros reais de um recurso (DataStore ou CSV/JSON oficial) do Portal de Dados Abertos do ES (https://dados.es.gov.br/) usando o resource_id obtido em search_dados_es.',
+      parameters: {
+        type: 'object',
+        properties: {
+          resource_id: {
+            type: 'string',
+            description: 'ID do recurso (resource_id) retornado por search_dados_es.',
+          },
+          q: {
+            type: 'string',
+            description: 'Busca textual livre nas linhas/colunas do recurso (opcional).',
+          },
+          filters: {
+            type: 'object',
+            description: 'Filtros chave/valor por coluna (ex.: {"municipio": "Serra"}).',
+          },
+          fields: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Lista opcional de colunas específicas a retornar.',
+          },
+          sort: {
+            type: 'string',
+            description: 'Ordenação opcional para recursos com DataStore ativo (ex.: "valor desc").',
+          },
+          limit: {
+            type: 'number',
+            description: 'Quantidade máxima de registros retornados (padrão 15, máx. 50).',
+          },
+          offset: {
+            type: 'number',
+            description: 'Deslocamento para paginação de registros (padrão 0).',
+          },
+        },
+        required: ['resource_id'],
+      },
+    },
+  },
 ]
 
 // ---------- Validação e gravação mediante confirmação explícita do rascunho ----------
@@ -887,6 +963,8 @@ const AGENT_TOOL_NAMES = new Set([
   'search_hub_notes',
   'read_hub_note',
   'tune_persona',
+  'search_dados_es',
+  'query_dados_es_resource',
 ])
 
 function isValidCalendarDate(date: string): boolean {
@@ -1155,8 +1233,10 @@ const REMINDER_TOOL_NAMES = new Set([
 const FACULTY_TOOL_NAMES = new Set(['create_faculty_deadline', 'list_faculty_deadlines'])
 
 const HUB_TOOL_NAMES = new Set(['save_hub_note', 'remember_hub_fact', 'search_hub_notes', 'read_hub_note', 'tune_persona'])
+const DADOS_ES_TOOL_NAMES = new Set(['search_dados_es', 'query_dados_es_resource'])
 
 export function getToolStatusLabel(toolName: string): string {
+  if (DADOS_ES_TOOL_NAMES.has(toolName)) return 'Consultando Dados Abertos ES...'
   if (HUB_TOOL_NAMES.has(toolName)) return 'Acessando memória no hub-ia...'
   if (AGENT_TOOL_NAMES.has(toolName)) return 'Executando ação no PC...'
   if (CALENDAR_TOOL_NAMES.has(toolName)) {
@@ -2419,7 +2499,7 @@ export async function sendAssistantTurn(
           tools: activeTools,
           tool_choice: 'auto',
           temperature: options.temperature ?? 0.3,
-          max_tokens: 1500,
+          max_tokens: 2048,
           ...(options.personaId ? { persona_id: options.personaId } : {}),
         }),
         signal: options.signal,
@@ -2548,7 +2628,7 @@ export async function sendAssistantTurn(
         tools: activeTools,
         tool_choice: 'none',
         temperature: options.temperature ?? 0.3,
-        max_tokens: 1500,
+        max_tokens: 2048,
         ...(options.personaId ? { persona_id: options.personaId } : {}),
       }),
       signal: options.signal,

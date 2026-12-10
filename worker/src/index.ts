@@ -37,6 +37,7 @@ import {
   writeHubNoteFile,
 } from './hubIa'
 import { runDailyAutomationsCron } from './dailyAutomations'
+import { queryDadosEsResource, resetDadosEsCachesForTest, searchDadosEs } from './dadosEs'
 import { runMoodleSyncCron } from './moodleCron'
 
 export { MoodleAttemptLimiter } from './moodle'
@@ -67,6 +68,8 @@ export const AGENT_TOOL_NAMES = new Set([
   'search_hub_notes',
   'read_hub_note',
   'tune_persona',
+  'search_dados_es',
+  'query_dados_es_resource',
 ])
 const OWNER_ONLY_TOOL_NAMES = new Set([
   'propose_expense',
@@ -156,8 +159,52 @@ export const DEFAULT_FISH_AUDIO_REFERENCE_ID = 'a5b93aeddcc948c19ea04f0afe9d178c
 export const DEFAULT_FISH_AUDIO_MODEL = 's3-pro-free'
 export const MAX_TTS_CHARS = 2_500
 
+function humanizeLatexForSpeech(input: string): string {
+  if (!/\\[\[\]()]|\$\$|\\[a-zA-Z]{2,}/.test(input)) return input
+  return input
+    .replace(/\\\[([\s\S]*?)\\\]/g, ' $1 ')
+    .replace(/\\\(([\s\S]*?)\\\)/g, '$1')
+    .replace(/\$\$([\s\S]*?)\$\$/g, ' $1 ')
+    .replace(/\\frac\s*\{([^{}]+)\}\s*\{([^{}]+)\}/g, '$1 sobre $2')
+    .replace(/\\sqrt\s*\{([^{}]+)\}/g, 'raiz de $1')
+    .replace(/\\(?:text|mathrm|mathbf|mathit|operatorname)\s*\{([^{}]+)\}/g, '$1')
+    .replace(/\\int\b/g, ' integral ')
+    .replace(/\\sum\b/g, ' somatório ')
+    .replace(/\\prod\b/g, ' produtório ')
+    .replace(/\\lim\b/g, ' limite ')
+    .replace(/\\infty\b/g, ' infinito ')
+    .replace(/\\approx\b/g, ' aproximadamente ')
+    .replace(/\\neq\b/g, ' diferente de ')
+    .replace(/\\(?:leq|le)\b/g, ' menor ou igual a ')
+    .replace(/\\(?:geq|ge)\b/g, ' maior ou igual a ')
+    .replace(/\\pm\b/g, ' mais ou menos ')
+    .replace(/\\(?:times|cdot)\b/g, ' vezes ')
+    .replace(/\\(?:to|rightarrow)\b/g, ' tende a ')
+    .replace(/\\arctan\b/g, 'arco tangente ')
+    .replace(/\\arcsin\b/g, 'arco seno ')
+    .replace(/\\arccos\b/g, 'arco cosseno ')
+    .replace(/\\sin\b/g, 'seno ')
+    .replace(/\\cos\b/g, 'cosseno ')
+    .replace(/\\tan\b/g, 'tangente ')
+    .replace(/\\ln\b/g, 'l n ')
+    .replace(/\\log\b/g, 'log ')
+    .replace(/\\alpha\b/g, 'alfa')
+    .replace(/\\beta\b/g, 'beta')
+    .replace(/\\gamma\b/g, 'gama')
+    .replace(/\\(?:delta|Delta)\b/g, 'delta')
+    .replace(/\\theta\b/g, 'teta')
+    .replace(/\\lambda\b/g, 'lambda')
+    .replace(/\\pi\b/g, 'pi')
+    .replace(/\\sigma\b/g, 'sigma')
+    .replace(/\\omega\b/g, 'ômega')
+    .replace(/\\[,;:!]/g, ' ')
+    .replace(/\\(?:quad|qquad)\b/g, ' ')
+    .replace(/\\[a-zA-Z]+/g, ' ')
+    .replace(/[{}]/g, '')
+}
+
 export function sanitizeTtsText(raw: string): string {
-  return raw
+  return humanizeLatexForSpeech(raw)
     .replace(/```[\s\S]*?```/g, ' bloco de código ')
     .replace(/`([^`]+)`/g, '$1')
     .replace(/\*\*([^*]+)\*\*/g, '$1')
@@ -205,7 +252,7 @@ Use o nome do dia em português, horário 24h HH:mm, e inclua uma aula por linha
 export const MAX_MESSAGES = 40
 export const MAX_MESSAGE_CHARS = 12_000
 export const MAX_TOKENS_CEILING = 2_048
-export const DEFAULT_MAX_TOKENS = 1_500
+export const DEFAULT_MAX_TOKENS = 2_048
 export const DEFAULT_MODEL = 'openai/gpt-oss-120b'
 export const DEFAULT_FALLBACK_MODEL = 'llama-3.3-70b-versatile'
 export const DEFAULT_REASONING_EFFORT = 'medium'
@@ -254,6 +301,7 @@ export function resetWorkerCachesForTest() {
   resetIfesCachesForTest()
   resetCeturbCachesForTest()
   resetHubIaCachesForTest()
+  resetDadosEsCachesForTest()
 }
 
 /**
@@ -1109,7 +1157,7 @@ function validateClientPayload(raw: unknown): ValidatedClientFields {
   }
 
   if (obj.tools !== undefined) {
-    if (!Array.isArray(obj.tools) || obj.tools.length > 35) {
+    if (!Array.isArray(obj.tools) || obj.tools.length > 50) {
       throw new Error('Campo "tools" inválido.')
     }
     out.tools = obj.tools
@@ -1900,7 +1948,92 @@ export const AGENT_TOOLS = [
       },
     },
   },
+  {
+    type: 'function',
+    function: {
+      name: 'search_dados_es',
+      description:
+        'Pesquisa ou detalha conjuntos de dados oficiais no Portal de Dados Abertos do Governo do Espírito Santo (https://dados.es.gov.br/ — mais de 500 bases públicas de mobilidade/Ceturb, educação, saúde, finanças/transparência, segurança, meio ambiente, licitações e municípios do ES). Retorna os datasets e os resource_id disponíveis.',
+      parameters: {
+        type: 'object',
+        properties: {
+          query: {
+            type: 'string',
+            description:
+              'Termo de busca livre em português (ex.: "transcol", "escolas", "despesas", "licitacoes", "saude", "turismo").',
+          },
+          group: {
+            type: 'string',
+            description:
+              'Filtro opcional de tema/grupo CKAN (ex.: "mobilidade", "educacao", "financas-publicas", "saude", "seguranca", "meio-ambiente").',
+          },
+          organization: {
+            type: 'string',
+            description:
+              'Filtro opcional por órgão/secretaria do ES (ex.: "ceturb", "sedu", "sefaz", "sesa", "secont").',
+          },
+          dataset_id: {
+            type: 'string',
+            description:
+              'ID ou slug exato de um conjunto específico (ex.: "ceturb-gvbus") para inspecionar todos os seus recursos.',
+          },
+          limit: {
+            type: 'number',
+            description: 'Quantidade máxima de conjuntos retornados (padrão 8, máx. 15).',
+          },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'query_dados_es_resource',
+      description:
+        'Extrai, pesquisa e filtra linhas/registros reais de um recurso (tabela DataStore ou arquivo CSV/JSON oficial) do Portal de Dados Abertos do ES (https://dados.es.gov.br/) usando o resource_id obtido em search_dados_es.',
+      parameters: {
+        type: 'object',
+        properties: {
+          resource_id: {
+            type: 'string',
+            description: 'ID do recurso (resource_id) retornado por search_dados_es.',
+          },
+          q: {
+            type: 'string',
+            description: 'Busca textual livre nas linhas/colunas do recurso (opcional).',
+          },
+          filters: {
+            type: 'object',
+            description:
+              'Filtros chave/valor por coluna (ex.: {"municipio": "Serra"} ou {"ano": 2026}).',
+          },
+          fields: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Lista opcional de colunas específicas a retornar.',
+          },
+          sort: {
+            type: 'string',
+            description: 'Ordenação opcional para recursos com DataStore ativo (ex.: "valor desc").',
+          },
+          limit: {
+            type: 'number',
+            description: 'Quantidade máxima de registros retornados (padrão 15, máx. 50).',
+          },
+          offset: {
+            type: 'number',
+            description: 'Deslocamento para paginação de registros (padrão 0).',
+          },
+        },
+        required: ['resource_id'],
+      },
+    },
+  },
 ] as const
+
+const DADOS_ES_SYSTEM_INSTRUCTION = `Portal de Dados Abertos do Governo do Espírito Santo (https://dados.es.gov.br/):
+- Você sabe que existe o Portal de Dados Abertos do Governo do ES (https://dados.es.gov.br/) e possui acesso direto a mais de 500 conjuntos de dados públicos oficiais do estado via search_dados_es e query_dados_es_resource (mobilidade/Ceturb/Transcol, educação/SEDU, saúde/SESA, finanças públicas/transparência/SEFAZ/SECONT, segurança, meio ambiente, turismo, licitações, convênios, servidores e indicadores dos municípios capixabas).
+- Sempre que uma dúvida, pesquisa, análise ou tarefa puder ser auxiliada por dados públicos do Espírito Santo, pesquise proativamente com search_dados_es e extraia os registros reais com query_dados_es_resource, citando o conjunto consultado em dados.es.gov.br.`
 
 const WORKER_AGENT_SYSTEM_INSTRUCTION = `Capacidades de Agente Autônomo e Memória Hub-IA (restritas ao OWNER_UID):
 - Você pode verificar se o PC Windows está ligado usando check_pc_status (online apenas se online === true e lastSeen < 90s).
@@ -1911,7 +2044,9 @@ const WORKER_AGENT_SYSTEM_INSTRUCTION = `Capacidades de Agente Autônomo e Memó
 - Para tarefas executáveis na nuvem mesmo com o PC desligado, use delegate_github_task.
 - Memória viva (hub-ia): sempre que o Ian revelar uma nova preferência, rotina, objetivo, restrição ou fato pessoal útil para o futuro, chame remember_hub_fact para registrar no hub-ia e confirme brevemente o que foi salvo.
 - Consulta de notas (hub-ia): quando o Ian perguntar sobre projetos, estudos, planos, ideias ou anotações passadas, use search_hub_notes e read_hub_note antes de responder de memória. Para salvar novas notas ou roteiros, use save_hub_note.
-- Evolução de personas (hub-ia): sempre que o Ian pedir para você ou qualquer outra persona "ser mais X", mudar o jeito de responder, o tom, o tamanho das respostas, ou criar uma nova IA/persona, chame tune_persona para salvar esse ajuste permanente em personas/<id>.md no hub-ia.`
+- Evolução de personas (hub-ia): sempre que o Ian pedir para você ou qualquer outra persona "ser mais X", mudar o jeito de responder, o tom, o tamanho das respostas, ou criar uma nova IA/persona, chame tune_persona para salvar esse ajuste permanente em personas/<id>.md no hub-ia.
+
+${DADOS_ES_SYSTEM_INSTRUCTION}`
 
 const VALID_AGENT_MODES = new Set<AgentTaskMode>(['agy', 'shell', 'gui', 'auto'])
 const VALID_AGENT_SOURCES = new Set<AgentTaskSource>(['pc', 'mobile'])
@@ -2460,6 +2595,12 @@ export async function executeAgentTool(
     }
     if (toolName === 'tune_persona') {
       return await tuneHubPersona(args as any, env, deps)
+    }
+    if (toolName === 'search_dados_es') {
+      return await searchDadosEs(args as any, deps)
+    }
+    if (toolName === 'query_dados_es_resource') {
+      return await queryDadosEsResource(args as any, deps)
     }
     return { error: `Ferramenta de agente desconhecida: ${toolName}` }
   } catch (e) {
@@ -3615,14 +3756,16 @@ export async function handleRequest(
   const callGroqWithFallback = async (
     fields: ValidatedClientFields,
   ): Promise<{ ok: true; data: Record<string, unknown> } | { ok: false; response: Response }> => {
-    const callGroq = (model: string) =>
+    const callGroq = (model: string, effortOverride?: string) =>
       fetcher(GROQ_CHAT_URL, {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${groqApiKey}`,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify(buildGroqBody(fields, model, effectiveReasoningEffort)),
+        body: JSON.stringify(
+          buildGroqBody(fields, model, effortOverride ?? effectiveReasoningEffort),
+        ),
       })
 
     let upstreamRes = await callGroq(primaryModel)
@@ -3666,7 +3809,26 @@ export async function handleRequest(
       }
     }
 
-    const data = (await upstreamRes.json()) as Record<string, unknown>
+    let data = (await upstreamRes.json()) as Record<string, unknown>
+    // Se gpt-oss esgotar max_tokens no raciocínio interno e devolver content vazio sem tool_calls, refaz com reasoning_effort="low"
+    const firstChoice = Array.isArray((data as any)?.choices) ? (data as any).choices[0] : undefined
+    const msgContent =
+      typeof firstChoice?.message?.content === 'string' ? firstChoice.message.content.trim() : ''
+    const hasToolCalls =
+      Array.isArray(firstChoice?.message?.tool_calls) && firstChoice.message.tool_calls.length > 0
+    const usedEffort = (effectiveReasoningEffort ?? DEFAULT_REASONING_EFFORT).trim().toLowerCase()
+    if (
+      isGptOssModel(primaryModel) &&
+      firstChoice?.finish_reason === 'length' &&
+      !msgContent &&
+      !hasToolCalls &&
+      usedEffort !== 'low'
+    ) {
+      const retryRes = await callGroq(primaryModel, 'low')
+      if (retryRes.ok) {
+        data = (await retryRes.json()) as Record<string, unknown>
+      }
+    }
     return { ok: true, data }
   }
 
@@ -3680,6 +3842,12 @@ export async function handleRequest(
         typeof m?.content === 'string' &&
         m.content.includes('dispatch_pc_task'),
     )
+    const hasDadosEsInstruction = workingMessages.some(
+      (m) =>
+        m?.role === 'system' &&
+        typeof m?.content === 'string' &&
+        m.content.includes('search_dados_es'),
+    )
     if (!hasAgentInstruction) {
       const existingSystemIdx = workingMessages.findIndex((m) => m?.role === 'system')
       if (existingSystemIdx >= 0 && typeof workingMessages[existingSystemIdx]?.content === 'string') {
@@ -3692,6 +3860,14 @@ export async function handleRequest(
           role: 'system',
           content: WORKER_AGENT_SYSTEM_INSTRUCTION,
         })
+      }
+    } else if (!hasDadosEsInstruction) {
+      const existingSystemIdx = workingMessages.findIndex((m) => m?.role === 'system')
+      if (existingSystemIdx >= 0 && typeof workingMessages[existingSystemIdx]?.content === 'string') {
+        workingMessages[existingSystemIdx] = {
+          ...workingMessages[existingSystemIdx],
+          content: `${workingMessages[existingSystemIdx].content}\n\n${DADOS_ES_SYSTEM_INSTRUCTION}`,
+        }
       }
     }
 

@@ -1,5 +1,6 @@
 import { ASSISTANT_WORKER_URL } from '../assistantConfig'
 import { getFirebaseAuth } from '../data/sync'
+import { humanizeLatexForSpeech } from './assistantMarkdown'
 
 export const MAX_TTS_CHARS = 2500
 const AUTO_TTS_STORAGE_KEY = 'meu-treino:assistant-auto-tts'
@@ -28,7 +29,7 @@ export function setAutoTtsEnabled(enabled: boolean): void {
  * Remove marcações Markdown, emojis e URLs longas para que a síntese de voz soe natural.
  */
 export function cleanTextForSpeech(raw: string): string {
-  return raw
+  return humanizeLatexForSpeech(raw)
     .replace(/```[\s\S]*?```/g, ' bloco de código ')
     .replace(/`([^`]+)`/g, '$1')
     .replace(/\*\*([^*]+)\*\*/g, '$1')

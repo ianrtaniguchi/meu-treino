@@ -1,7 +1,8 @@
 import { useLiveQuery } from 'dexie-react-hooks'
-import { Fragment, useContext, useEffect, useRef, useState } from 'react'
+import { useContext, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { OWNER_UID } from '../assistantConfig'
+import { AssistantMarkdown } from '../lib/assistantMarkdown'
 import { uid } from '../data/db'
 import { ChromeNavContext, PromptTitle } from '../components/TerminalChrome'
 import { useUi } from '../components/ui'
@@ -108,118 +109,7 @@ function fallbackSuggestions(now = new Date(), workoutLogged = false, _mealsLogg
   return ['Vou registrar meu jantar', workoutLogged ? 'Como foi meu treino hoje?' : 'Vou treinar agora', 'Quanto falta de proteína hoje?', 'Criar lembrete de amanhã']
 }
 
-function renderInlineMarkdown(text: string): Array<string | JSX.Element> {
-  const tokens = text.split(/(\*\*[^*]+\*\*|`[^`]+`|\*[^*\n]+\*)/g)
-  return tokens.map((part, idx) => {
-    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
-      return <strong key={idx}>{part.slice(2, -2)}</strong>
-    }
-    if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
-      return <code className="assistant-md-inline-code" key={idx}>{part.slice(1, -1)}</code>
-    }
-    if (part.startsWith('*') && part.endsWith('*') && part.length > 2) {
-      return <em key={idx}>{part.slice(1, -1)}</em>
-    }
-    return part
-  })
-}
-
-export function AssistantMarkdown({ content }: { content: string }) {
-  const blocks = content.split(/(```[\s\S]*?```)/g)
-  const nodes: JSX.Element[] = []
-
-  blocks.forEach((block, blockIndex) => {
-    if (!block) return
-    if (block.startsWith('```') && block.endsWith('```') && block.length >= 6) {
-      const inner = block.slice(3, -3).replace(/^[a-zA-Z0-9_-]+\r?\n/, '').trimEnd()
-      nodes.push(
-        <pre className="assistant-md-code" key={`code-${blockIndex}`}>
-          <code>{inner}</code>
-        </pre>,
-      )
-      return
-    }
-
-    const lines = block.split(/\r?\n/)
-    let paragraphLines: string[] = []
-    let listItems: Array<{ marker: string; ordered: boolean; text: string }> = []
-
-    const flushParagraph = (keySuffix: string) => {
-      if (paragraphLines.length === 0) return
-      nodes.push(
-        <p className="assistant-md-p" key={`p-${blockIndex}-${keySuffix}`}>
-          {paragraphLines.map((line, i) => (
-            <Fragment key={i}>
-              {i > 0 && <br />}
-              {renderInlineMarkdown(line)}
-            </Fragment>
-          ))}
-        </p>,
-      )
-      paragraphLines = []
-    }
-
-    const flushList = (keySuffix: string) => {
-      if (listItems.length === 0) return
-      nodes.push(
-        <div className="assistant-md-list" key={`list-${blockIndex}-${keySuffix}`}>
-          {listItems.map((item, i) => (
-            <div className={`assistant-markdown-list${item.ordered ? ' is-ordered' : ''}`} key={i}>
-              <span className="assistant-md-marker">{item.marker}</span>
-              <span>{renderInlineMarkdown(item.text)}</span>
-            </div>
-          ))}
-        </div>,
-      )
-      listItems = []
-    }
-
-    lines.forEach((line, lineIndex) => {
-      const trimmed = line.trim()
-      if (!trimmed) {
-        flushParagraph(`gap-${lineIndex}`)
-        flushList(`gap-${lineIndex}`)
-        return
-      }
-
-      const headingMatch = trimmed.match(/^(#{1,3})\s+(.+)$/)
-      if (headingMatch) {
-        flushParagraph(`h-${lineIndex}`)
-        flushList(`h-${lineIndex}`)
-        nodes.push(
-          <div className="assistant-md-heading" key={`h-${blockIndex}-${lineIndex}`}>
-            {renderInlineMarkdown(headingMatch[2])}
-          </div>,
-        )
-        return
-      }
-
-      const bulletMatch = line.match(/^\s*[-*•]\s+(.+)$/)
-      if (bulletMatch) {
-        flushParagraph(`ul-${lineIndex}`)
-        if (listItems.length > 0 && listItems[0].ordered) flushList(`ul-switch-${lineIndex}`)
-        listItems.push({ marker: '•', ordered: false, text: bulletMatch[1] })
-        return
-      }
-
-      const orderedMatch = line.match(/^\s*(\d+\.)\s+(.+)$/)
-      if (orderedMatch) {
-        flushParagraph(`ol-${lineIndex}`)
-        if (listItems.length > 0 && !listItems[0].ordered) flushList(`ol-switch-${lineIndex}`)
-        listItems.push({ marker: orderedMatch[1], ordered: true, text: orderedMatch[2] })
-        return
-      }
-
-      flushList(`p-${lineIndex}`)
-      paragraphLines.push(line)
-    })
-
-    flushParagraph('end')
-    flushList('end')
-  })
-
-  return <div className="assistant-markdown">{nodes}</div>
-}
+export { AssistantMarkdown }
 
 export function AssistantTypingBubble({ label = 'Pensando...' }: { label?: string }) {
   return (
@@ -466,11 +356,13 @@ export default function Assistente() {
   const isNearBottomRef = useRef<boolean>(true)
   const forceScrollOnNextUpdateRef = useRef<boolean>(false)
   const didInitialScrollRef = useRef<boolean>(false)
+  const programmaticScrollUntilRef = useRef<number>(0)
 
   const displayMessages = mergeVisibleMessages(history, pendingUserMsg)
 
   const scrollToBottom = (behavior: ScrollBehavior = 'smooth') => {
     if (typeof window === 'undefined') return
+    programmaticScrollUntilRef.current = Date.now() + (behavior === 'smooth' ? 460 : 90)
     window.requestAnimationFrame(() => {
       const el = messagesContainerRef.current
       if (!el) return
@@ -490,6 +382,13 @@ export default function Assistente() {
       scrollTop: el.scrollTop,
       clientHeight: el.clientHeight,
     })
+    if (Date.now() < programmaticScrollUntilRef.current) {
+      if (near) {
+        isNearBottomRef.current = true
+        setShowScrollDown(false)
+      }
+      return
+    }
     isNearBottomRef.current = near
     setShowScrollDown(!near && (displayMessages.length > 0 || busy || Boolean(failedTurn)))
   }
@@ -600,7 +499,7 @@ export default function Assistente() {
       setShowScrollDown(false)
       scrollToBottom('smooth')
     }
-  }, [displayMessages.length, busy, failedTurn?.id])
+  }, [displayMessages.length, busy, failedTurn?.id, suggestions.length])
 
   // Ajuste seguro para teclado virtual no mobile/PWA sem puxar a página para cima
   useEffect(() => {
@@ -1021,6 +920,9 @@ export default function Assistente() {
       onStatus: (status) => setLoadingStatus(status),
       onSuccess: (reply) => {
         setPendingUserMsg(null)
+        if (isNearBottomRef.current) {
+          forceScrollOnNextUpdateRef.current = true
+        }
         if (autoTts && reply.content.trim()) {
           handleSpeakMessage(reply.id, reply.content)
         }
