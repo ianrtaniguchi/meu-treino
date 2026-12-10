@@ -2748,7 +2748,10 @@ async function generateAssistantSuggestions(
         messages: [
           {
             role: 'user',
-            content: `Gere exatamente 4 sugestões curtas em português do Brasil para o usuário falar no app de treino. Use somente este contexto agregado, não peça nem revele dados pessoais: ${JSON.stringify(context)}. Escreva como se o usuário estivesse falando, máximo de 40 caracteres por sugestão, sem explicações. Não invente registros. Responda somente JSON: {"suggestions":["...","...","...","..."]}.`,
+            content:
+              Array.isArray((context as any)?.lastMessages) && (context as any).lastMessages.length > 0
+                ? `Gere exatamente 4 sugestões curtas em português do Brasil para o usuário continuar a conversa atual no app. Priorize continuações diretas dos últimos turnos (lastMessages) e use o contexto apenas como apoio, sem pedir nem revelar dados pessoais: ${JSON.stringify(context)}. Escreva como se o usuário estivesse falando, máximo de 40 caracteres por sugestão, sem explicações. Responda somente JSON: {"suggestions":["...","...","...","..."]}.`
+                : `Gere exatamente 4 sugestões curtas em português do Brasil para o usuário falar no app de treino. Use somente este contexto agregado, não peça nem revele dados pessoais: ${JSON.stringify(context)}. Escreva como se o usuário estivesse falando, máximo de 40 caracteres por sugestão, sem explicações. Não invente registros. Responda somente JSON: {"suggestions":["...","...","...","..."]}.`,
           },
         ],
         response_format: { type: 'json_object' },

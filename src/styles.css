@@ -1051,7 +1051,7 @@ label.field > input, label.field > select, label.field > textarea { margin-top: 
 .sheet.center { border: 1px solid var(--border); border-radius: var(--radius-lg); margin: 0 18px; width: auto; max-width: 480px; }
 .sheet-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }
 .toast {
-  position: fixed; left: 16px; right: 16px; bottom: calc(var(--sab) + 86px); z-index: 90; max-width: 608px; margin-inline: auto; background: var(--surface);
+  position: fixed; left: 16px; right: 16px; top: calc(var(--sat) + 12px); z-index: 90; max-width: 608px; margin-inline: auto; background: var(--surface);
   border: 1px solid var(--border); border-radius: var(--radius-md); padding: 8px 8px 8px 16px; display: flex; align-items: center; gap: var(--space-sm); font-size: 13px;
   box-shadow: 0 12px 28px rgba(0, 0, 0, 0.45);
 }
@@ -2301,8 +2301,10 @@ html[data-theme] .assistant-composer-wrap > input.assistant-file-input[hidden] {
   overflow-x: auto;
   overflow-y: hidden;
   scrollbar-width: none;
-  padding: 2px 2px;
+  padding: 2px 4px;
+  touch-action: pan-x;
   -webkit-overflow-scrolling: touch;
+  scroll-behavior: smooth;
   mask-image: linear-gradient(to right, black calc(100% - 20px), transparent 100%);
   -webkit-mask-image: linear-gradient(to right, black calc(100% - 20px), transparent 100%);
 }
@@ -2312,6 +2314,148 @@ html[data-theme] .assistant-composer-wrap > input.assistant-file-input[hidden] {
   flex: 0 0 auto;
   min-height: 36px;
   border-radius: var(--radius-pill);
+  white-space: nowrap;
+}
+
+/* Seletor interativo de personas / agentes */
+.assistant-persona-wrap {
+  position: relative;
+}
+.assistant-persona-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--accent) 38%, var(--border));
+  color: var(--text);
+  font-size: 0.78rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 150ms ease, background 150ms ease, transform 120ms ease;
+}
+.assistant-persona-trigger:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 18%, var(--surface));
+}
+.assistant-persona-trigger:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.assistant-persona-glyph {
+  color: var(--accent-light, var(--accent));
+  font-size: 0.85rem;
+  line-height: 1;
+}
+.assistant-persona-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 75;
+  background: rgba(0, 0, 0, 0.35);
+  backdrop-filter: blur(2px);
+}
+.assistant-persona-menu {
+  position: fixed;
+  top: calc(var(--sat) + 56px);
+  right: 14px;
+  left: 14px;
+  max-width: 380px;
+  margin-left: auto;
+  z-index: 80;
+  background: var(--surface);
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border));
+  border-radius: var(--radius-lg);
+  padding: 10px;
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.55);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: min(68vh, 460px);
+  overflow-y: auto;
+}
+.assistant-persona-menu-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px 6px 6px;
+  font-size: 0.72rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-muted, rgba(255, 255, 255, 0.58));
+  border-bottom: 1px solid var(--border-subtle);
+}
+.assistant-persona-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  text-align: left;
+  padding: 9px 10px;
+  border-radius: var(--radius-md);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  transition: background 140ms ease, border-color 140ms ease;
+}
+.assistant-persona-card:hover {
+  background: rgba(255, 255, 255, 0.05);
+}
+.assistant-persona-card.is-selected {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+}
+.assistant-persona-card-icon {
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--accent) 16%, var(--bg));
+  color: var(--accent-light, var(--accent));
+  font-size: 0.92rem;
+}
+.assistant-persona-card-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.assistant-persona-card-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.86rem;
+  font-weight: 600;
+}
+.assistant-persona-badge {
+  font-size: 0.66rem;
+  font-weight: 500;
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border);
+  color: var(--text-muted, rgba(255, 255, 255, 0.65));
+}
+.assistant-persona-card-desc {
+  font-size: 0.74rem;
+  line-height: 1.35;
+  color: var(--text-muted, rgba(255, 255, 255, 0.65));
+}
+.assistant-bubble.is-copyable {
+  cursor: pointer;
+}
+.assistant-copied-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.68rem;
+  color: var(--accent-light, var(--accent));
+  opacity: 0.9;
+  margin-left: auto;
 }
 .assistant-chip {
   min-height: 36px;

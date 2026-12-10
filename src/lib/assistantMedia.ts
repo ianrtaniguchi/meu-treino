@@ -173,8 +173,8 @@ export async function fetchAssistantSuggestions(
   const now = options.now ?? new Date()
   const bucket = Math.floor(now.getHours() / 4)
   const lastMessages = options.lastMessages ?? []
-  const conversationKey = lastMessages.slice(-4).map((m) => m.content.slice(0, 24)).join('|')
-  const cacheKey = `${userUid}:${today(now)}:${bucket}:${conversationKey.length}`
+  const conversationKey = lastMessages.slice(-4).map((m) => `${m.role}:${m.content.slice(0, 48)}`).join('|')
+  const cacheKey = `${userUid}:${today(now)}:${bucket}:${conversationKey}`
   const cached = suggestionCache.get(cacheKey)
   if (cached && cached.expiresAt > Date.now()) return cached.items
 
@@ -183,7 +183,7 @@ export async function fetchAssistantSuggestions(
   if (!token) throw new Error('Entre na sua conta para gerar sugestões do assistente.')
 
   const controller = new AbortController()
-  const timeout = window.setTimeout(() => controller.abort(), 4000)
+  const timeout = window.setTimeout(() => controller.abort(), 6000)
   let response: Response
   try {
     response = await (options.fetcher ?? fetch)(`${workerUrl(options.workerUrl)}/suggestions`, {

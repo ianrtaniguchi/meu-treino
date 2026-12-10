@@ -365,7 +365,31 @@ export default function Assistente() {
   const [autoTts, setAutoTts] = useState<boolean>(() => isAutoTtsEnabled())
   const [personas, setPersonas] = useState<AssistantPersona[]>(DEFAULT_PERSONAS)
   const [selectedPersonaId, setSelectedPersonaState] = useState<string>(() => getSelectedPersonaId())
+  const [personaMenuOpen, setPersonaMenuOpen] = useState(false)
   const activePersona = personas.find((p) => p.id === selectedPersonaId) ?? personas[0] ?? DEFAULT_PERSONAS[0]
+
+  const getPersonaGlyph = (id: string): string => {
+    switch (id) {
+      case 'jarvis':
+        return '◈'
+      case 'tatico':
+        return '⚡'
+      case 'genio':
+        return '✦'
+      case 'sabio':
+        return '☉'
+      case 'sombrio':
+        return '◆'
+      case 'classico':
+        return '✒'
+      case 'mita':
+        return '♥'
+      case 'kawaii':
+        return '✿'
+      default:
+        return '●'
+    }
+  }
 
   useEffect(() => {
     if (!isOwner) return
@@ -643,6 +667,7 @@ export default function Assistente() {
       setSuggestions(fallbackSuggestions())
       return
     }
+    if (busy) return
     let active = true
     void fetchAssistantSuggestions(activeUid, {
       lastMessages: history.slice(-4).map((message) => ({
@@ -660,7 +685,7 @@ export default function Assistente() {
     return () => {
       active = false
     }
-  }, [activeUid, canUse, history.length])
+  }, [activeUid, canUse, history.length, busy])
 
   const resetTextareaHeight = () => {
     if (textareaRef.current) {
@@ -1196,32 +1221,75 @@ export default function Assistente() {
         rightSlot={
           <div className="assistant-header-actions">
             {isOwner && (
-              <select
-                aria-label="Selecionar persona do assistente"
-                title={activePersona.quando_usar || activePersona.nome}
-                value={activePersona.id}
-                disabled={busy}
-                onChange={(e) => {
-                  const nextId = e.target.value
-                  setSelectedPersonaState(nextId)
-                  setSelectedPersonaId(nextId)
-                }}
-                style={{
-                  background: 'var(--bg-elevated, rgba(255,255,255,0.06))',
-                  color: 'inherit',
-                  border: '1px solid var(--border, rgba(255,255,255,0.14))',
-                  borderRadius: '6px',
-                  padding: '4px 8px',
-                  fontSize: '0.78rem',
-                  cursor: 'pointer',
-                }}
-              >
-                {personas.map((p) => (
-                  <option key={p.id} value={p.id} style={{ background: '#111', color: '#fff' }}>
-                    {p.nome}
-                  </option>
-                ))}
-              </select>
+              <div className="assistant-persona-wrap">
+                <button
+                  type="button"
+                  className="assistant-persona-trigger"
+                  aria-label="Selecionar persona do assistente"
+                  aria-expanded={personaMenuOpen}
+                  title={activePersona.quando_usar || activePersona.nome}
+                  disabled={busy}
+                  onClick={() => setPersonaMenuOpen((prev) => !prev)}
+                >
+                  <span className="assistant-persona-glyph" aria-hidden="true">
+                    {getPersonaGlyph(activePersona.id)}
+                  </span>
+                  <span>{activePersona.nome}</span>
+                  <span aria-hidden="true" style={{ fontSize: '0.7rem', opacity: 0.7 }}>
+                    {personaMenuOpen ? '▴' : '▾'}
+                  </span>
+                </button>
+                {personaMenuOpen && (
+                  <>
+                    <div
+                      className="assistant-persona-backdrop"
+                      onClick={() => setPersonaMenuOpen(false)}
+                      aria-hidden="true"
+                    />
+                    <div className="assistant-persona-menu" role="listbox" aria-label="Escolher agente">
+                      <div className="assistant-persona-menu-head">
+                        <span>Escolha o agente</span>
+                        <span>{personas.length} modos</span>
+                      </div>
+                      {personas.map((p) => {
+                        const isSelected = p.id === activePersona.id
+                        return (
+                          <button
+                            key={p.id}
+                            type="button"
+                            role="option"
+                            aria-selected={isSelected}
+                            className={`assistant-persona-card${isSelected ? ' is-selected' : ''}`}
+                            onClick={() => {
+                              setSelectedPersonaState(p.id)
+                              setSelectedPersonaId(p.id)
+                              setPersonaMenuOpen(false)
+                            }}
+                          >
+                            <span className="assistant-persona-card-icon" aria-hidden="true">
+                              {getPersonaGlyph(p.id)}
+                            </span>
+                            <span className="assistant-persona-card-body">
+                              <span className="assistant-persona-card-top">
+                                <span>{p.nome}</span>
+                                {p.fish_voice_id && <span className="assistant-persona-badge">Voz</span>}
+                                {isSelected && (
+                                  <span className="assistant-persona-badge" style={{ marginLeft: 'auto' }}>
+                                    Ativo
+                                  </span>
+                                )}
+                              </span>
+                              {p.quando_usar && (
+                                <span className="assistant-persona-card-desc">{p.quando_usar}</span>
+                              )}
+                            </span>
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </>
+                )}
+              </div>
             )}
             {(displayMessages.length > 0 || failedTurn) && (
               <button
@@ -1288,7 +1356,18 @@ export default function Assistente() {
             )}
             {displayMessages.map((m) => (
               <div key={m.id} className={`assistant-message-row ${m.role}`}>
-                <div className={`assistant-bubble ${m.role}`}>
+                <div
+                  className={`assistant-bubble ${m.role}${m.content.trim() ? ' is-copyable' : ''}`}
+                  title={m.content.trim() ? 'Toque para copiar' : undefined}
+                  onClick={(e) => {
+                    if (!m.content.trim()) return
+                    const target = e.target as HTMLElement | null
+                    if (target?.closest('button, a, input, textarea')) return
+                    const selected = typeof window !== 'undefined' ? window.getSelection()?.toString() : ''
+                    if (selected && selected.length > 0) return
+                    void handleCopyMessage(m.id, m.content)
+                  }}
+                >
                   {m.role === 'assistant' ? (
                     <>
                       <AssistantMarkdown content={m.content} />
@@ -1327,84 +1406,22 @@ export default function Assistente() {
                                   : 'Ouvir'}
                             </span>
                           </button>
-                          <button
-                            type="button"
-                            className="assistant-tts-button"
-                            onClick={() => void handleCopyMessage(m.id, m.content)}
-                            aria-label="Copiar mensagem"
-                            title="Copiar mensagem"
-                            style={{ opacity: copiedMsgId === m.id ? 0.95 : 0.62 }}
-                          >
-                            <svg
-                              width="13"
-                              height="13"
-                              viewBox="0 0 24 24"
-                              fill="none"
-                              stroke="currentColor"
-                              strokeWidth="2"
-                              strokeLinecap="round"
-                              strokeLinejoin="round"
-                              aria-hidden="true"
-                            >
-                              {copiedMsgId === m.id ? (
-                                <polyline points="20 6 9 17 4 12" />
-                              ) : (
-                                <>
-                                  <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
-                                  <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
-                                </>
-                              )}
-                            </svg>
-                            <span>{copiedMsgId === m.id ? 'Copiado' : 'Copiar'}</span>
-                          </button>
+                          {copiedMsgId === m.id && (
+                            <span className="assistant-copied-pill" role="status">
+                              Copiado ✓
+                            </span>
+                          )}
                         </div>
                       )}
                     </>
                   ) : (
                     <>
                       <div className="assistant-user-text">{m.content}</div>
-                      {m.content.trim() && (
-                        <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '4px' }}>
-                          <button
-                            type="button"
-                            onClick={() => void handleCopyMessage(m.id, m.content)}
-                            aria-label="Copiar mensagem"
-                            title="Copiar mensagem"
-                            style={{
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              gap: '4px',
-                              background: 'transparent',
-                              border: 'none',
-                              color: 'inherit',
-                              opacity: copiedMsgId === m.id ? 0.9 : 0.55,
-                              fontSize: '0.72rem',
-                              cursor: 'pointer',
-                              padding: '1px 2px',
-                            }}
-                          >
-                            <svg
-                              width="12"
-                              height="12"
-                              viewBox="0 0 24 24"
-                              fill="none"
-                              stroke="currentColor"
-                              strokeWidth="2"
-                              strokeLinecap="round"
-                              strokeLinejoin="round"
-                              aria-hidden="true"
-                            >
-                              {copiedMsgId === m.id ? (
-                                <polyline points="20 6 9 17 4 12" />
-                              ) : (
-                                <>
-                                  <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
-                                  <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
-                                </>
-                              )}
-                            </svg>
-                            <span>{copiedMsgId === m.id ? 'Copiado' : ''}</span>
-                          </button>
+                      {copiedMsgId === m.id && (
+                        <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '3px' }}>
+                          <span className="assistant-copied-pill" role="status">
+                            Copiado ✓
+                          </span>
                         </div>
                       )}
                     </>
@@ -1481,7 +1498,16 @@ export default function Assistente() {
             </div>
           )}
 
-          <div className="assistant-suggestions" aria-label="Sugestões rápidas">
+          <div
+            className="assistant-suggestions"
+            aria-label="Sugestões rápidas"
+            onWheel={(e) => {
+              const el = e.currentTarget
+              if (el.scrollWidth > el.clientWidth && Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+                el.scrollLeft += e.deltaY
+              }
+            }}
+          >
             {suggestions.length === 0
               ? [0, 1, 2].map((index) => <span className="assistant-chip-skeleton" key={index} />)
               : suggestions.map((q) => (
