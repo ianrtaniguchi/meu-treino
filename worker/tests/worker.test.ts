@@ -2332,7 +2332,7 @@ describe('notifyDiscordHealthWebhook', () => {
   })
 
   it('envia embed formatado quando a URL de webhook do Discord é válida', async () => {
-    const fetcher = vi.fn(async () => new Response(null, { status: 204 }))
+    const fetcher = vi.fn<typeof fetch>(async () => new Response(null, { status: 204 }))
     const ok = await notifyDiscordHealthWebhook(
       'https://discord.com/api/webhooks/123456/abcdef',
       {

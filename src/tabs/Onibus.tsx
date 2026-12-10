@@ -7,7 +7,9 @@ import {
   FALLBACK_CETURB_LINES_RAW,
   fetchLines,
   getFavoriteLineIds,
+  getRecentLineIds,
   mapRawLineToCeturbLine,
+  syncBulkSchedules,
   toggleFavoriteLineId,
 } from '../services/ceturbService'
 import type { CeturbLine } from '../types/ceturb'
@@ -41,6 +43,16 @@ export default function Onibus() {
 
   useEffect(() => {
     void loadLines(false)
+    if (typeof navigator === 'undefined' || navigator.onLine) {
+      const priorityLines = [
+        ...getFavoriteLineIds(),
+        ...getRecentLineIds(),
+        '0401',
+        '0402',
+        '0403',
+      ].slice(0, 10)
+      void syncBulkSchedules(priorityLines).catch(() => null)
+    }
   }, [])
 
   const handleToggleFavorite = (lineId: string) => {

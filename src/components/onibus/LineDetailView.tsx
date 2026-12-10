@@ -16,10 +16,10 @@ import {
   parseGeocontrolVehiclePositions,
 } from '../../services/ceturbService'
 import type {
-  CeturbDayTab,
   CeturbLine,
   CeturbLineItineraryBundle,
   CeturbLineScheduleBundle,
+  CeturbScheduleDayKey,
   GeocontrolItineraryInfo,
   GeocontrolVehiclePosition,
 } from '../../types/ceturb'
@@ -34,13 +34,20 @@ interface LineDetailViewProps {
   onSelectStop?: (stop: BusStop) => void
 }
 
-const DAY_TABS: Array<{ key: CeturbDayTab; label: string }> = [
+const BASE_DAY_TABS: Array<{ key: CeturbScheduleDayKey; label: string }> = [
   { key: 'uteis', label: 'Útil' },
   { key: 'sabado', label: 'Sábado' },
   { key: 'domingo', label: 'Domingo' },
 ]
 
+const EXTRA_DAY_TABS: Array<{ key: 'feriados' | 'atipicos'; label: string }> = [
+  { key: 'feriados', label: 'Feriado' },
+  { key: 'atipicos', label: 'Atípico' },
+]
+
 const VEHICLE_POLL_INTERVAL_MS = 18_000
+const TRANSIENT_GPS_HOLD_MS = 45_000
+const ITINERARY_RETRY_COOLDOWN_MS = 60_000
 
 function orderRouteCoordinates(
   points: Array<{ lat: number; lon: number; label: string }>,
@@ -288,7 +295,7 @@ export default function LineDetailView({
   onSelectStop,
 }: LineDetailViewProps) {
   const [now, setNow] = useState<Date>(() => new Date())
-  const [dayTab, setDayTab] = useState<CeturbDayTab>(() => getActiveDayTabForDate(new Date()))
+  const [dayTab, setDayTab] = useState<CeturbScheduleDayKey>(() => getActiveDayTabForDate(new Date()))
   const [terminalIdx, setTerminalIdx] = useState<number>(0)
   const [sectionView, setSectionView] = useState<'horarios' | 'itinerario'>('horarios')
   const [itineraryDir, setItineraryDir] = useState<'ida' | 'volta'>('ida')
@@ -349,15 +356,26 @@ export default function LineDetailView({
   }, [line.id, loadItinerary, loadSchedules])
 
   // Sincroniza alternância rápida Ida/Volta com o terminal de saída quando houver 2 terminais
+  const resolveDayGroup = useCallback(
+    (bundle: CeturbLineScheduleBundle | null, key: CeturbScheduleDayKey) => {
+      if (!bundle) return undefined
+      if (key === 'feriados' || key === 'atipicos') {
+        return bundle.extraDays?.[key]
+      }
+      return bundle.days[key]
+    },
+    [],
+  )
+
   const handleToggleDirection = (dir: 'ida' | 'volta') => {
     setItineraryDir(dir)
-    const terms = scheduleBundle?.days[dayTab]?.terminals ?? []
+    const terms = resolveDayGroup(scheduleBundle, dayTab)?.terminals ?? []
     if (terms.length > 1) {
       setTerminalIdx(dir === 'ida' ? 0 : 1)
     }
   }
 
-  // Rastreamento ao vivo de veículos (obterUltimaPosicaoDoVeiculo + listarItinerarios) com pausa em background
+  // Rastreamento ao vivo de veículos (obterUltimaPosicaoDoVeiculo + listarItinerarios) isolado dos quadros programados
   useEffect(() => {
     if (geocontrolLiveSetting === false) {
       setGpsStatus('disabled')
@@ -375,12 +393,17 @@ export default function LineDetailView({
     let timer: number | undefined
     let matchingItins: GeocontrolItineraryInfo[] = []
     let itineraryIndex: Map<number, GeocontrolItineraryInfo> | undefined
+    let lastItinAttemptAt = 0
+    let lastLiveSuccessAt = 0
+    let lastLiveVehicles: GeocontrolVehiclePosition[] = []
     const normCode = normalizeLineRef(line.code || line.id)
 
     const pollVehicles = async () => {
       if (!active || document.visibilityState === 'hidden' || !navigator.onLine) return
       try {
-        if (matchingItins.length === 0) {
+        const nowTs = Date.now()
+        if (matchingItins.length === 0 && nowTs - lastItinAttemptAt >= ITINERARY_RETRY_COOLDOWN_MS) {
+          lastItinAttemptAt = nowTs
           const allItinJson = await listarItinerarios().catch(() => null)
           if (allItinJson) {
             const parsedItins = parseGeocontrolItineraries(allItinJson)
@@ -408,13 +431,23 @@ export default function LineDetailView({
             (v.itineraryId !== undefined && itinIds.has(v.itineraryId)),
         )
         if (active) {
+          lastLiveVehicles = filtered
+          if (filtered.length > 0) lastLiveSuccessAt = Date.now()
           setVehicles(filtered)
           setGpsStatus(filtered.length > 0 ? 'live' : 'scheduled')
         }
       } catch {
         if (active) {
-          setVehicles([])
-          setGpsStatus(navigator.onLine ? 'scheduled' : 'offline')
+          // Isola oscilações transitórias (5xx/503) da Geocontrol sem derrubar a visualização nem piscar os pinos imediatamente
+          const canHoldRecent =
+            navigator.onLine &&
+            lastLiveVehicles.length > 0 &&
+            Date.now() - lastLiveSuccessAt <= TRANSIENT_GPS_HOLD_MS
+          if (!canHoldRecent) {
+            lastLiveVehicles = []
+            setVehicles([])
+            setGpsStatus(navigator.onLine ? 'scheduled' : 'offline')
+          }
         }
       }
     }
@@ -439,7 +472,14 @@ export default function LineDetailView({
     }
   }, [geocontrolLiveSetting, line.code, line.id])
 
-  const dayGroup = scheduleBundle?.days[dayTab]
+  const visibleDayTabs = useMemo(() => {
+    const extras = EXTRA_DAY_TABS.filter(
+      (tab) => (scheduleBundle?.extraDays?.[tab.key]?.terminals.length ?? 0) > 0,
+    )
+    return [...BASE_DAY_TABS, ...extras]
+  }, [scheduleBundle])
+
+  const dayGroup = resolveDayGroup(scheduleBundle, dayTab) ?? scheduleBundle?.days.uteis
   const terminals = dayGroup?.terminals ?? []
   const activeTerminal = terminals[terminalIdx] ?? terminals[0] ?? null
   const departures = activeTerminal?.departures ?? []
@@ -517,6 +557,7 @@ export default function LineDetailView({
             {scheduleBundle?.effectiveDate && (
               <span className="chip">vigência: {scheduleBundle.effectiveDate}</span>
             )}
+            {scheduleBundle?.stale && <span className="chip">cache salvo</span>}
           </div>
           <h3 style={{ fontSize: 16, lineHeight: 1.35 }}>
             {scheduleBundle?.lineName || line.name}
@@ -578,13 +619,18 @@ export default function LineDetailView({
 
       {sectionView === 'horarios' && (
         <>
-          <div className="fitness-seg" role="tablist" aria-label="Tipo de dia">
-            {DAY_TABS.map((t) => {
+          <div
+            className="fitness-seg"
+            role="tablist"
+            aria-label="Tipo de dia"
+            style={{
+              gridTemplateColumns: `repeat(${visibleDayTabs.length}, minmax(0, 1fr))`,
+            }}
+          >
+            {visibleDayTabs.map((t) => {
+              const group = resolveDayGroup(scheduleBundle, t.key)
               const count =
-                scheduleBundle?.days[t.key]?.terminals?.reduce(
-                  (acc, term) => acc + term.departures.length,
-                  0,
-                ) ?? 0
+                group?.terminals?.reduce((acc, term) => acc + term.departures.length, 0) ?? 0
               return (
                 <button
                   key={t.key}
@@ -603,7 +649,7 @@ export default function LineDetailView({
             })}
           </div>
 
-          {schedLoading && (
+          {schedLoading && !scheduleBundle && (
             <div className="card muted small">
               Consultando horários oficiais da linha {line.code} na Ceturb-ES…
             </div>
@@ -618,7 +664,7 @@ export default function LineDetailView({
             </div>
           )}
 
-          {!schedLoading && !schedError && scheduleBundle && (
+          {scheduleBundle && (
             <>
               {terminals.length > 1 && (
                 <div className="card stack">
@@ -663,7 +709,7 @@ export default function LineDetailView({
                     <div style={{ textAlign: 'right' }}>
                       <span className="tag-pr">
                         {!isViewingTodayTab
-                          ? DAY_TABS.find((d) => d.key === dayTab)?.label
+                          ? visibleDayTabs.find((d) => d.key === dayTab)?.label
                           : nextDeparture.isTomorrow
                             ? '1º de amanhã'
                             : nextDeparture.minutesUntil === 0
@@ -687,7 +733,7 @@ export default function LineDetailView({
 
               {!activeTerminal || departures.length === 0 ? (
                 <div className="card muted small">
-                  Nenhuma partida cadastrada para {DAY_TABS.find((d) => d.key === dayTab)?.label} nesta linha.
+                  Nenhuma partida cadastrada para {visibleDayTabs.find((d) => d.key === dayTab)?.label} nesta linha.
                 </div>
               ) : (
                 <div className="card stack">
@@ -750,7 +796,7 @@ export default function LineDetailView({
             />
           </div>
 
-          {itinLoading && (
+          {itinLoading && !itineraryBundle && (
             <div className="card muted small">
               Carregando itinerário da linha {line.code} na Ceturb-ES…
             </div>
@@ -765,7 +811,7 @@ export default function LineDetailView({
             </div>
           )}
 
-          {!itinLoading && !itinError && itineraryBundle && (
+          {itineraryBundle && (
             <div className="card">
               {filteredStreets.length === 0 ? (
                 <div className="muted small">

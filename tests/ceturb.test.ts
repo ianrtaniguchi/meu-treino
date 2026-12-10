@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import {
   calculateIntegratedFare,
   calculateRoute,
+  FALLBACK_CETURB_LINES_RAW,
   fetchFares,
   fetchItinerary,
   fetchLines,
@@ -11,10 +12,15 @@ import {
   findNextDeparture,
   getActiveDayTabForDate,
   getFavoriteLineIds,
+  listarPontosDeParada,
+  mapRawDayToTab,
+  mapRawLineToCeturbLine,
+  mapRawScheduleDayKey,
   normalizeLineCode,
   obterUltimaPosicaoDoVeiculo,
   parseGeocontrolItineraries,
   parseGeocontrolVehiclePositions,
+  syncBulkSchedules,
   toggleFavoriteLineId,
 } from '../src/services/ceturbService'
 import { handleRequest, resetWorkerCachesForTest, type Env } from '../worker/src/index'
@@ -434,5 +440,136 @@ describe('Ceturb-ES Service & Worker Proxy', () => {
       direction: 'Ida',
       itineraryId: 88,
     })
+  })
+
+  it('isola horários de Domingo de Atípicos entre Feriados (TP_Horario=4) e Feriado (TP_Horario=11)', async () => {
+    expect(mapRawDayToTab(3, 'DOMINGOS')).toBe('domingo')
+    expect(mapRawDayToTab(4, 'ATÍPICOS ENTRE FERIADOS')).toBeNull()
+    expect(mapRawDayToTab(11, 'FERIADO')).toBeNull()
+    expect(mapRawScheduleDayKey(4, 'ATÍPICOS ENTRE FERIADOS')).toBe('atipicos')
+    expect(mapRawScheduleDayKey(11, 'FERIADO')).toBe('feriados')
+
+    const bundle = await fetchSchedules('501', {
+      fetcher: async () =>
+        new Response(
+          JSON.stringify({
+            line: '0501',
+            schedules: [
+              {
+                Linha: '0501',
+                Hora_Saida: '07:00',
+                TP_Horario: 3,
+                Descricao_Hora: 'DOMINGOS',
+                Desc_Terminal: 'TERMINAL JACARAIPE',
+                Terminal_Seq: 1,
+              },
+              {
+                Linha: '0501',
+                Hora_Saida: '06:12',
+                TP_Horario: 4,
+                Descricao_Hora: 'ATÍPICOS ENTRE FERIADOS',
+                Desc_Terminal: 'TERMINAL JACARAIPE',
+                Terminal_Seq: 1,
+              },
+              {
+                Linha: '0501',
+                Hora_Saida: '08:30',
+                TP_Horario: 11,
+                Descricao_Hora: 'FERIADO',
+                Desc_Terminal: 'TERMINAL JACARAIPE',
+                Terminal_Seq: 1,
+              },
+            ],
+            observations: [],
+          }),
+          { status: 200 },
+        ),
+    })
+
+    expect(bundle.days.domingo.terminals[0].departures.map((d) => d.time)).toEqual(['07:00'])
+    expect(bundle.extraDays?.atipicos?.terminals[0].departures.map((d) => d.time)).toEqual(['06:12'])
+    expect(bundle.extraDays?.feriados?.terminals[0].departures.map((d) => d.time)).toEqual(['08:30'])
+  })
+
+  it('preserva o cache em localStorage durante erros 503/5xx ou arrays vazios anômalos e suporta syncBulkSchedules', async () => {
+    // 1. Popula cache válido via syncBulkSchedules
+    const bulkOut = await syncBulkSchedules(['500', '401'], {
+      workerBaseUrl: 'https://worker.example',
+      fetcher: async () =>
+        new Response(
+          JSON.stringify({
+            source: 'ceturb-partidas-bulk',
+            schedulesByLine: {
+              '0500': {
+                schedules: [
+                  {
+                    codigo_linha: '0500',
+                    hora_saida: '05:40',
+                    tp_horario: 1,
+                    descricao_hora: 'DIAS ÚTEIS',
+                    desc_terminal: 'TERMINAL VILA VELHA',
+                  },
+                ],
+                observations: [],
+              },
+            },
+          }),
+          { status: 200 },
+        ),
+    })
+    expect(bulkOut['0500'].days.uteis.terminals[0].departures[0].time).toBe('05:40')
+
+    // 2. Simula falha HTTP 503 durante forceRefresh: deve devolver o cache sem corromper o localStorage
+    const after503 = await fetchSchedules('500', {
+      workerBaseUrl: 'https://worker.example',
+      forceRefresh: true,
+      fetcher: async () => new Response('Service Unavailable', { status: 503 }),
+    })
+    expect(after503.fromCache).toBe(true)
+    expect(after503.stale).toBe(true)
+    expect(after503.days.uteis.terminals[0].departures[0].time).toBe('05:40')
+
+    // 3. Simula resposta 200 vazia anômala: não deve apagar o cache válido do localStorage
+    const afterEmpty200 = await fetchSchedules('500', {
+      workerBaseUrl: 'https://worker.example',
+      forceRefresh: true,
+      fetcher: async () =>
+        new Response(JSON.stringify({ line: '0500', schedules: [], observations: [] }), {
+          status: 200,
+        }),
+    })
+    expect(afterEmpty200.fromCache).toBe(true)
+    expect(afterEmpty200.days.uteis.terminals[0].departures[0].time).toBe('05:40')
+
+    // 4. listarPontosDeParada também preserva localStorage quando a Geocontrol oscila com 503
+    await listarPontosDeParada([6233], {
+      workerBaseUrl: 'https://worker.example',
+      fetcher: async () =>
+        new Response(JSON.stringify([{ idPontoDeParada: 6233, nome: 'Av. Vitória' }]), {
+          status: 200,
+        }),
+    })
+    const cachedStopOn503 = await listarPontosDeParada([6233], {
+      workerBaseUrl: 'https://worker.example',
+      forceRefresh: true,
+      fetcher: async () =>
+        new Response(JSON.stringify({ error: '503', code: 'GEOCONTROL_UNAVAILABLE' }), {
+          status: 503,
+        }),
+    })
+    expect(cachedStopOn503).toEqual([{ idPontoDeParada: 6233, nome: 'Av. Vitória' }])
+  })
+
+  it('mapeia corretamente as linhas atualizadas do Aquaviário GV (401, 402, 403) e Bike GV (400)', () => {
+    const fallbackLines = FALLBACK_CETURB_LINES_RAW.map(mapRawLineToCeturbLine)
+    const l400 = fallbackLines.find((l) => l.id === '0400')
+    const l401 = fallbackLines.find((l) => l.id === '0401')
+    const l402 = fallbackLines.find((l) => l.id === '0402')
+    const l403 = fallbackLines.find((l) => l.id === '0403')
+    expect(l400?.category).toBe('bikegv')
+    expect(l401?.category).toBe('aquaviario')
+    expect(l401?.name).toContain('PORTO DE SANTANA / PRAÇA DO PAPA VIA RODOVIÁRIA')
+    expect(l402?.name).toContain('PRAÇA DO PAPA / PRAINHA')
+    expect(l403?.name).toContain('PORTO DE SANTANA / PRAINHA VIA RODOVIÁRIA')
   })
 })

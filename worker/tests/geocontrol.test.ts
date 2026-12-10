@@ -187,11 +187,256 @@ describe('Geocontrol proxy allowlist', () => {
       new URL('https://worker.test/ceturb/fares'),
       new Request('https://worker.test/ceturb/fares'),
       corsHeaders,
+      {
+        fetcher: async () => new Response('', { status: 401 }),
+        retryDelayMs: 0,
+      },
     )
     expect(faresRes.status).toBe(200)
     const fares = (await faresRes.json()) as { modals: Array<{ id: string; price: number }> }
     expect(fares.modals.find((m) => m.id === 'transcol-util')?.price).toBe(5.1)
     expect(fares.modals.find((m) => m.id === 'transcol-domingo')?.price).toBe(4.5)
     expect(fares.modals.find((m) => m.id === 'bikegv')?.price).toBe(2.55)
+  })
+
+  it('prioritizes api.partidas.ceturb.es.gov.br (with optional JWT login) for schedules, bulk sync, itineraries, SITRIP and Aquaviário', async () => {
+    const calledUrls: string[] = []
+    const fetcher: typeof fetch = async (input, init) => {
+      const u = String(input)
+      calledUrls.push(u)
+      if (u.endsWith('/api/auth/login')) {
+        return new Response(JSON.stringify({ token: 'jwt-partidas-123' }), { status: 200 })
+      }
+      const auth = new Headers(init?.headers).get('Authorization')
+      expect(auth).toBe('Bearer jwt-partidas-123')
+
+      if (u.includes('ObterTodosOsQuadrosDeHorarios') && u.includes('transcolquadrohorario')) {
+        return new Response(
+          JSON.stringify({
+            dados: [
+              {
+                codigo_linha: '501',
+                descricao_linha: 'T. JACARAÍPE / T. ITAPARICA',
+                hora_saida: '06:10',
+                tp_horario: 1,
+                descricao_hora: 'DIAS ÚTEIS',
+                desc_terminal: 'TERMINAL JACARAIPE',
+                terminal_seq: 1,
+                tipo_orientacao: 'L',
+                descricao_orientacao: 'VOLTA DIRETO DO T. JACARAÍPE',
+                dt_inicio: '12/08/2026',
+              },
+            ],
+          }),
+          { status: 200 },
+        )
+      }
+      if (u.includes('ObterTodosOsQuadrosDeHorarios') && u.includes('aquaviarioquadrohorario')) {
+        return new Response(
+          JSON.stringify([
+            {
+              codigo_linha: '0401',
+              descricao_linha: 'PORTO DE SANTANA / PRAÇA DO PAPA VIA RODOVIÁRIA - AQUAVIÁRIO',
+              hora_saida: '06:15',
+              tp_horario: 1,
+              descricao_hora: 'DIAS ÚTEIS',
+              desc_terminal: 'PORTO DE SANTANA',
+            },
+          ]),
+          { status: 200 },
+        )
+      }
+      if (u.includes('ObterItineariosPorLinhaPorBuscaExata')) {
+        return new Response(
+          JSON.stringify([
+            { codigo_linha: '501', desc_via: 'AV. FERNANDO FERRARI', sentido: 'I', sequencia: 1 },
+            { codigo_linha: '501', desc_via: 'RETA DA PENHA', sentido: 'V', sequencia: 1 },
+          ]),
+          { status: 200 },
+        )
+      }
+      if (u.includes('RetornarQuadrosTarifariosDoSITRIP')) {
+        return new Response(
+          JSON.stringify([
+            {
+              linha: '015',
+              origem: 'VITÓRIA',
+              destino: 'GUARAPARI',
+              tipo_servico: 'Convencional',
+              valor: 21.5,
+            },
+          ]),
+          { status: 200 },
+        )
+      }
+      return new Response('[]', { status: 200 })
+    }
+
+    const env = {
+      CETURB_PARTIDAS_LOGIN: 'svc_user',
+      CETURB_PARTIDAS_PASSWORD: 'svc_password',
+    }
+
+    const bulkRes = await handleCeturbProxyRequest(
+      new URL('https://worker.test/ceturb/schedules/bulk'),
+      new Request('https://worker.test/ceturb/schedules/bulk'),
+      corsHeaders,
+      { fetcher, env, nowMs: 1_000, retryDelayMs: 0 },
+    )
+    expect(bulkRes.status).toBe(200)
+    const bulkBody = (await bulkRes.json()) as {
+      source: string
+      lineCount: number
+      schedulesByLine: Record<string, { schedules: unknown[]; observations: unknown[] }>
+    }
+    expect(bulkBody.source).toBe('ceturb-partidas-bulk')
+    expect(bulkBody.lineCount).toBe(2)
+    expect(bulkBody.schedulesByLine['0501'].schedules).toHaveLength(1)
+    expect(bulkBody.schedulesByLine['0501'].observations).toEqual([
+      { Tipo_Orientacao: 'L', Descricao_Orientacao: 'VOLTA DIRETO DO T. JACARAÍPE' },
+    ])
+    expect(bulkBody.schedulesByLine['0401'].schedules).toHaveLength(1)
+
+    // Subsequent single-line query for 501 is served directly from the warmed bulk cache
+    const callsBeforeSingle = calledUrls.length
+    const singleRes = await handleCeturbProxyRequest(
+      new URL('https://worker.test/ceturb/schedules?line=501'),
+      new Request('https://worker.test/ceturb/schedules?line=501'),
+      corsHeaders,
+      { fetcher, env, nowMs: 2_000, retryDelayMs: 0 },
+    )
+    expect(singleRes.status).toBe(200)
+    expect(calledUrls.length).toBe(callsBeforeSingle)
+
+    const itinRes = await handleCeturbProxyRequest(
+      new URL('https://worker.test/ceturb/itinerary?line=501'),
+      new Request('https://worker.test/ceturb/itinerary?line=501'),
+      corsHeaders,
+      { fetcher, env, nowMs: 2_000, retryDelayMs: 0 },
+    )
+    expect(itinRes.status).toBe(200)
+    const itinBody = (await itinRes.json()) as { source: string; itinerary: Array<{ Sentido: string }> }
+    expect(itinBody.source).toBe('ceturb-partidas-api')
+    expect(itinBody.itinerary).toHaveLength(2)
+
+    const faresRes = await handleCeturbProxyRequest(
+      new URL('https://worker.test/ceturb/fares'),
+      new Request('https://worker.test/ceturb/fares'),
+      corsHeaders,
+      { fetcher, env, nowMs: 2_000, retryDelayMs: 0 },
+    )
+    const faresBody = (await faresRes.json()) as {
+      source: string
+      sitripSections: Array<{ origin: string; destination: string; price: number }>
+      modals: Array<{ id: string }>
+    }
+    expect(faresBody.source).toBe('ceturb-partidas-sitrip+gv')
+    expect(faresBody.sitripSections[0]).toMatchObject({
+      origin: 'VITÓRIA',
+      destination: 'GUARAPARI',
+      price: 21.5,
+    })
+    expect(faresBody.modals.some((m) => m.id === 'sitrip-intermunicipal')).toBe(true)
+  })
+
+  it('falls back seamlessly from api.partidas (401/503) to api.onibus (including alphanumeric 073N) and CKAN Dados Abertos ES', async () => {
+    const fetcher: typeof fetch = async (input) => {
+      const u = String(input)
+      if (u.includes('api.partidas.ceturb.es.gov.br')) {
+        return new Response('', { status: 401 })
+      }
+      if (u.endsWith('/api/BuscaHorarios/73')) {
+        return new Response(
+          JSON.stringify([
+            {
+              Linha: '0073',
+              Hora_Saida: '06:05',
+              TP_Horario: 1,
+              Descricao_Hora: 'DIAS ÚTEIS',
+              Desc_Terminal: 'TABUAZEIRO',
+              Terminal_Seq: 1,
+              Tipo_Orientacao: 'N',
+            },
+            {
+              Linha: '0073',
+              Hora_Saida: '07:10',
+              TP_Horario: 1,
+              Descricao_Hora: 'DIAS ÚTEIS',
+              Desc_Terminal: 'TABUAZEIRO',
+              Terminal_Seq: 1,
+              Tipo_Orientacao: 'S',
+            },
+          ]),
+          { status: 200 },
+        )
+      }
+      if (u.endsWith('/api/BuscaHorarioObse/73')) {
+        return new Response(
+          JSON.stringify([
+            { Tipo_Orientacao: 'N', Descricao_Orientacao: 'LINHA 073N VIA BEIRA MAR' },
+            { Tipo_Orientacao: 'S', Descricao_Orientacao: 'LINHA 073S VIA JUCUTUQUARA' },
+          ]),
+          { status: 200 },
+        )
+      }
+      if (u.includes('dados.es.gov.br/api/3/action/datastore_search')) {
+        return new Response(
+          JSON.stringify({
+            success: true,
+            result: {
+              records: [
+                {
+                  'Linha Municipal': '010B',
+                  'Linha Transcol': '506',
+                  Logradouro: 'AV. VITÓRIA',
+                  Sentido: 'Ida',
+                },
+              ],
+            },
+          }),
+          { status: 200 },
+        )
+      }
+      return new Response('not found', { status: 404 })
+    }
+
+    const alphaSchedRes = await handleCeturbProxyRequest(
+      new URL('https://worker.test/ceturb/schedules?line=073N'),
+      new Request('https://worker.test/ceturb/schedules?line=073N'),
+      corsHeaders,
+      { fetcher, nowMs: 1_000, retryDelayMs: 0 },
+    )
+    expect(alphaSchedRes.status).toBe(200)
+    const alphaBody = (await alphaSchedRes.json()) as {
+      source: string
+      line: string
+      schedules: Array<{ Hora_Saida: string; Linha: string }>
+      observations: Array<{ Tipo_Orientacao: string }>
+    }
+    expect(alphaBody.source).toBe('ceturb-onibus-fallback')
+    expect(alphaBody.line).toBe('073N')
+    expect(alphaBody.schedules).toHaveLength(1)
+    expect(alphaBody.schedules[0].Hora_Saida).toBe('06:05')
+    expect(alphaBody.observations).toEqual([
+      { Tipo_Orientacao: 'N', Descricao_Orientacao: 'LINHA 073N VIA BEIRA MAR' },
+    ])
+
+    const intRes = await handleCeturbProxyRequest(
+      new URL('https://worker.test/ceturb/integrations'),
+      new Request('https://worker.test/ceturb/integrations'),
+      corsHeaders,
+      { fetcher, nowMs: 1_000, retryDelayMs: 0 },
+    )
+    expect(intRes.status).toBe(200)
+    const intBody = (await intRes.json()) as {
+      source: string
+      integrations: Array<{ linha_origem: string; linha_destino: string; local: string }>
+    }
+    expect(intBody.source).toBe('dados-es-ckan+pit-reference')
+    expect(
+      intBody.integrations.some(
+        (i) => i.linha_origem === '010B' && i.linha_destino === '506' && i.local.includes('AV. VITÓRIA'),
+      ),
+    ).toBe(true)
   })
 })

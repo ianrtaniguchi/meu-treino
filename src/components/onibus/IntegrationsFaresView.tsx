@@ -25,6 +25,7 @@ export default function IntegrationsFaresView() {
   )
   const [fares, setFares] = useState<CeturbFareBundle>(FALLBACK_FARES)
   const [search, setSearch] = useState<string>('')
+  const [sitripSearch, setSitripSearch] = useState<string>('')
   const [loading, setLoading] = useState<boolean>(false)
 
   // Simulador rápido de integração (Terminal vs Temporal vs Aquaviário)
@@ -86,6 +87,26 @@ export default function IntegrationsFaresView() {
       return hay.includes(q)
     })
   }, [integrations, search])
+
+  const filteredSitripSections = useMemo(() => {
+    const sections = fares.sitripSections ?? []
+    const q = sitripSearch.trim().toLowerCase()
+    if (!q) return sections.slice(0, 40)
+    return sections
+      .filter((s) =>
+        [s.lineCode, s.origin, s.destination, s.serviceType, s.company]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase()
+          .includes(q),
+      )
+      .slice(0, 60)
+  }, [fares.sitripSections, sitripSearch])
+
+  const visibleIntegrations = useMemo(
+    () => (search.trim() ? filteredIntegrations.slice(0, 120) : filteredIntegrations.slice(0, 50)),
+    [filteredIntegrations, search],
+  )
 
   return (
     <div className="stack">
@@ -254,6 +275,47 @@ export default function IntegrationsFaresView() {
         ))}
       </div>
 
+      {/* Seções Tarifárias Intermunicipais SITRIP (quando disponíveis via api.partidas) */}
+      {fares.sitripSections && fares.sitripSections.length > 0 && (
+        <div className="card stack">
+          <div className="row between">
+            <b>Seções Tarifárias SITRIP ({fares.sitripSections.length})</b>
+            <span className="chip">Intermunicipal ES</span>
+          </div>
+          <input
+            type="search"
+            placeholder="Buscar cidade de origem ou destino no SITRIP (ex.: Vitória, Guarapari)..."
+            value={sitripSearch}
+            onChange={(e) => setSitripSearch(e.target.value)}
+            aria-label="Filtrar seções tarifárias do SITRIP"
+          />
+          {filteredSitripSections.length === 0 ? (
+            <div className="muted small">
+              Nenhuma seção SITRIP encontrada para "{sitripSearch}".
+            </div>
+          ) : (
+            filteredSitripSections.map((sec, idx) => (
+              <div
+                key={`${sec.lineCode}-${sec.origin}-${sec.destination}-${idx}`}
+                className="item"
+              >
+                <span className="bus-badge">{sec.lineCode}</span>
+                <span className="grow">
+                  <span style={{ display: 'block', fontWeight: 600, fontSize: 13 }}>
+                    {sec.origin} → {sec.destination}
+                  </span>
+                  <span className="muted small" style={{ display: 'block' }}>
+                    {sec.serviceType}
+                    {sec.company ? ` · ${sec.company}` : ''}
+                  </span>
+                </span>
+                <b className="green">{formatBRL(sec.price)}</b>
+              </div>
+            ))
+          )}
+        </div>
+      )}
+
       {/* Matriz e Pontos de Conexão da Integração Temporal */}
       <div className="card stack">
         <div className="row between">
@@ -263,43 +325,52 @@ export default function IntegrationsFaresView() {
 
         <input
           type="search"
-          placeholder="Filtrar por linha (ex.: 500, 503, 401) ou ponto (ex.: Ifes, UFES, Reta da Penha)..."
+          placeholder="Filtrar por linha (ex.: 500, 503, 010B, 401) ou ponto (ex.: Ifes, UFES, Reta da Penha)..."
           value={search}
           onChange={(e) => setSearch(e.target.value)}
           aria-label="Filtrar conexões de integração temporal"
         />
 
-        {filteredIntegrations.length === 0 ? (
+        {visibleIntegrations.length === 0 ? (
           <div className="muted small">
             Nenhuma conexão encontrada para "{search}". Nos 10 terminais urbanos a integração física
             também é gratuita entre todas as linhas.
           </div>
         ) : (
-          filteredIntegrations.map((item) => (
-            <div key={item.codigo} className="item" style={{ alignItems: 'flex-start' }}>
-              <div className="stack grow" style={{ gap: 4 }}>
-                <div className="row between">
-                  <div className="row" style={{ gap: 6 }}>
-                    <span className="bus-badge">{item.linha_origem}</span>
-                    <span className="muted small">⇄</span>
-                    <span className="bus-badge">{item.linha_destino}</span>
+          <>
+            {visibleIntegrations.map((item) => (
+              <div key={item.codigo} className="item" style={{ alignItems: 'flex-start' }}>
+                <div className="stack grow" style={{ gap: 4 }}>
+                  <div className="row between">
+                    <div className="row" style={{ gap: 6 }}>
+                      <span className="bus-badge">{item.linha_origem}</span>
+                      <span className="muted small">⇄</span>
+                      <span className="bus-badge">{item.linha_destino}</span>
+                    </div>
+                    <span className="tag-pr">
+                      janela: {item.tempo || `${item.tempo_para_integracao ?? '01:30'}h`}
+                    </span>
                   </div>
-                  <span className="tag-pr">
-                    janela: {item.tempo || `${item.tempo_para_integracao ?? '01:30'}h`}
-                  </span>
-                </div>
-                <div className="small" style={{ fontWeight: 600 }}>
-                  {item.linha_origem_completo}
-                </div>
-                <div className="small muted">↳ conecta com: {item.linha_destino_completo}</div>
-                {item.local && (
-                  <div className="small">
-                    <span className="green">Ponto de conexão:</span> {item.local}
+                  <div className="small" style={{ fontWeight: 600 }}>
+                    {item.linha_origem_completo}
                   </div>
-                )}
+                  <div className="small muted">↳ conecta com: {item.linha_destino_completo}</div>
+                  {item.local && (
+                    <div className="small">
+                      <span className="green">Ponto de conexão:</span> {item.local}
+                    </div>
+                  )}
+                </div>
               </div>
-            </div>
-          ))
+            ))}
+            {filteredIntegrations.length > visibleIntegrations.length && (
+              <div className="muted small">
+                Exibindo {visibleIntegrations.length} de {filteredIntegrations.length} conexões
+                oficiais Ceturb-ES / Dados Abertos ES. Use a busca acima para filtrar sua linha ou
+                avenida.
+              </div>
+            )}
+          </>
         )}
       </div>
     </div>

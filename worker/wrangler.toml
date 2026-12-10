@@ -51,3 +51,9 @@ new_sqlite_classes = ["MoodleAttemptLimiter"]
 
 [triggers]
 crons = ["*/5 * * * *"]
+
+[observability]
+enabled = true
+
+[observability.traces]
+enabled = true

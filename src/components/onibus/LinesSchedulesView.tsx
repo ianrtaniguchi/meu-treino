@@ -736,7 +736,7 @@ function LiveStopsMapWorkspace({
           const ceturbLine = lines.find(
             (c) => normalizeLineRef(c.code) === lineKey || normalizeLineRef(c.id) === lineKey,
           )
-          if (!ceturbLine || !/^\d+$/.test(ceturbLine.code)) return
+          if (!ceturbLine) return
           const bundle = await fetchSchedules(ceturbLine.id, { lineName: ceturbLine.name })
           const upcoming = getUpcomingCeturbSchedules(bundle, ceturbLine.code, new Date(), 4)
           if (upcoming.length > 0) {
@@ -808,7 +808,7 @@ function LiveStopsMapWorkspace({
 
           if (directIds.length > 0) {
             try {
-              const directResponse = await listarPontosDeParada(directIds, { forceRefresh: true })
+              const directResponse = await listarPontosDeParada(directIds)
               const directStops = extractGeocontrolStops(directResponse)
               for (const candidate of directStops) {
                 allCandidatesById.set(candidate.id, candidate)
@@ -1038,7 +1038,10 @@ function LiveStopsMapWorkspace({
     let active = true
     let gpsInFlight = false
     let hasResponse = false
+    let lastLiveSuccessAt = 0
+    let lastLiveVehicles: GeocontrolVehiclePosition[] = []
     let itineraryIndex: Map<number, GeocontrolItineraryInfo> | undefined
+    let lastItinAttemptAt = 0
     const targetLineKeys = activeRouteRef
       ? new Set([normalizeLineRef(activeRouteRef)])
       : new Set(stopLineKeysKey.split(',').filter(Boolean))
@@ -1046,12 +1049,14 @@ function LiveStopsMapWorkspace({
     const pollOfficialGps = async () => {
       if (!active || gpsInFlight || document.visibilityState === 'hidden') return
       if (!navigator.onLine) {
+        lastLiveVehicles = []
         setLiveVehicles([])
         setLiveUpdatedAt(null)
         setLiveStatus('offline')
         return
       }
       if (targetLineKeys.size === 0) {
+        lastLiveVehicles = []
         setLiveVehicles([])
         setLiveStatus('no-vehicles')
         return
@@ -1059,7 +1064,9 @@ function LiveStopsMapWorkspace({
       gpsInFlight = true
       if (!hasResponse) setLiveStatus('loading')
       try {
-        if (!itineraryIndex) {
+        const nowTs = Date.now()
+        if (!itineraryIndex && nowTs - lastItinAttemptAt >= 60_000) {
+          lastItinAttemptAt = nowTs
           const itinJson = await listarItinerarios().catch(() => null)
           if (itinJson) {
             const parsed = parseGeocontrolItineraries(itinJson)
@@ -1073,17 +1080,30 @@ function LiveStopsMapWorkspace({
         const filtered = allVehicles.filter((v) =>
           targetLineKeys.has(normalizeLineRef(v.lineCode || v.lineId || '')),
         )
+        lastLiveVehicles = filtered
+        if (filtered.length > 0) lastLiveSuccessAt = Date.now()
         setLiveVehicles(filtered)
         setLiveUpdatedAt(Date.now())
         setLiveStatus(filtered.length > 0 ? 'ready' : 'no-vehicles')
       } catch (error) {
         if (!active) return
-        setLiveVehicles([])
-        setLiveUpdatedAt(null)
         if (error instanceof GeocontrolHttpError && (error.status === 401 || error.status === 403)) {
+          lastLiveVehicles = []
+          setLiveVehicles([])
+          setLiveUpdatedAt(null)
           setLiveStatus('auth-required')
         } else {
-          setLiveStatus(navigator.onLine ? 'no-vehicles' : 'offline')
+          // Isola oscilações transitórias 5xx/503 da Geocontrol sem derrubar os horários programados
+          const canHoldRecent =
+            navigator.onLine &&
+            lastLiveVehicles.length > 0 &&
+            Date.now() - lastLiveSuccessAt <= 45_000
+          if (!canHoldRecent) {
+            lastLiveVehicles = []
+            setLiveVehicles([])
+            setLiveUpdatedAt(null)
+            setLiveStatus(navigator.onLine ? 'no-vehicles' : 'offline')
+          }
         }
       } finally {
         gpsInFlight = false

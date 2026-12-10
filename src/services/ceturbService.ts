@@ -10,6 +10,7 @@ import type {
   CeturbDayScheduleGroup,
   CeturbDayTab,
   CeturbDepartureSlot,
+  CeturbExtraDayTab,
   CeturbFareBundle,
   CeturbItineraryRaw,
   CeturbLine,
@@ -19,6 +20,7 @@ import type {
   CeturbModalCategory,
   CeturbObservation,
   CeturbObservationRaw,
+  CeturbScheduleDayKey,
   CeturbScheduleRaw,
   CeturbStreetStop,
   FareBreakdown,
@@ -108,10 +110,13 @@ export const FALLBACK_CETURB_LINES_RAW: CeturbLineRaw[] = [
   { Linha: '0572', Descricao: 'T. LARANJEIRAS / T. SÃO TORQUATO VIA CAMBURI / AV. VITÓRIA' },
   { Linha: '0591', Descricao: 'SERRA / T. CAMPO GRANDE VIA T. CARAPINA / BR-101' },
   { Linha: '0800', Descricao: 'T. LARANJEIRAS / SERRA SEDE' },
-  { Linha: '0400', Descricao: 'BIKE GV' },
-  { Linha: '0401', Descricao: 'ESTAÇÃO PRAÇA DO PAPA / ESTAÇÃO PRAINHA (AQUAVIÁRIO)' },
-  { Linha: '0402', Descricao: 'ESTAÇÃO PORTO DE SANTANA / ESTAÇÃO PRAÇA DO PAPA (AQUAVIÁRIO)' },
-  { Linha: '0403', Descricao: 'ESTAÇÃO PORTO DE SANTANA / ESTAÇÃO PRAINHA (AQUAVIÁRIO)' },
+  { Linha: '0073', Descricao: 'TABUAZEIRO CIRCULAR' },
+  { Linha: '073N', Descricao: 'TABUAZEIRO / BAIRRO DA PENHA VIA BEIRA MAR' },
+  { Linha: '073S', Descricao: 'TABUAZEIRO / JUCUTUQUARA VIA BEIRA MAR' },
+  { Linha: '0400', Descricao: 'VILA VELHA / PRAIA SANTA HELENA - VIA 3ª PONTE (BIKE GV)' },
+  { Linha: '0401', Descricao: 'PORTO DE SANTANA / PRAÇA DO PAPA VIA RODOVIÁRIA - AQUAVIÁRIO' },
+  { Linha: '0402', Descricao: 'PRAÇA DO PAPA / PRAINHA - AQUAVIÁRIO' },
+  { Linha: '0403', Descricao: 'PORTO DE SANTANA / PRAINHA VIA RODOVIÁRIA - AQUAVIÁRIO' },
 ]
 
 export const FALLBACK_TEMPORAL_INTEGRATIONS: IntegracaoTemporalPITGrid[] = [
@@ -197,19 +202,21 @@ export const FALLBACK_TEMPORAL_INTEGRATIONS: IntegracaoTemporalPITGrid[] = [
   },
   {
     codigo: 106,
-    linha1: 401,
+    linha1: '0401',
     linha_origem: '0401',
-    linha_origem_completo: '401 - AQUAVIÁRIO: ESTAÇÃO PRAÇA DO PAPA / ESTAÇÃO PRAINHA',
+    linha_origem_completo:
+      '401 / 402 / 403 - AQUAVIÁRIO GV (PORTO DE SANTANA, RODOVIÁRIA, PRAÇA DO PAPA E PRAINHA)',
     tp_origem: 'Aquaviário',
-    linha2: 500,
+    linha2: '500',
     linha_destino: '500',
     linha_destino_completo: '500 / 503 / 508 / 515 - LINHAS TRANSCOL (CONEXÃO CARTÃO GV)',
     tp_destino: 'Troncal',
-    local: 'Estação Praça do Papa (Enseada do Suá), Estação Prainha (Vila Velha) e Estação Porto de Santana (Cariacica)',
+    local:
+      'Estação Praça do Papa (Enseada do Suá), Estação Prainha (Vila Velha), Estação Rodoviária (Vitória) e Estação Porto de Santana (Cariacica)',
     tempo_para_integracao: '01:30',
     tempo: '90 min',
     origem: 'Aquaviário GV / Transcol',
-    dt_atualizacao: '2026-01-15',
+    dt_atualizacao: '2026-05-29',
   },
   {
     codigo: 107,
@@ -235,8 +242,9 @@ export const FALLBACK_FARES: CeturbFareBundle = {
   rulesSummary: [
     'Tarifa vigente Ceturb-ES (jan/2026): R$ 5,10 de segunda a sábado e R$ 4,50 aos domingos e feriados com Cartão GV Cidadão/Pré-pago. O antigo Serviço Seletivo foi descontinuado e unificado ao Transcol.',
     'Integração física gratuita nos 10 Terminais Urbanos (Laranjeiras, Carapina, Jacaraípe, Vila Velha, Itaparica, Ibes, São Torquato, Jardim América, Itacibá e Campo Grande) sem cobrança de segunda passagem.',
-    'Integração temporal/modal com Cartão GV (Integra GV / Aquaviário / Municipais integradas de Vitória): até 2 integrações (3 embarques) dentro de 90 min pagando apenas uma tarifa.',
+    'Integração temporal/modal com Cartão GV (Integra GV / Aquaviário GV linhas 401, 402 e 403 / Municipais integradas de Vitória): até 2 integrações (3 embarques) dentro de 90 min pagando apenas uma tarifa.',
     'Estudante (Cartão Transcol Escolar): meia-passagem de R$ 2,55 em dias úteis e sábados; bloqueado aos domingos comuns (salvo portarias como Enem).',
+    'SITRIP (Sistema Intermunicipal Rodoviário): tarifas calculadas por seção origem → destino e tipo de serviço, sem integração com o Cartão GV metropolitano.',
   ],
   modals: [
     {
@@ -342,9 +350,11 @@ export function inferModalCategory(id: string, name: string): CeturbModalCategor
     id === '0401' ||
     id === '0402' ||
     id === '0403' ||
-    upperName.includes('ESTAÇÃO ') ||
     upperName.includes('AQUAVIÁRIO') ||
-    upperName.includes('AQUAVIARIO')
+    upperName.includes('AQUAVIARIO') ||
+    upperName.includes('ESTAÇÃO PRAÇA DO PAPA') ||
+    upperName.includes('ESTAÇÃO PRAINHA') ||
+    upperName.includes('ESTAÇÃO PORTO DE SANTANA')
   ) {
     return 'aquaviario'
   }
@@ -478,14 +488,30 @@ export function getActiveDayTabForDate(now = new Date()): CeturbDayTab {
   return 'uteis'
 }
 
-export function mapRawDayToTab(tpHorario: number, descricaoHora: string): CeturbDayTab | null {
+export function mapRawScheduleDayKey(
+  tpHorario: number,
+  descricaoHora: string,
+): CeturbScheduleDayKey | null {
   if (tpHorario === 1) return 'uteis'
   if (tpHorario === 2) return 'sabado'
   if (tpHorario === 3) return 'domingo'
+  if (tpHorario === 4) return 'atipicos'
+  if (tpHorario === 11) return 'feriados'
+
   const desc = removeAccents(String(descricaoHora ?? ''))
-  if (desc.includes('uteis') || desc.includes('util')) return 'uteis'
+  if (desc.includes('atipic')) return 'atipicos'
+  if (desc.includes('uteis') || desc.includes('util') || desc.includes('segunda a sexta')) {
+    return 'uteis'
+  }
   if (desc.includes('sabado')) return 'sabado'
-  if (desc.includes('domingo') || desc.includes('feriado')) return 'domingo'
+  if (desc.includes('domingo')) return 'domingo'
+  if (desc.includes('feriado')) return 'feriados'
+  return null
+}
+
+export function mapRawDayToTab(tpHorario: number, descricaoHora: string): CeturbDayTab | null {
+  const key = mapRawScheduleDayKey(tpHorario, descricaoHora)
+  if (key === 'uteis' || key === 'sabado' || key === 'domingo') return key
   return null
 }
 
@@ -539,43 +565,65 @@ export function normalizeScheduleBundle(
   const emptyDays: Record<CeturbDayTab, CeturbDayScheduleGroup> = {
     uteis: { dayTab: 'uteis', label: 'Dias Úteis', terminals: [] },
     sabado: { dayTab: 'sabado', label: 'Sábados', terminals: [] },
-    domingo: { dayTab: 'domingo', label: 'Domingos e Feriados', terminals: [] },
+    domingo: { dayTab: 'domingo', label: 'Domingos', terminals: [] },
+  }
+
+  const extraDays: Record<CeturbExtraDayTab, CeturbDayScheduleGroup> = {
+    feriados: { dayTab: 'feriados', label: 'Feriados', terminals: [] },
+    atipicos: { dayTab: 'atipicos', label: 'Atípicos', terminals: [] },
   }
 
   const terminalBuckets: Record<
-    CeturbDayTab,
+    CeturbScheduleDayKey,
     Map<string, { terminalName: string; terminalSeq: number; slots: Map<string, CeturbDepartureSlot> }>
   > = {
     uteis: new Map(),
     sabado: new Map(),
     domingo: new Map(),
+    feriados: new Map(),
+    atipicos: new Map(),
   }
 
+  const obsMap = new Map<string, CeturbObservation>()
   let lineName = fallbackLineName
   let effectiveDate: string | null = null
 
   for (const row of rawSchedules) {
     if (!row || typeof row !== 'object') continue
-    if (!lineName && typeof row.Descricao_Linha === 'string' && row.Descricao_Linha.trim()) {
-      lineName = row.Descricao_Linha.trim()
+    const rawDescLinha = row.Descricao_Linha ?? row.descricao_linha
+    if (!lineName && typeof rawDescLinha === 'string' && rawDescLinha.trim()) {
+      lineName = rawDescLinha.trim()
     }
-    if (!effectiveDate && typeof row.Dt_Inicio === 'string' && row.Dt_Inicio.trim()) {
-      effectiveDate = row.Dt_Inicio.trim()
+    const rawDtInicio = row.Dt_Inicio ?? row.dt_inicio
+    if (!effectiveDate && typeof rawDtInicio === 'string' && rawDtInicio.trim()) {
+      effectiveDate = rawDtInicio.trim()
     }
 
-    const dayTab = mapRawDayToTab(Number(row.TP_Horario), String(row.Descricao_Hora ?? ''))
-    if (!dayTab) continue
+    const tp = Number(row.TP_Horario ?? row.tp_horario)
+    const descHora = String(row.Descricao_Hora ?? row.descricao_hora ?? '')
+    const dayKey = mapRawScheduleDayKey(tp, descHora)
+    if (!dayKey) continue
 
-    const time = String(row.Hora_Saida ?? '').trim()
+    const rawTime = String(row.Hora_Saida ?? row.hora_saida ?? '').trim()
+    const time = rawTime.replace(/^(\d{1,2}:\d{2}):\d{2}$/, '$1')
     const mins = parseTimeToMinutes(time)
     if (mins === null) continue
 
-    const terminalName = String(row.Desc_Terminal ?? 'TERMINAL').trim() || 'TERMINAL'
-    const terminalSeq = Number(row.Terminal_Seq) || 1
-    const rawNote = String(row.Tipo_Orientacao ?? '').trim()
+    const terminalName =
+      String(row.Desc_Terminal ?? row.desc_terminal ?? 'TERMINAL').trim() || 'TERMINAL'
+    const terminalSeq = Number(row.Terminal_Seq ?? row.terminal_seq) || 1
+    const rawNote = String(row.Tipo_Orientacao ?? row.tipo_orientacao ?? '').trim()
     const noteCode = rawNote.length > 0 ? rawNote : null
+    const inlineNoteDesc = String(
+      row.Descricao_Orientacao ?? row.descricao_orientacao ?? '',
+    )
+      .trim()
+      .replace(/\s+/g, ' ')
+    if (noteCode && inlineNoteDesc && !obsMap.has(noteCode)) {
+      obsMap.set(noteCode, { code: noteCode, description: inlineNoteDesc })
+    }
 
-    const dayMap = terminalBuckets[dayTab]
+    const dayMap = terminalBuckets[dayKey]
     const termKey = `${terminalSeq}:${terminalName}`
     let termGroup = dayMap.get(termKey)
     if (!termGroup) {
@@ -593,28 +641,41 @@ export function normalizeScheduleBundle(
     }
   }
 
+  const buildSortedTerminals = (dayKey: CeturbScheduleDayKey) =>
+    Array.from(terminalBuckets[dayKey].values())
+      .sort((a, b) => a.terminalSeq - b.terminalSeq || a.terminalName.localeCompare(b.terminalName))
+      .map((g) => ({
+        terminalName: g.terminalName,
+        terminalSeq: g.terminalSeq,
+        departures: Array.from(g.slots.values()).sort(
+          (a, b) => a.minutesFromMidnight - b.minutesFromMidnight,
+        ),
+      }))
+
   for (const dayTab of ['uteis', 'sabado', 'domingo'] as CeturbDayTab[]) {
-    const groups = Array.from(terminalBuckets[dayTab].values()).sort(
-      (a, b) => a.terminalSeq - b.terminalSeq || a.terminalName.localeCompare(b.terminalName),
-    )
-    emptyDays[dayTab].terminals = groups.map((g) => ({
-      terminalName: g.terminalName,
-      terminalSeq: g.terminalSeq,
-      departures: Array.from(g.slots.values()).sort(
-        (a, b) => a.minutesFromMidnight - b.minutesFromMidnight,
-      ),
-    }))
+    emptyDays[dayTab].terminals = buildSortedTerminals(dayTab)
+  }
+  extraDays.feriados.terminals = buildSortedTerminals('feriados')
+  extraDays.atipicos.terminals = buildSortedTerminals('atipicos')
+
+  // Se uma linha operar apenas com código de Feriado (11) sem grupo separado de Domingo (3), usa Feriados como fallback de domingo
+  if (emptyDays.domingo.terminals.length === 0 && extraDays.feriados.terminals.length > 0) {
+    emptyDays.domingo.terminals = extraDays.feriados.terminals
   }
 
-  const obsMap = new Map<string, CeturbObservation>()
   for (const ob of rawObservations) {
     if (!ob || typeof ob !== 'object') continue
-    const codeStr = String(ob.Tipo_Orientacao ?? '').trim()
-    const descStr = String(ob.Descricao_Orientacao ?? '').trim().replace(/\s+/g, ' ')
+    const codeStr = String(ob.Tipo_Orientacao ?? ob.tipo_orientacao ?? '').trim()
+    const descStr = String(ob.Descricao_Orientacao ?? ob.descricao_orientacao ?? '')
+      .trim()
+      .replace(/\s+/g, ' ')
     if (codeStr && descStr && !obsMap.has(codeStr)) {
       obsMap.set(codeStr, { code: codeStr, description: descStr })
     }
   }
+
+  const hasExtra =
+    extraDays.feriados.terminals.length > 0 || extraDays.atipicos.terminals.length > 0
 
   return {
     lineId: id,
@@ -622,6 +683,7 @@ export function normalizeScheduleBundle(
     lineName: lineName || `Linha ${code}`,
     effectiveDate,
     days: emptyDays,
+    ...(hasExtra ? { extraDays } : {}),
     observations: Array.from(obsMap.values()).sort((a, b) => a.code.localeCompare(b.code)),
     fetchedAt: nowMs,
   }
@@ -639,16 +701,22 @@ export function normalizeItineraryBundle(
   const ida: CeturbStreetStop[] = []
   const volta: CeturbStreetStop[] = []
 
-  for (const item of rawList) {
+  for (let idx = 0; idx < rawList.length; idx++) {
+    const item = rawList[idx]
     if (!item || typeof item !== 'object') continue
-    if (!lineName && typeof item.Descricao_Linha === 'string' && item.Descricao_Linha.trim()) {
-      lineName = item.Descricao_Linha.trim()
+    const rawDescLinha = item.Descricao_Linha ?? item.descricao_linha
+    if (!lineName && typeof rawDescLinha === 'string' && rawDescLinha.trim()) {
+      lineName = rawDescLinha.trim()
     }
-    const street = String(item.Desc_Via ?? '').trim().replace(/\s+/g, ' ')
+    const street = String(item.Desc_Via ?? item.desc_via ?? item.logradouro ?? '')
+      .trim()
+      .replace(/\s+/g, ' ')
     if (!street) continue
-    const sequence = Number(item.Sequencia) || 0
-    const sentido = String(item.Sentido ?? 'I').trim().toUpperCase()
-    if (sentido === 'V') {
+    const sequence = Number(item.Sequencia ?? item.sequencia) || idx + 1
+    const sentido = String(item.Sentido ?? item.sentido ?? 'I')
+      .trim()
+      .toUpperCase()
+    if (sentido === 'V' || sentido === 'VOLTA' || sentido === '2') {
       volta.push({ sequence, street })
     } else {
       ida.push({ sequence, street })
@@ -666,6 +734,48 @@ export function normalizeItineraryBundle(
     volta,
     fetchedAt: nowMs,
   }
+}
+
+function hasAnyScheduleDepartures(bundle: CeturbLineScheduleBundle | null | undefined): boolean {
+  if (!bundle) return false
+  const mainCount = (['uteis', 'sabado', 'domingo'] as CeturbDayTab[]).reduce(
+    (sum, k) =>
+      sum + (bundle.days?.[k]?.terminals?.reduce((acc, t) => acc + t.departures.length, 0) ?? 0),
+    0,
+  )
+  if (mainCount > 0) return true
+  const extraCount = (['feriados', 'atipicos'] as CeturbExtraDayTab[]).reduce(
+    (sum, k) =>
+      sum +
+      (bundle.extraDays?.[k]?.terminals?.reduce((acc, t) => acc + t.departures.length, 0) ?? 0),
+    0,
+  )
+  return extraCount > 0
+}
+
+function hasAnyItineraryStops(bundle: CeturbLineItineraryBundle | null | undefined): boolean {
+  if (!bundle) return false
+  return (bundle.ida?.length ?? 0) > 0 || (bundle.volta?.length ?? 0) > 0
+}
+
+function extractNumericBaseAndSuffix(code: string): {
+  isNumeric: boolean
+  numericBase: string | null
+  alphaSuffix: string | null
+} {
+  const clean = code.trim().toUpperCase()
+  if (/^\d+$/.test(clean)) {
+    return { isNumeric: true, numericBase: String(Number.parseInt(clean, 10)), alphaSuffix: null }
+  }
+  const m = clean.match(/^0*(\d+)([A-Z]+)$/)
+  if (m) {
+    return {
+      isNumeric: false,
+      numericBase: String(Number.parseInt(m[1], 10)),
+      alphaSuffix: m[2],
+    }
+  }
+  return { isNumeric: false, numericBase: null, alphaSuffix: null }
 }
 
 // ---------- Funções Principais de Serviço (ceturbService) ----------
@@ -881,16 +991,22 @@ export async function listarPontosDeParada(
   const sortedIds = [...ids].sort((a, b) => a - b)
   const storageKey = `${STORAGE_KEY_STOP_DETAILS_PREFIX}${sortedIds.join(',')}`
   const nowMs = Date.now()
-  if (!options.forceRefresh) {
-    const cached = readStorageJson<{ data: GeocontrolJson; savedAt: number }>(storageKey)
-    if (cached && nowMs - cached.savedAt < LOCAL_STOP_DETAILS_TTL_MS) {
-      return cached.data
-    }
+  const cached = readStorageJson<{ data: GeocontrolJson; savedAt: number }>(storageKey)
+  if (!options.forceRefresh && cached && nowMs - cached.savedAt < LOCAL_STOP_DETAILS_TTL_MS) {
+    return cached.data
   }
 
-  const data = await postGeocontrol('listarPontosDeParada', { listaIds: ids }, options)
-  writeStorageJson(storageKey, { data, savedAt: nowMs })
-  return data
+  try {
+    const data = await postGeocontrol('listarPontosDeParada', { listaIds: ids }, options)
+    writeStorageJson(storageKey, { data, savedAt: nowMs })
+    return data
+  } catch (error) {
+    // Se Geocontrol oscilar (5xx/503/timeout), preserva e devolve o estado em cache no localStorage
+    if (cached && cached.data !== undefined) {
+      return cached.data
+    }
+    throw error
+  }
 }
 
 export async function listarItinerarios(
@@ -1338,8 +1454,9 @@ export async function fetchLines(options: CeturbServiceOptions = {}): Promise<Ce
 }
 
 /**
- * 2. `fetchSchedules(lineId)`: Busca quadro completo de horários (Dias Úteis, Sábados, Domingos)
- * e observações de partida (`/api/BuscaHorarios/{id}` + `/api/BuscaHorarioObse/{id}`).
+ * 2. `fetchSchedules(lineId)`: Busca quadro completo de horários (Dias Úteis, Sábados, Domingos,
+ * Feriados e Atípicos) e observações de partida via Worker (`api.partidas` -> `api.onibus`)
+ * sem corromper o estado em cache no `localStorage` durante falhas `5xx`/`503`.
  */
 export async function fetchSchedules(
   lineId: string,
@@ -1349,17 +1466,23 @@ export async function fetchSchedules(
   const nowMs = Date.now()
   const { id, code } = normalizeLineCode(lineId)
   const storageKey = `${STORAGE_KEY_SCHED_PREFIX}${id}`
+  const existingCached = readStorageJson<CeturbLineScheduleBundle>(storageKey)
 
-  if (!options.forceRefresh) {
-    const cached = readStorageJson<CeturbLineScheduleBundle>(storageKey)
-    if (cached && cached.lineId === id && nowMs - cached.fetchedAt < LOCAL_SCHED_TTL_MS) {
-      return { ...cached, fromCache: true }
-    }
+  if (
+    !options.forceRefresh &&
+    existingCached &&
+    existingCached.lineId === id &&
+    hasAnyScheduleDepartures(existingCached) &&
+    nowMs - existingCached.fetchedAt < LOCAL_SCHED_TTL_MS
+  ) {
+    return { ...existingCached, fromCache: true }
   }
 
   const workerUrl = getWorkerBaseUrl(options.workerBaseUrl)
   let rawSchedules: CeturbScheduleRaw[] | null = null
   let rawObservations: CeturbObservationRaw[] = []
+  let source: string | undefined
+  let upstreamStale = false
 
   if (workerUrl) {
     try {
@@ -1372,12 +1495,16 @@ export async function fetchSchedules(
         const json = await safeReadJson<{
           schedules?: unknown
           observations?: unknown
+          source?: unknown
+          stale?: unknown
         }>(res)
         if (Array.isArray(json?.schedules)) {
           rawSchedules = json.schedules as CeturbScheduleRaw[]
           rawObservations = Array.isArray(json?.observations)
             ? (json.observations as CeturbObservationRaw[])
             : []
+          source = typeof json?.source === 'string' ? json.source : undefined
+          upstreamStale = json?.stale === true
         }
       }
     } catch {
@@ -1387,34 +1514,43 @@ export async function fetchSchedules(
 
   if (!rawSchedules) {
     try {
-      const isNum = /^\d+$/.test(code)
-      const schedUrl = isNum
-        ? `${DIRECT_CETURB_ONIBUS_URL}/api/BuscaHorarios/${encodeURIComponent(code)}`
-        : `${DIRECT_CETURB_ONIBUS_URL}/api/BuscaHorarios?Linha=${encodeURIComponent(id)}`
-      const obseUrl = isNum
-        ? `${DIRECT_CETURB_ONIBUS_URL}/api/BuscaHorarioObse/${encodeURIComponent(code)}`
-        : `${DIRECT_CETURB_ONIBUS_URL}/api/BuscaHorarioObse?Linha=${encodeURIComponent(id)}`
+      const parsedCode = extractNumericBaseAndSuffix(code)
+      if (parsedCode.numericBase) {
+        const schedUrl = `${DIRECT_CETURB_ONIBUS_URL}/api/BuscaHorarios/${encodeURIComponent(parsedCode.numericBase)}`
+        const obseUrl = `${DIRECT_CETURB_ONIBUS_URL}/api/BuscaHorarioObse/${encodeURIComponent(parsedCode.numericBase)}`
 
-      const [sRes, oRes] = await Promise.all([
-        fetchWithTimeout(schedUrl, { method: 'GET', headers: { Accept: 'application/json' } }, fetcher),
-        fetchWithTimeout(obseUrl, { method: 'GET', headers: { Accept: 'application/json' } }, fetcher).catch(
-          () => null,
-        ),
-      ])
-      if (sRes.ok) {
-        const sJson = await safeReadJson<unknown>(sRes)
-        if (Array.isArray(sJson)) {
-          rawSchedules = sJson as CeturbScheduleRaw[]
+        const [sRes, oRes] = await Promise.all([
+          fetchWithTimeout(schedUrl, { method: 'GET', headers: { Accept: 'application/json' } }, fetcher),
+          fetchWithTimeout(obseUrl, { method: 'GET', headers: { Accept: 'application/json' } }, fetcher).catch(
+            () => null,
+          ),
+        ])
+        if (sRes.ok) {
+          const sJson = await safeReadJson<unknown>(sRes)
+          if (Array.isArray(sJson)) {
+            let rows = sJson as CeturbScheduleRaw[]
+            if (parsedCode.alphaSuffix) {
+              const filtered = rows.filter(
+                (r) =>
+                  String(r?.Tipo_Orientacao ?? '')
+                    .trim()
+                    .toUpperCase() === parsedCode.alphaSuffix,
+              )
+              if (filtered.length > 0) rows = filtered
+            }
+            rawSchedules = rows
+            source = 'ceturb-onibus-direct'
+          }
         }
-      }
-      if (oRes && oRes.ok) {
-        const oJson = await safeReadJson<unknown>(oRes)
-        if (Array.isArray(oJson)) {
-          rawObservations = oJson as CeturbObservationRaw[]
+        if (oRes && oRes.ok) {
+          const oJson = await safeReadJson<unknown>(oRes)
+          if (Array.isArray(oJson)) {
+            rawObservations = oJson as CeturbObservationRaw[]
+          }
         }
       }
     } catch {
-      // Fallback para cache local se offline
+      // Fallback para cache local se offline ou bloqueado por CORS
     }
   }
 
@@ -1423,17 +1559,26 @@ export async function fetchSchedules(
       id,
       rawSchedules,
       rawObservations,
-      options.lineName ?? '',
+      options.lineName ?? existingCached?.lineName ?? '',
       nowMs,
     )
-    writeStorageJson(storageKey, bundle)
+    if (source) bundle.source = source
+    if (upstreamStale) bundle.stale = true
+
+    // Nunca sobrescreve um cache local válido caso o upstream devolva array vazio anômalo
+    if (!hasAnyScheduleDepartures(bundle) && hasAnyScheduleDepartures(existingCached)) {
+      return { ...existingCached!, fromCache: true, stale: true }
+    }
+
+    if (hasAnyScheduleDepartures(bundle)) {
+      writeStorageJson(storageKey, bundle)
+    }
     recordRecentLineId(id)
     return bundle
   }
 
-  const stale = readStorageJson<CeturbLineScheduleBundle>(storageKey)
-  if (stale) {
-    return { ...stale, fromCache: true }
+  if (existingCached) {
+    return { ...existingCached, fromCache: true, stale: true }
   }
 
   throw new Error(
@@ -1442,8 +1587,81 @@ export async function fetchSchedules(
 }
 
 /**
+ * 2b. `syncBulkSchedules(lineIds)`: Pré-aquece/sincroniza quadros de horários em lote
+ * via `/ceturb/schedules/bulk` (`ObterTodosOsQuadrosDeHorarios` na `api.partidas` com fallback para `api.onibus`),
+ * salvando apenas quadros válidos no `localStorage`.
+ */
+export async function syncBulkSchedules(
+  lineIds: string[] = [],
+  options: CeturbServiceOptions = {},
+): Promise<Record<string, CeturbLineScheduleBundle>> {
+  const workerUrl = getWorkerBaseUrl(options.workerBaseUrl)
+  if (!workerUrl) return {}
+  const fetcher = options.fetcher ?? fetch
+  const nowMs = Date.now()
+
+  const normalizedIds = [
+    ...new Set(
+      lineIds
+        .map((raw) => raw.trim())
+        .filter(Boolean)
+        .map((raw) => normalizeLineCode(raw).id),
+    ),
+  ].slice(0, 12)
+
+  const query =
+    normalizedIds.length > 0 ? `?lines=${encodeURIComponent(normalizedIds.join(','))}` : ''
+
+  try {
+    const res = await fetchWithTimeout(
+      `${workerUrl}/ceturb/schedules/bulk${query}`,
+      { method: 'GET', headers: { Accept: 'application/json' } },
+      fetcher,
+    )
+    if (!res.ok) return {}
+    const json = await safeReadJson<{
+      schedulesByLine?: Record<
+        string,
+        { schedules?: unknown; observations?: unknown; source?: unknown }
+      >
+      source?: unknown
+    }>(res)
+    const map = json?.schedulesByLine
+    if (!map || typeof map !== 'object') return {}
+
+    const out: Record<string, CeturbLineScheduleBundle> = {}
+    for (const [rawKey, entry] of Object.entries(map)) {
+      if (!entry || !Array.isArray(entry.schedules)) continue
+      const { id } = normalizeLineCode(rawKey)
+      const storageKey = `${STORAGE_KEY_SCHED_PREFIX}${id}`
+      const existing = readStorageJson<CeturbLineScheduleBundle>(storageKey)
+      const bundle = normalizeScheduleBundle(
+        id,
+        entry.schedules as CeturbScheduleRaw[],
+        Array.isArray(entry.observations) ? (entry.observations as CeturbObservationRaw[]) : [],
+        existing?.lineName ?? '',
+        nowMs,
+      )
+      bundle.source =
+        typeof entry.source === 'string'
+          ? entry.source
+          : typeof json?.source === 'string'
+            ? json.source
+            : undefined
+      if (hasAnyScheduleDepartures(bundle)) {
+        writeStorageJson(storageKey, bundle)
+        out[id] = bundle
+      }
+    }
+    return out
+  } catch {
+    return {}
+  }
+}
+
+/**
  * 3. `fetchItinerary(lineId)`: Busca o itinerário rua a rua (Ida e Volta) da linha
- * (`/api/BuscaItinerarios/{id}`).
+ * priorizando `api.partidas` via Worker com fallback para `api.onibus` e preservação do `localStorage`.
  */
 export async function fetchItinerary(
   lineId: string,
@@ -1453,16 +1671,22 @@ export async function fetchItinerary(
   const nowMs = Date.now()
   const { id, code } = normalizeLineCode(lineId)
   const storageKey = `${STORAGE_KEY_ITIN_PREFIX}${id}`
+  const existingCached = readStorageJson<CeturbLineItineraryBundle>(storageKey)
 
-  if (!options.forceRefresh) {
-    const cached = readStorageJson<CeturbLineItineraryBundle>(storageKey)
-    if (cached && cached.lineId === id && nowMs - cached.fetchedAt < LOCAL_ITIN_TTL_MS) {
-      return { ...cached, fromCache: true }
-    }
+  if (
+    !options.forceRefresh &&
+    existingCached &&
+    existingCached.lineId === id &&
+    hasAnyItineraryStops(existingCached) &&
+    nowMs - existingCached.fetchedAt < LOCAL_ITIN_TTL_MS
+  ) {
+    return { ...existingCached, fromCache: true }
   }
 
   const workerUrl = getWorkerBaseUrl(options.workerBaseUrl)
   let rawItinerary: CeturbItineraryRaw[] | null = null
+  let source: string | undefined
+  let upstreamStale = false
 
   if (workerUrl) {
     try {
@@ -1472,9 +1696,11 @@ export async function fetchItinerary(
         fetcher,
       )
       if (res.ok) {
-        const json = await safeReadJson<{ itinerary?: unknown }>(res)
+        const json = await safeReadJson<{ itinerary?: unknown; source?: unknown; stale?: unknown }>(res)
         if (Array.isArray(json?.itinerary)) {
           rawItinerary = json.itinerary as CeturbItineraryRaw[]
+          source = typeof json?.source === 'string' ? json.source : undefined
+          upstreamStale = json?.stale === true
         }
       }
     } catch {
@@ -1484,19 +1710,20 @@ export async function fetchItinerary(
 
   if (!rawItinerary) {
     try {
-      const isNum = /^\d+$/.test(code)
-      const itinUrl = isNum
-        ? `${DIRECT_CETURB_ONIBUS_URL}/api/BuscaItinerarios/${encodeURIComponent(code)}`
-        : `${DIRECT_CETURB_ONIBUS_URL}/api/BuscaItinerarios?Linha=${encodeURIComponent(id)}`
-      const res = await fetchWithTimeout(
-        itinUrl,
-        { method: 'GET', headers: { Accept: 'application/json' } },
-        fetcher,
-      )
-      if (res.ok) {
-        const json = await safeReadJson<unknown>(res)
-        if (Array.isArray(json)) {
-          rawItinerary = json as CeturbItineraryRaw[]
+      const parsedCode = extractNumericBaseAndSuffix(code)
+      if (parsedCode.numericBase) {
+        const itinUrl = `${DIRECT_CETURB_ONIBUS_URL}/api/BuscaItinerarios/${encodeURIComponent(parsedCode.numericBase)}`
+        const res = await fetchWithTimeout(
+          itinUrl,
+          { method: 'GET', headers: { Accept: 'application/json' } },
+          fetcher,
+        )
+        if (res.ok) {
+          const json = await safeReadJson<unknown>(res)
+          if (Array.isArray(json)) {
+            rawItinerary = json as CeturbItineraryRaw[]
+            source = 'ceturb-onibus-direct'
+          }
         }
       }
     } catch {
@@ -1505,14 +1732,27 @@ export async function fetchItinerary(
   }
 
   if (rawItinerary) {
-    const bundle = normalizeItineraryBundle(id, rawItinerary, options.lineName ?? '', nowMs)
-    writeStorageJson(storageKey, bundle)
+    const bundle = normalizeItineraryBundle(
+      id,
+      rawItinerary,
+      options.lineName ?? existingCached?.lineName ?? '',
+      nowMs,
+    )
+    if (source) bundle.source = source
+    if (upstreamStale) bundle.stale = true
+
+    if (!hasAnyItineraryStops(bundle) && hasAnyItineraryStops(existingCached)) {
+      return { ...existingCached!, fromCache: true, stale: true }
+    }
+
+    if (hasAnyItineraryStops(bundle)) {
+      writeStorageJson(storageKey, bundle)
+    }
     return bundle
   }
 
-  const stale = readStorageJson<CeturbLineItineraryBundle>(storageKey)
-  if (stale) {
-    return { ...stale, fromCache: true }
+  if (existingCached) {
+    return { ...existingCached, fromCache: true, stale: true }
   }
 
   throw new Error(`Não foi possível carregar o itinerário da linha ${code}.`)
@@ -1570,39 +1810,52 @@ export async function fetchTemporalIntegration(
 }
 
 /**
- * 5. `fetchFares()`: Consulta tabela tarifária atualizada (Transcol, Aquaviário, Bike GV).
+ * 5. `fetchFares()`: Consulta tabela tarifária atualizada (Transcol, Aquaviário, Bike GV e SITRIP).
+ * Preserva o estado em cache no `localStorage` caso o Worker/upstream retorne `5xx`/`503`.
  */
-export async function fetchFares(options: CeturbServiceOptions = {}): Promise<CeturbFareBundle> {
+export async function fetchFares(
+  options: CeturbServiceOptions & { origin?: string; destination?: string } = {},
+): Promise<CeturbFareBundle> {
   const fetcher = options.fetcher ?? fetch
   const nowMs = Date.now()
+  const hasOdFilter = Boolean(options.origin?.trim() && options.destination?.trim())
+  const cached = !hasOdFilter
+    ? readStorageJson<{ bundle: CeturbFareBundle; savedAt: number }>(STORAGE_KEY_FARES)
+    : null
 
-  if (!options.forceRefresh) {
-    const cached = readStorageJson<{ bundle: CeturbFareBundle; savedAt: number }>(STORAGE_KEY_FARES)
-    if (cached && cached.bundle && Array.isArray(cached.bundle.modals)) {
-      if (nowMs - cached.savedAt < LOCAL_LINES_TTL_MS) {
-        return cached.bundle
-      }
+  if (!options.forceRefresh && cached && cached.bundle && Array.isArray(cached.bundle.modals)) {
+    if (nowMs - cached.savedAt < LOCAL_LINES_TTL_MS) {
+      return cached.bundle
     }
   }
 
   const workerUrl = getWorkerBaseUrl(options.workerBaseUrl)
   if (workerUrl) {
     try {
+      const params = hasOdFilter
+        ? `?origem=${encodeURIComponent(options.origin!.trim())}&destino=${encodeURIComponent(options.destination!.trim())}`
+        : ''
       const res = await fetchWithTimeout(
-        `${workerUrl}/ceturb/fares`,
+        `${workerUrl}/ceturb/fares${params}`,
         { method: 'GET', headers: { Accept: 'application/json' } },
         fetcher,
       )
       if (res.ok) {
         const json = await safeReadJson<CeturbFareBundle>(res)
-        if (json && Array.isArray(json.modals)) {
-          writeStorageJson(STORAGE_KEY_FARES, { bundle: json, savedAt: nowMs })
+        if (json && Array.isArray(json.modals) && json.modals.length > 0) {
+          if (!hasOdFilter) {
+            writeStorageJson(STORAGE_KEY_FARES, { bundle: json, savedAt: nowMs })
+          }
           return json
         }
       }
     } catch {
-      // Usa fallback
+      // Usa cache salvo ou fallback
     }
+  }
+
+  if (cached && cached.bundle && Array.isArray(cached.bundle.modals) && cached.bundle.modals.length > 0) {
+    return cached.bundle
   }
 
   return FALLBACK_FARES
@@ -1813,12 +2066,13 @@ export function calculateIntegratedFare(
 }
 
 const ROUTE_PLACE_ALIASES: Record<string, string[]> = {
-  ifes: ['av. vitoria', 'jucutuquara', '500', '503', '504', '506', '509', '515', '572', '101', '112'],
+  ifes: ['av. vitoria', 'jucutuquara', '500', '503', '504', '506', '509', '515', '572', '101', '112', '73s'],
   ufes: ['fernando ferrari', 'goiabeiras', '501', '503', '504', '506', '507', '508', '520'],
   'praca do papa': ['0401', '0402', 'praca do papa', 'enseada', '500', '508', '515', '520'],
-  prainha: ['0401', '0403', 'prainha', '500', '507', '514'],
-  'porto de santana': ['0402', '0403', 'porto de santana'],
-  centro: ['beira mar', 'centro', '500', '505', '509', '515', '103', '112'],
+  prainha: ['0402', '0403', 'prainha', '500', '507', '514'],
+  'porto de santana': ['0401', '0403', 'porto de santana'],
+  rodoviaria: ['0401', '0403', 'rodoviaria', '101', '112', '122'],
+  centro: ['beira mar', 'centro', '500', '505', '509', '515', '103', '112', '73n', '73s'],
   camburi: ['camburi', '501', '503', '505', '510', '560', '572'],
   'praia do canto': ['reta da penha', '3a ponte', '500', '507', '508', '520'],
   'campo grande': ['campo grande', '509', '526', '535', '591'],

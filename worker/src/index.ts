@@ -139,6 +139,11 @@ export interface Env {
   MOODLE_USERNAME?: string
   MOODLE_PASSWORD?: string
   MOODLE_TOKEN?: string
+  /** Credenciais/JWT opcionais da API de Partidas da Ceturb-ES (`api.partidas.ceturb.es.gov.br`) */
+  CETURB_PARTIDAS_JWT?: string
+  CETURB_PARTIDAS_LOGIN?: string
+  CETURB_PARTIDAS_PASSWORD?: string
+  CETURB_PARTIDAS_IDENTIFICADOR?: string
 }
 
 export const GOOGLE_JWKS_URL =
@@ -2971,12 +2976,16 @@ export async function handleRequest(
     return jsonResponse(403, { error: 'error: origem não permitida pelo CORS.' })
   }
 
-  // Rotas públicas de proxy com cache da Ceturb-ES (/ceturb/lines, /ceturb/schedules, /ceturb/itinerary, /ceturb/integrations, /ceturb/fares)
+  // Rotas públicas de proxy com cache da Ceturb-ES (/ceturb/lines, /ceturb/schedules, /ceturb/schedules/bulk, /ceturb/aquaviario, /ceturb/itinerary, /ceturb/integrations, /ceturb/fares, /ceturb/sitrip)
   if (url.pathname.startsWith('/ceturb/')) {
-    return handleCeturbProxyRequest(url, request, buildCorsHeaders(origin), { fetcher, nowMs })
+    return handleCeturbProxyRequest(url, request, buildCorsHeaders(origin), {
+      fetcher,
+      nowMs,
+      env,
+    })
   }
   if (url.pathname.startsWith('/geocontrol/')) {
-    return handleGeocontrolProxyRequest(url, request, buildCorsHeaders(origin), { fetcher })
+    return handleGeocontrolProxyRequest(url, request, buildCorsHeaders(origin), { fetcher, nowMs })
   }
 
   const isAnalyzeMeal = url.pathname === '/analyze-meal'
