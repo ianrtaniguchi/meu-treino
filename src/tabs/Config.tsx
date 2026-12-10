@@ -593,7 +593,7 @@ export default function Config() {
         </div>
       </div>
 
-      <h3>atalhos da navegação</h3>
+      <h2>atalhos da navegação</h2>
       <div className="card stack">
         <div className="muted small">
           Escolha quatro abas. A esfera central do Assistente permanece fixa.
@@ -616,8 +616,8 @@ export default function Config() {
               <button
                 key={navTab}
                 type="button"
-                className={`small ${checked ? 'on' : 'ghost'}`}
-                style={{ minHeight: 44, ...(checked ? {} : { border: '1px solid var(--border)' }) }}
+                className={`small nav-shortcut-pill ${checked ? 'on' : 'ghost'}`}
+                style={{ minHeight: 44 }}
                 aria-pressed={checked}
                 disabled={!checked && mainNavTabsDraft.length >= 4}
                 onClick={() => toggleMainNavTab(navTab)}
