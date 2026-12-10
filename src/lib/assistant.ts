@@ -2495,10 +2495,12 @@ export async function sendAssistantTurn(
     reminderCards: collectedReminderCards.length > 0 ? collectedReminderCards : undefined,
   })
 
+  options.signal?.throwIfAborted()
   options.onStatus?.('Pensando...')
 
   const MAX_TOOL_ROUNDS = 6
   for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
+    options.signal?.throwIfAborted()
     if (round > 0) {
       options.onStatus?.('Elaborando resposta...')
     }
@@ -2573,6 +2575,7 @@ export async function sendAssistantTurn(
     })
 
     for (const tc of toolCalls) {
+      options.signal?.throwIfAborted()
       options.onStatus?.(getToolStatusLabel(tc.function.name))
       let parsedArgs: Record<string, unknown> = {}
       try {
@@ -2613,6 +2616,7 @@ export async function sendAssistantTurn(
     }
   }
 
+  options.signal?.throwIfAborted()
   options.onStatus?.('Finalizando resposta...')
   const finalRes = await fetchWorkerWithTimeout(
     fetcher,

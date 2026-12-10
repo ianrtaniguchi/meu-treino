@@ -2925,3 +2925,27 @@ button.assistant-persona-card.is-selected:hover:not(:disabled) {
   *, *::before, *::after { transition: none !important; animation: none !important; scroll-behavior: auto !important; }
   button:active, .tabbar button:active, .tabs button:active { transform: none; }
 }
+.assistant-iris-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  padding: 0 4px 8px;
+}
+
+.assistant-iris-controls button {
+  background: none;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  font-size: 0.8rem;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.assistant-iris-controls button:disabled {
+  opacity: 0.45;
+}
+
+.assistant-iris-session {
+  justify-content: space-between;
+}

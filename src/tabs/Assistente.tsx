@@ -45,11 +45,19 @@ import {
 } from '../lib/audioRecorder'
 import {
   clearAssistantTtsCache,
+  getAudioContextClass,
   isAutoTtsEnabled,
   setAutoTtsEnabled,
   speakAssistantMessage,
   stopAssistantSpeech,
 } from '../lib/assistantTts'
+import {
+  recordIrisTurn,
+  runIrisConversation,
+  supportsIrisWake,
+  waitForIris,
+  type IrisReply,
+} from '../lib/irisConversation'
 
 const MEAL_LABELS: Record<string, string> = {
   cafe: 'café da manhã',
@@ -170,6 +178,7 @@ export interface RunTextTurnParams {
   personaId?: string
   temperature?: number
   isRetry?: boolean
+  signal?: AbortSignal
   inFlightRef: { current: boolean }
   onStart: (userMsg: ChatTurnMessage) => void
   onStatus: (status: string) => void
@@ -181,7 +190,7 @@ export interface RunTextTurnParams {
 }
 
 export async function runTextTurnWithGuard(params: RunTextTurnParams): Promise<boolean> {
-  if (params.inFlightRef.current) return false
+  if (params.inFlightRef.current || params.signal?.aborted) return false
   params.inFlightRef.current = true
   params.onStart(params.userMsg)
 
@@ -195,16 +204,21 @@ export async function runTextTurnWithGuard(params: RunTextTurnParams): Promise<b
     if (!params.isRetry) {
       await saveFn(nextHistory, params.activeUid)
     }
+    if (params.signal?.aborted) return false
     const reply = await sendFn(params.text, params.priorHistory, {
       userUid: params.activeUid,
       personaId: params.personaId,
       temperature: params.temperature,
       onStatus: params.onStatus,
+      signal: params.signal,
     })
+    if (params.signal?.aborted) return false
     await saveFn([...nextHistory, reply], params.activeUid)
+    if (params.signal?.aborted) return false
     params.onSuccess(reply)
     return true
   } catch (error) {
+    if (params.signal?.aborted) return false
     params.onError({
       id: uid(),
       message: formatAssistantErrorMessage(error),
@@ -348,6 +362,10 @@ export default function Assistente() {
 
   const inFlightRef = useRef<boolean>(false)
   const recorderRef = useRef<ActiveAudioRecorder | null>(null)
+  const openingRecorder = useRef<AbortController | null>(null)
+  const irisSession = useRef<AbortController | null>(null)
+  const [irisStatus, setIrisStatus] = useState<string | null>(null)
+  const canWakeIris = supportsIrisWake()
   const photoInputRef = useRef<HTMLInputElement | null>(null)
   const galleryInputRef = useRef<HTMLInputElement | null>(null)
   const videoInputRef = useRef<HTMLInputElement | null>(null)
@@ -407,6 +425,7 @@ export default function Assistente() {
   }, [history, pendingUserMsg])
 
   const handleSpeakMessage = (msgId: string, content: string) => {
+    if (irisSession.current) return
     if (speakingMsgId === msgId && speakingStatus !== 'idle') {
       stopAssistantSpeech()
       setSpeakingMsgId(null)
@@ -470,6 +489,7 @@ export default function Assistente() {
   }
 
   const handleToggleAutoTts = () => {
+    if (irisSession.current) return
     const next = !autoTts
     setAutoTts(next)
     setAutoTtsEnabled(next)
@@ -577,6 +597,7 @@ export default function Assistente() {
 
   useEffect(() => {
     return () => {
+      openingRecorder.current?.abort()
       recorderRef.current?.cancel()
       recorderRef.current = null
     }
@@ -594,6 +615,32 @@ export default function Assistente() {
   }, [voiceState])
 
   const canUse = Boolean(syncStatus.user && online)
+
+  useEffect(() => {
+    const stopWhenHidden = () => {
+      if (document.hidden) irisSession.current?.abort()
+    }
+    const stopOnDisconnect = () => irisSession.current?.abort()
+    document.addEventListener('visibilitychange', stopWhenHidden)
+    window.addEventListener('offline', stopOnDisconnect)
+    window.addEventListener('pagehide', stopOnDisconnect)
+    return () => {
+      document.removeEventListener('visibilitychange', stopWhenHidden)
+      window.removeEventListener('offline', stopOnDisconnect)
+      window.removeEventListener('pagehide', stopOnDisconnect)
+      const session = irisSession.current
+      irisSession.current = null
+      if (session) {
+        stopAssistantSpeech()
+        session.abort()
+      }
+    }
+    // A troca de conta encerra a sessão na limpeza deste efeito.
+  }, [activeUid])
+
+  useEffect(() => {
+    setIrisStatus(null)
+  }, [activeUid])
 
   useEffect(() => {
     if (!photoPreview) return
@@ -897,8 +944,10 @@ export default function Assistente() {
     userMsg: ChatTurnMessage,
     priorHistory: ChatTurnMessage[],
     isRetry = false,
-  ) => {
-    if (inFlightRef.current || busy) return
+    irisSignal?: AbortSignal,
+  ): Promise<ChatTurnMessage | null> => {
+    if (inFlightRef.current || busy) return null
+    let replyMessage: ChatTurnMessage | null = null
     await runTextTurnWithGuard({
       text,
       userMsg,
@@ -907,6 +956,7 @@ export default function Assistente() {
       personaId: isOwner ? activePersona.id : undefined,
       temperature: isOwner ? activePersona.temperatura : undefined,
       isRetry,
+      signal: irisSignal,
       inFlightRef,
       onStart: (msg) => {
         setErr('')
@@ -919,43 +969,47 @@ export default function Assistente() {
       },
       onStatus: (status) => setLoadingStatus(status),
       onSuccess: (reply) => {
+        replyMessage = reply
         setPendingUserMsg(null)
         if (isNearBottomRef.current) {
           forceScrollOnNextUpdateRef.current = true
         }
-        if (autoTts && reply.content.trim()) {
+        if (!irisSignal && autoTts && reply.content.trim()) {
           handleSpeakMessage(reply.id, reply.content)
         }
       },
       onError: (failed) => setFailedTurn(failed),
       onFinally: () => {
+        if (irisSignal?.aborted) setPendingUserMsg(null)
         setBusy(false)
         setLoadingStatus('Pensando...')
       },
     })
+    return replyMessage
   }
 
-  const handleSend = async (promptText?: string) => {
-    if (inFlightRef.current || busy) return
+  const handleSend = async (promptText?: string, irisSignal?: AbortSignal): Promise<ChatTurnMessage | null> => {
+    if (inFlightRef.current || busy || (irisSession.current && !irisSignal)) return null
     const text = (promptText ?? input).trim()
-    if (!text) return
+    if (!text) return null
     setErr('')
 
     if (containsSensitiveFinancialMessage(text)) {
       setErr('Não envie números de cartão, banco ou conta ao assistente.')
-      return
+      return null
     }
 
     if (!online) {
       setErr('Sem conexão com a internet. O assistente funciona apenas online.')
-      return
+      return null
     }
     if (!syncStatus.user) {
       setErr('Entre na sua conta na aba Configurações para autenticar no assistente.')
-      return
+      return null
     }
 
-    const priorHistory = [...history]
+    const priorHistory = irisSignal ? await loadAssistantHistory(activeUid) : [...history]
+    if (irisSignal?.aborted) return null
     const userMsg: ChatTurnMessage = {
       id: `u-${uid()}`,
       role: 'user',
@@ -966,11 +1020,11 @@ export default function Assistente() {
     setInput('')
     resetTextareaHeight()
     setMediaMenuOpen(false)
-    await executeTextRequest(text, userMsg, priorHistory, false)
+    return executeTextRequest(text, userMsg, priorHistory, false, irisSignal)
   }
 
   const handleRetry = async () => {
-    if (!failedTurn || inFlightRef.current || busy) return
+    if (!failedTurn || inFlightRef.current || busy || irisSession.current) return
     const payload = failedTurn.retryPayload
     if (payload.kind === 'text') {
       await executeTextRequest(payload.text, payload.userMsg, payload.priorHistory, true)
@@ -992,7 +1046,7 @@ export default function Assistente() {
   }
 
   const handleClear = async () => {
-    if (busy || inFlightRef.current) return
+    if (busy || inFlightRef.current || irisSession.current) return
     if (displayMessages.length === 0 && !failedTurn) return
     if (!(await confirm('Limpar todo o histórico local de conversa com o assistente?', 'limpar', false))) return
     stopAssistantSpeech()
@@ -1110,15 +1164,22 @@ export default function Assistente() {
   }
 
   const handleStartVoice = async () => {
-    if (!canUse || busy || inFlightRef.current || voiceState !== 'idle') return
+    if (!canUse || busy || inFlightRef.current || irisSession.current || openingRecorder.current || voiceState !== 'idle') return
+    const controller = new AbortController()
+    openingRecorder.current = controller
     setErr('')
     try {
       const rec = await startAudioRecording()
+      if (controller.signal.aborted) {
+        rec.cancel()
+        return
+      }
       recorderRef.current = rec
       setVoiceState('recording')
     } catch (e) {
-      setErr(formatAssistantErrorMessage(e))
-      setVoiceState('idle')
+      if (!controller.signal.aborted) setErr(formatAssistantErrorMessage(e))
+    } finally {
+      openingRecorder.current = null
     }
   }
 
@@ -1151,6 +1212,87 @@ export default function Assistente() {
     } catch (e) {
       setVoiceState('idle')
       setErr(formatAssistantErrorMessage(e))
+    }
+  }
+
+  const sendIrisTurn = useRef(handleSend)
+  sendIrisTurn.current = handleSend
+
+  const startIris = async (waitForWakeWord: boolean) => {
+    if (!canUse || busy || inFlightRef.current || irisSession.current || document.hidden) return
+    if (voiceState !== 'idle' || openingRecorder.current || recorderRef.current || input.trim() || selectedPhoto || selectedVideo) return
+    const AudioContextClass = getAudioContextClass()
+    if (!AudioContextClass) {
+      setErr('O modo conversa precisa de suporte a Web Audio.')
+      return
+    }
+
+    const controller = new AbortController()
+    const { signal } = controller
+    irisSession.current = controller
+    stopAssistantSpeech()
+    setSpeakingMsgId(null)
+    setSpeakingStatus('idle')
+    setErr('')
+    setMediaMenuOpen(false)
+    setIrisStatus(waitForWakeWord ? 'Aguardando “Iris”…' : 'Ativando microfone…')
+
+    let context: AudioContext | undefined
+    const stop = () => {
+      if (context && context.state !== 'closed') void context.close().catch(() => {})
+      if (irisSession.current === controller) {
+        stopAssistantSpeech()
+        irisSession.current = null
+        setIrisStatus(null)
+      }
+    }
+    signal.addEventListener('abort', stop, { once: true })
+    try {
+      const audio = context = new AudioContextClass()
+      await audio.resume()
+      if (signal.aborted) return
+
+      const firstCommand = waitForWakeWord ? await waitForIris(signal) : ''
+      if (firstCommand === null || signal.aborted) return
+
+      const speak = (reply: IrisReply) => new Promise<void>((resolve, reject) => {
+        const finish = (error?: string) => {
+          signal.removeEventListener('abort', abort)
+          if (error) reject(new Error(error))
+          else resolve()
+        }
+        const abort = () => finish()
+        signal.addEventListener('abort', abort, { once: true })
+        setIrisStatus('Iris está respondendo…')
+        void speakAssistantMessage(reply.id, reply.content, {
+          onEnd: () => finish(),
+          onError: (message) => finish(message),
+        }, {
+          voiceId: isOwner ? activePersona.fish_voice_id || undefined : undefined,
+          useRoboticDsp: isOwner ? activePersona.usar_dsp_robotico : undefined,
+          audioContext: audio,
+        })
+      })
+
+      await runIrisConversation(signal, {
+        listen: async () => {
+          setIrisStatus('Ouvindo…')
+          const clip = await recordIrisTurn(audio, signal)
+          if (!clip || signal.aborted) return null
+          setIrisStatus('Transcrevendo…')
+          return transcribeAudioClip(clip, { signal })
+        },
+        reply: (text) => {
+          setIrisStatus('Pensando…')
+          return sendIrisTurn.current(text, signal)
+        },
+        speak,
+      }, firstCommand)
+    } catch (error) {
+      if (!signal.aborted) setErr(formatAssistantErrorMessage(error))
+    } finally {
+      signal.removeEventListener('abort', stop)
+      stop()
     }
   }
 
@@ -1256,7 +1398,7 @@ export default function Assistente() {
               <button
                 type="button"
                 className="assistant-icon-button"
-                disabled={busy}
+                disabled={busy || Boolean(irisStatus)}
                 onClick={() => void handleClear()}
                 aria-label="Limpar conversa"
                 title="Nova conversa"
@@ -1267,6 +1409,7 @@ export default function Assistente() {
             <button
               type="button"
               className={`assistant-icon-button${autoTts ? ' is-active' : ''}`}
+              disabled={Boolean(irisStatus)}
               onClick={handleToggleAutoTts}
               aria-label={autoTts ? 'Desativar voz automática JARVIS' : 'Ativar voz automática JARVIS'}
               aria-pressed={autoTts}
@@ -1563,8 +1706,35 @@ export default function Assistente() {
             </div>
           )}
 
+          {voiceState === 'idle' && !irisStatus && (
+            <div className="assistant-iris-controls">
+              <button
+                type="button"
+                disabled={!canUse || busy || Boolean(input.trim() || selectedPhoto || selectedVideo)}
+                onClick={() => void startIris(false)}
+              >
+                Conversar com Iris
+              </button>
+              {canWakeIris && (
+                <button
+                  type="button"
+                  disabled={!canUse || busy || Boolean(input.trim() || selectedPhoto || selectedVideo)}
+                  onClick={() => void startIris(true)}
+                >
+                  Aguardar “Iris”
+                </button>
+              )}
+            </div>
+          )}
           <div className="assistant-composer">
-            {voiceState === 'recording' ? (
+            {irisStatus ? (
+              <div className="assistant-recording assistant-iris-session">
+                <span role="status">{irisStatus}</span>
+                <button type="button" aria-label="Encerrar conversa por voz" onClick={() => irisSession.current?.abort()}>
+                  <Icon name="stop" />
+                </button>
+              </div>
+            ) : voiceState === 'recording' ? (
               <div className="assistant-recording">
                 <button type="button" aria-label="Cancelar gravação" onClick={handleCancelVoice}>
                   <Icon name="trash" />

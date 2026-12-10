@@ -226,6 +226,12 @@ A aba **`~/assistente`** adiciona um coach técnico de calistenia e nutrição c
   - O histórico do chat fica na chave local `assistantHistory` (excluída do backup JSON, preservada ao importar backups e fora da sincronização com o Firestore), com botão **`$ limpar`** no topo da aba.
   - Veja o passo a passo completo de publicação das regras e deploy do Worker em [`worker/README.md`](worker/README.md) e configure a URL final em [`src/assistantConfig.ts`](src/assistantConfig.ts).
 
+### Conversar com Iris por voz
+
+Na aba **Assistente**, toque em **Conversar com Iris** e fale. Após uma pausa, o app transcreve, envia a mensagem, lê a resposta e volta a escutar. Use o botão de parar para encerrar. A escuta também termina ao sair da aba, colocar o app em segundo plano ou ficar sem conexão.
+
+Em navegadores com reconhecimento de voz local em português, **Aguardar “Iris”** inicia a conversa ao ouvir o nome. A detecção do nome roda no aparelho. O modo conversa usa os serviços de transcrição, chat e síntese de voz do assistente.
+
 ## Ônibus (Mapa de Pontos, Ceturb-ES e Geocontrol)
 
 - **Mapa e busca offline de pontos**: os pontos da Grande Vitória ficam em [`public/data/bus-stops.json`](public/data/bus-stops.json) (derivados de dados do OpenStreetMap, atribuição `© OpenStreetMap contributors · ODbL`, cacheados localmente no Dexie). Os arquivos brutos locais em `data/osm-coverage/` são ignorados pelo Git.

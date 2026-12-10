@@ -18,6 +18,7 @@ export interface RecordedAudioClip {
 }
 
 export interface ActiveAudioRecorder {
+  stream: MediaStream
   mimeType: string
   stop: () => Promise<RecordedAudioClip>
   cancel: () => void
@@ -124,7 +125,7 @@ function stopAllStreamTracks(stream: MediaStream | null | undefined): void {
   }
 }
 
-export async function startAudioRecording(): Promise<ActiveAudioRecorder> {
+export async function startAudioRecording(constraints: boolean | MediaTrackConstraints = true): Promise<ActiveAudioRecorder> {
   if (
     typeof navigator === 'undefined' ||
     !navigator.mediaDevices ||
@@ -140,7 +141,7 @@ export async function startAudioRecording(): Promise<ActiveAudioRecorder> {
 
   let stream: MediaStream
   try {
-    stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+    stream = await navigator.mediaDevices.getUserMedia({ audio: constraints })
   } catch (err) {
     throw new Error(describeMediaError(err))
   }
@@ -255,6 +256,7 @@ export async function startAudioRecording(): Promise<ActiveAudioRecorder> {
     })
 
   return {
+    stream,
     mimeType: recorder.mimeType || detected.mimeType || 'audio/mp4',
     stop,
     cancel,
@@ -262,6 +264,7 @@ export async function startAudioRecording(): Promise<ActiveAudioRecorder> {
 }
 
 export interface TranscribeOptions {
+  signal?: AbortSignal
   fetcher?: typeof fetch
   getToken?: () => Promise<string | null>
   workerUrl?: string
@@ -308,6 +311,7 @@ export async function transcribeAudioClip(
         Authorization: `Bearer ${token}`,
       },
       body: form,
+      signal: options.signal,
     })
   } catch {
     throw new Error('error: falha de rede ao enviar áudio para transcrição.')

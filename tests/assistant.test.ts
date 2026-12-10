@@ -69,6 +69,31 @@ describe('Assistente de IA no App (ferramentas, rascunhos, privacidade e isolame
     await resetDb()
   })
 
+  it('cancela um turno por voz antes da chamada se o modo conversa for encerrado ao salvar', async () => {
+    const controller = new AbortController()
+    let requests = 0
+    let errors = 0
+    const ok = await runTextTurnWithGuard({
+      text: 'Como foi o treino?',
+      userMsg: { id: 'turno-voz', role: 'user', content: 'Como foi o treino?', createdAt: 1 },
+      priorHistory: [],
+      activeUid: null,
+      signal: controller.signal,
+      inFlightRef: { current: false },
+      onStart: () => {},
+      onStatus: () => {},
+      onSuccess: () => {},
+      onError: () => { errors++ },
+      onFinally: () => {},
+      saveHistory: async () => { controller.abort() },
+      sendTurn: async () => {
+        requests++
+        return { id: 'resposta', role: 'assistant', content: 'Resposta', createdAt: 2 }
+      },
+    })
+    expect({ ok, requests, errors }).toEqual({ ok: false, requests: 0, errors: 0 })
+  })
+
   it('monta e executa as ferramentas somente de leitura retornando apenas o resumo necessário', async () => {
     const toolNames = ASSISTANT_TOOLS.map((t) => t.function.name)
     expect(toolNames).toEqual([

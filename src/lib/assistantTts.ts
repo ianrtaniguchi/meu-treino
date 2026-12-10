@@ -96,7 +96,7 @@ export function stopAssistantSpeech(): void {
   }
 }
 
-function getAudioContextClass(): typeof AudioContext | undefined {
+export function getAudioContextClass(): typeof AudioContext | undefined {
   if (typeof window === 'undefined') return undefined
   return (
     window.AudioContext ||
@@ -118,35 +118,59 @@ async function playWithJarvisDsp(
   onStart: () => void,
   onEnd: () => void,
   onError: (msg: string) => void,
+  options?: SpeakMessageOptions,
 ): Promise<boolean> {
   const AudioCtx = getAudioContextClass()
   if (!AudioCtx) return false
 
   let ctx: AudioContext | null = null
+  function releaseContext() {
+    if (ctx && !options?.audioContext) void ctx.close().catch(() => {})
+    ctx = null
+  }
   try {
-    ctx = new AudioCtx()
+    ctx = options?.audioContext ?? new AudioCtx()
     if (ctx.state === 'suspended') {
       await ctx.resume()
     }
     if (isCancelled()) {
-      void ctx.close().catch(() => {})
+      releaseContext()
       return true
     }
 
     const arrayBuf = await blob.arrayBuffer()
     if (isCancelled()) {
-      void ctx.close().catch(() => {})
+      releaseContext()
       return true
     }
 
     const audioBuffer = await ctx.decodeAudioData(arrayBuf)
     if (isCancelled()) {
-      void ctx.close().catch(() => {})
+      releaseContext()
       return true
     }
 
     const source = ctx.createBufferSource()
     source.buffer = audioBuffer
+
+    if (options?.useRoboticDsp === false) {
+      source.connect(ctx.destination)
+      const cleanup = () => {
+        source.onended = null
+        try { source.stop() } catch { /* já encerrado */ }
+        source.disconnect()
+        releaseContext()
+        if (activeCleanup === cleanup) activeCleanup = null
+      }
+      source.onended = () => {
+        cleanup()
+        onEnd()
+      }
+      activeCleanup = cleanup
+      source.start(ctx.currentTime + 0.08)
+      onStart()
+      return true
+    }
 
     // 1. Modelagem espectral de IA/comunicador (remove calor humano grave e excesso de ar)
     const highpass = ctx.createBiquadFilter()
@@ -248,10 +272,7 @@ async function playWithJarvisDsp(
       } catch {
         // ignora
       }
-      if (ctx) {
-        void ctx.close().catch(() => {})
-        ctx = null
-      }
+      releaseContext()
       if (activeCleanup === cleanup) {
         activeCleanup = null
       }
@@ -270,9 +291,7 @@ async function playWithJarvisDsp(
     onStart()
     return true
   } catch (err) {
-    if (ctx) {
-      void ctx.close().catch(() => {})
-    }
+    releaseContext()
     if (!isCancelled() && err instanceof Error && err.name === 'NotAllowedError') {
       onError('error: toque em "Ouvir" para liberar a reprodução de áudio no navegador.')
       return true
@@ -291,6 +310,7 @@ export interface SpeakMessageCallbacks {
 export interface SpeakMessageOptions {
   voiceId?: string
   useRoboticDsp?: boolean
+  audioContext?: AudioContext
 }
 
 export async function speakAssistantMessage(
@@ -326,15 +346,20 @@ export async function speakAssistantMessage(
     if (cancelled) return
 
     const useDsp = options?.useRoboticDsp !== false
-    if (useDsp) {
+    if (useDsp || options?.audioContext) {
       const playedWithDsp = await playWithJarvisDsp(
         blob,
         () => cancelled,
         () => callbacks?.onStart?.(),
         () => callbacks?.onEnd?.(),
         (msg) => callbacks?.onError?.(msg),
+        options,
       )
       if (playedWithDsp || cancelled) return
+      if (options?.audioContext) {
+        callbacks?.onError?.('error: falha ao reproduzir a resposta no modo conversa.')
+        return
+      }
     }
 
     // Fallback para HTMLAudioElement se Web Audio / decodeAudioData não estiver disponível
@@ -343,6 +368,7 @@ export async function speakAssistantMessage(
     audio.preload = 'auto'
 
     const cleanup = () => {
+      cancelled = true
       audio.onended = null
       audio.onerror = null
       try {
@@ -386,7 +412,16 @@ export async function speakAssistantMessage(
       return
     }
 
-    await audio.play()
+    try {
+      await audio.play()
+    } catch (error) {
+      if (!cancelled) {
+        cleanup()
+        const message = (error as Error)?.message || 'falha ao reproduzir áudio da resposta.'
+        callbacks?.onError?.(message.startsWith('error:') ? message : 'error: ' + message)
+      }
+      return
+    }
     if (!cancelled) {
       callbacks?.onStart?.()
     }
