@@ -1188,7 +1188,7 @@ describe('Cloudflare Worker Proxy (/chat)', () => {
           expect(headers.get('CF-Access-Client-Secret')).toBe('local-client-secret')
           expect(headers.get('Content-Type')).toBe('application/json')
           expect(localInit?.signal).toBeInstanceOf(AbortSignal)
-          expect(timeoutSpy).toHaveBeenCalledWith(6000)
+          expect(timeoutSpy).toHaveBeenCalledWith(20000)
           const payload = JSON.parse(String(localInit?.body))
           expect(payload).toMatchObject({
             model: 'gemma-4-12b-heretic-abliterated',

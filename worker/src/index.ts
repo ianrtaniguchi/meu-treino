@@ -3677,7 +3677,7 @@ export async function handleRequest(
             'CF-Access-Client-Secret': env.CF_ACCESS_CLIENT_SECRET,
           },
           body: JSON.stringify(buildGroqBody(fields, 'gemma-4-12b-heretic-abliterated')),
-          signal: AbortSignal.timeout(6000),
+          signal: AbortSignal.timeout(20000),
           redirect: 'manual',
         })
         if (localRes.ok) {
