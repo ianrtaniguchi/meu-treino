@@ -19,3 +19,5 @@ data/osm-coverage/
 secrets/
 *.pem
 *.key
+push.out
+public/_icon-preview.png
