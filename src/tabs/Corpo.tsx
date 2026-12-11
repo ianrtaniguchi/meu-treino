@@ -2,7 +2,7 @@ import { useLiveQuery } from 'dexie-react-hooks'
 import { useMemo, useState } from 'react'
 import Chart from '../components/Chart'
 import { PromptTitle } from '../components/TerminalChrome'
-import { Field, useUi } from '../components/ui'
+import { Field, IconButton, useUi } from '../components/ui'
 import { db } from '../data/db'
 import { fmtNum, fmtShort, movingAverage, num, today } from '../data/stats'
 import type { BodyEntry } from '../data/types'
@@ -56,7 +56,7 @@ export default function Corpo() {
         <Field label="Data" type="date" value={date} mode="text" onChange={setDate} />
         <Field label={`Peso (kg)${existing?.weight ? ` — atual: ${fmtNum(existing.weight)}` : ''}`} value={weight} onChange={setWeight} />
         <details>
-          <summary style={{ minHeight: 44, display: 'flex', alignItems: 'center' }}>Medidas (cm)</summary>
+          <summary>Medidas (cm)</summary>
           <div className="grid2">
             {MEASURES.map(([k, label]) => (
               <Field key={k} label={label} value={m[k] ?? ''} placeholder={existing?.measures[k] ? String(existing.measures[k]) : ''}
@@ -74,19 +74,19 @@ export default function Corpo() {
         </div>
       )}
 
-      <h2>evolução</h2>
-      <label className="f">
-        <select value={metric} onChange={(e) => setMetric(e.target.value)}>
-          <option value="peso">Peso (média 7d)</option>
-          {MEASURES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
-        </select>
-      </label>
-      <div style={{ marginTop: 8 }}>
+      <section className="card stack body-evolution">
+        <h2 className="section-title">evolução</h2>
+        <label className="f">Indicador
+            <select value={metric} onChange={(e) => setMetric(e.target.value)}>
+              <option value="peso">Peso (média 7d)</option>
+              {MEASURES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+            </select>
+        </label>
         <Chart data={series} name={metric === 'peso' ? 'Peso' : 'Medida'} name2="Média 7d" unit={metric === 'peso' ? ' kg' : ' cm'} />
-      </div>
+      </section>
 
       <h2>registros</h2>
-      {entries.length === 0 && <p className="muted">Nenhum registro ainda.</p>}
+      {entries.length === 0 && <p className="card empty-state muted">Nenhum registro ainda.</p>}
       {[...entries].reverse().map((e) => (
         <div key={e.id} className="card row">
           <button type="button" className="grow plain-action" onClick={() => { setDate(e.date); window.scrollTo(0, 0) }}>
@@ -95,7 +95,7 @@ export default function Corpo() {
               {Object.entries(e.measures).map(([k, v]) => `${MEASURES.find((x) => x[0] === k)?.[1] ?? k}: ${fmtNum(v)}`).join(' · ')}
             </span>
           </button>
-          <button className="ghost danger" aria-label="Excluir registro" onClick={() => remove(e)}>rm</button>
+          <IconButton icon="trash" label="Excluir registro" className="danger" onClick={() => remove(e)} />
         </div>
       ))}
     </>

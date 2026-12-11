@@ -1,6 +1,30 @@
 import { useState } from 'react'
-import { authSignOut, getSyncStatus, resolveFirstLoginChoice, type FirstLoginPreview } from '../data/sync'
+import { authSignOut, getSyncStatus, resolveFirstLoginChoice, type FirstLoginPreview, type SyncSideCounts } from '../data/sync'
 import { Field, Sheet, useUi } from './ui'
+
+const countLabels = [
+  ['sessions', 'treinos'],
+  ['meals', 'refeições'],
+  ['body', 'pesos'],
+  ['routines', 'rotinas'],
+  ['busStopFavorites', 'pontos favoritos'],
+] as const
+
+function AccountCounts({ title, counts }: { title: string; counts: SyncSideCounts }) {
+  return (
+    <section className="login-counts">
+      <h3>{title}</h3>
+      <dl>
+        {countLabels.map(([key, label]) => (
+          <div key={key}>
+            <dt>{label}</dt>
+            <dd>{counts[key]}</dd>
+          </div>
+        ))}
+      </dl>
+    </section>
+  )
+}
 
 export default function FirstLoginPrompt({
   preview,
@@ -19,6 +43,7 @@ export default function FirstLoginPrompt({
     ''
   const [profileName, setProfileName] = useState<string>(defaultName)
   const [nameErr, setNameErr] = useState<string>('')
+  const [syncError, setSyncError] = useState('')
 
   const hasLocalConflict = local.totalUserItems > 0
   const askName = needsProfileName !== false
@@ -30,7 +55,13 @@ export default function FirstLoginPrompt({
       return
     }
     setNameErr('')
+    setSyncError('')
     await resolveFirstLoginChoice(sendLocal, clean || undefined)
+    const status = getSyncStatus()
+    if (status.firstLoginPreview && status.error) {
+      setSyncError(status.error)
+      return
+    }
     toast(
       hasLocalConflict
         ? sendLocal
@@ -46,7 +77,7 @@ export default function FirstLoginPrompt({
     >
       <div className="stack">
         {askName && (
-          <div className="card stack" style={{ marginBottom: 4 }}>
+          <div className="stack">
             <Field
               label="Como quer ser chamado(a) na saudação?"
               type="text"
@@ -58,7 +89,7 @@ export default function FirstLoginPrompt({
               }}
               placeholder="Ex.: Ian, Ana, Carlos…"
             />
-            {nameErr && <div className="small red">{nameErr}</div>}
+            {nameErr && <div className="small red" role="alert">{nameErr}</div>}
           </div>
         )}
 
@@ -69,48 +100,9 @@ export default function FirstLoginPrompt({
               snapshot de segurança local será criado antes).
             </p>
 
-            <div className="grid2">
-              <div className="card">
-                <div className="muted small">Neste aparelho</div>
-                <div className="stack" style={{ marginTop: 6 }}>
-                  <div>
-                    <b>{local.sessions}</b> <span className="muted small">treinos</span>
-                  </div>
-                  <div>
-                    <b>{local.meals}</b> <span className="muted small">refeições</span>
-                  </div>
-                  <div>
-                    <b>{local.body}</b> <span className="muted small">pesos</span>
-                  </div>
-                  <div>
-                    <b>{local.routines}</b> <span className="muted small">rotinas</span>
-                  </div>
-                  <div>
-                    <b>{local.busStopFavorites}</b> <span className="muted small">pontos favoritos</span>
-                  </div>
-                </div>
-              </div>
-
-              <div className="card">
-                <div className="muted small">Na nuvem</div>
-                <div className="stack" style={{ marginTop: 6 }}>
-                  <div>
-                    <b>{cloud.sessions}</b> <span className="muted small">treinos</span>
-                  </div>
-                  <div>
-                    <b>{cloud.meals}</b> <span className="muted small">refeições</span>
-                  </div>
-                  <div>
-                    <b>{cloud.body}</b> <span className="muted small">pesos</span>
-                  </div>
-                  <div>
-                    <b>{cloud.routines}</b> <span className="muted small">rotinas</span>
-                  </div>
-                  <div>
-                    <b>{cloud.busStopFavorites}</b> <span className="muted small">pontos favoritos</span>
-                  </div>
-                </div>
-              </div>
+            <div className="grid2 login-comparison">
+              <AccountCounts title="Neste aparelho" counts={local} />
+              <AccountCounts title="Na nuvem" counts={cloud} />
             </div>
 
             <button className="primary block" disabled={syncing} onClick={() => void handle(true)}>
@@ -126,6 +118,7 @@ export default function FirstLoginPrompt({
           </button>
         )}
 
+        {syncError && <p className="small red" role="alert">{syncError}</p>}
         <button className="ghost small block" disabled={syncing} onClick={() => void authSignOut()}>
           Sair da conta
         </button>

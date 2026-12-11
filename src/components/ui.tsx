@@ -1,4 +1,5 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type InputHTMLAttributes, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useId, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type KeyboardEvent, type InputHTMLAttributes, type ReactNode } from 'react'
+import Icon, { type IconName } from './Icons'
 
 // ---------- Toast (com "Desfazer") e confirmação ----------
 interface ToastState { msg: string; action?: { label: string; run: () => void } }
@@ -49,13 +50,9 @@ export function UiProvider({ children }: { children: ReactNode }) {
         </div>
       )}
       {conf && (
-        <div
-          className="overlay"
-          style={{ zIndex: 92, alignItems: 'center' }}
-          onKeyDown={(e) => { if (e.key === 'Escape') close(false) }}
-        >
-          <div className="sheet center stack" role="alertdialog" aria-modal="true" aria-label="Confirmação" style={{ padding: 18 }}>
-            <div>{conf.msg}</div>
+        <ModalLayer label="Confirmação" onClose={() => close(false)} variant="confirmation">
+          <div className="sheet center stack">
+            <p className="dialog-message">{conf.msg}</p>
             <div className="grid2">
               <button onClick={() => close(false)}>cancelar</button>
               <button className={conf.danger ? 'danger' : 'primary'} onClick={() => close(true)}>
@@ -63,33 +60,97 @@ export function UiProvider({ children }: { children: ReactNode }) {
               </button>
             </div>
           </div>
-        </div>
+        </ModalLayer>
       )}
     </Ctx.Provider>
   )
 }
 
 // ---------- Componentes básicos ----------
-export function Sheet({ title, onClose, children }: { title: string; onClose?: () => void; children: ReactNode }) {
-  useEffect(() => {
-    if (!onClose) return
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose()
+const FOCUSABLE = 'a[href], button, input:not([type="hidden"]), select, textarea, [tabindex]'
+
+export function ModalLayer({ label, labelledBy, onClose, variant = 'sheet', children }: {
+  label?: string
+  labelledBy?: string
+  onClose?: () => void
+  variant?: 'sheet' | 'confirmation' | 'lock'
+  children: ReactNode
+}) {
+  const ref = useRef<HTMLDialogElement>(null)
+
+  useLayoutEffect(() => {
+    const dialog = ref.current
+    if (!dialog) return
+    const opener = document.activeElement
+    dialog.showModal()
+    const initial = dialog.querySelector<HTMLElement>('[data-dialog-focus]')
+    initial?.focus({ preventScroll: true })
+    return () => {
+      dialog.close()
+      if (opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true })
     }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [onClose])
+  }, [])
+
+  const containTab = (event: KeyboardEvent<HTMLDialogElement>) => {
+    if (event.defaultPrevented || event.key !== 'Tab' || (event.target as HTMLElement).closest('dialog') !== event.currentTarget) return
+    const controls = Array.from(event.currentTarget.querySelectorAll<HTMLElement>(FOCUSABLE))
+      .filter((element) => element.tabIndex >= 0 && !element.matches(':disabled') &&
+        element.getClientRects().length > 0 && getComputedStyle(element).visibility === 'visible')
+    const first = controls[0]
+    const last = controls.at(-1)
+    const active = document.activeElement as HTMLElement
+    if (!first) {
+      event.preventDefault()
+      return
+    }
+    if (event.shiftKey && (active === first || !controls.includes(active))) {
+      event.preventDefault()
+      last?.focus()
+    } else if (!event.shiftKey && active === last) {
+      event.preventDefault()
+      first.focus()
+    }
+  }
 
   return (
-    <div className="overlay" onClick={(e) => onClose && e.target === e.currentTarget && onClose()}>
-      <div className="sheet" role="dialog" aria-modal="true" aria-label={title}>
+    <dialog
+      ref={ref}
+      className={variant === 'lock' ? 'lock-screen modal-layer' : `overlay modal-layer modal-${variant}`}
+      role={variant === 'confirmation' ? 'alertdialog' : undefined}
+      aria-label={label}
+      aria-labelledby={labelledBy}
+      onCancel={(event) => { event.preventDefault(); event.stopPropagation(); onClose?.() }}
+      onClick={(event) => { if (event.target === event.currentTarget) onClose?.() }}
+      onKeyDown={containTab}
+    >
+      {children}
+    </dialog>
+  )
+}
+
+export function Sheet({ title, onClose, children }: { title: string; onClose?: () => void; children: ReactNode }) {
+  const id = useId()
+  return (
+    <ModalLayer labelledBy={id} onClose={onClose}>
+      <div className="sheet">
         <div className="sheet-head">
-          <h3>{title}</h3>
-          {onClose && <button className="ghost" onClick={onClose}>fechar</button>}
+          <h2 id={id} tabIndex={-1} data-dialog-focus>{title}</h2>
+          {onClose && <button type="button" className="ghost" onClick={onClose}>fechar</button>}
         </div>
         {children}
       </div>
-    </div>
+    </ModalLayer>
+  )
+}
+
+export function IconButton({ icon, label, className = '', ...props }: ButtonHTMLAttributes<HTMLButtonElement> & {
+  icon: IconName
+  label: string
+}) {
+  return (
+    <button {...props} type="button" className={('ghost icon-button ' + className).trim()} aria-label={label} title={label}>
+      <Icon name={icon} />
+    </button>
   )
 }
 
@@ -106,7 +167,7 @@ export function Seg<T extends string>({ value, options, onChange }: { value: T; 
   return (
     <div className="tabs">
       {options.map(([k, label]) => (
-        <button key={k} className={value === k ? 'on' : ''} onClick={() => onChange(k)}>
+        <button key={k} type="button" aria-pressed={value === k} className={value === k ? 'on' : ''} onClick={() => onChange(k)}>
           {label}
         </button>
       ))}

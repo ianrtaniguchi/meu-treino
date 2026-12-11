@@ -1,5 +1,6 @@
+import { ModalLayer } from './ui'
 import { useLiveQuery } from 'dexie-react-hooks'
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { DB_VERSION, db } from '../data/db'
 import { useSyncStatus } from '../hooks'
 import {
@@ -230,11 +231,12 @@ export function LockScreen({
   const [failedAttempts, setFailedAttempts] = useState(0)
   const [cooldownUntil, setCooldownUntil] = useState(0)
   const [now, setNow] = useState(Date.now())
-  const unlockButtonRef = useRef<HTMLButtonElement>(null)
+  const lockTitleId = useId()
+  const pinInput = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
-    unlockButtonRef.current?.focus()
-  }, [])
+    if (showPin) pinInput.current?.focus({ preventScroll: true })
+  }, [showPin])
 
   useEffect(() => {
     if (cooldownUntil <= Date.now()) return
@@ -309,11 +311,11 @@ export function LockScreen({
   }
 
   return (
-    <div className="lock-screen" role="dialog" aria-modal="true" aria-labelledby="lock-title">
+    <ModalLayer variant="lock" labelledBy={lockTitleId}>
       <div className="lock-panel stack">
-        <div className="lock-cmd" id="lock-title">Sessão bloqueada</div>
+        <div className="lock-cmd" id={lockTitleId}>Sessão bloqueada</div>
         {error && <div className="lock-err" role="alert">{error}</div>}
-        <button ref={unlockButtonRef} className="primary block" disabled={busy} onClick={() => void handleBiometric()}>
+        <button data-dialog-focus className="primary block" disabled={busy} onClick={() => void handleBiometric()}>
           {busy ? 'Verificando…' : 'Desbloquear'}
         </button>
 
@@ -328,6 +330,7 @@ export function LockScreen({
             <label className="f">
               PIN de reserva (4–6 dígitos)
               <input
+                ref={pinInput}
                 type="password"
                 name="pin"
                 autoComplete="one-time-code"
@@ -349,7 +352,7 @@ export function LockScreen({
           </div>
         )}
       </div>
-    </div>
+    </ModalLayer>
   )
 }
 

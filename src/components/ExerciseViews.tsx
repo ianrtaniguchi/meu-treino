@@ -27,13 +27,13 @@ export function ExerciseList({ onPick, filterText }: { onPick: (e: Exercise) => 
       {groups.map(([cat, items]) => (
         <div key={cat}>
           <h2>{cat}</h2>
-          <div className="card" style={{ padding: '4px 12px' }}>
+          <div className="card item-list">
             {items.map((e) => (
-              <div key={e.id} className="item tap" onClick={() => onPick(e)}>
+              <button type="button" key={e.id} className="item tap plain-action" onClick={() => onPick(e)}>
                 <span className="muted" style={{ width: 20 }}>{e.level}</span>
                 <span className="grow">{e.name}</span>
                 <span className="chip">{e.measure === 'time' ? 'tempo' : 'reps'}</span>
-              </div>
+              </button>
             ))}
           </div>
         </div>

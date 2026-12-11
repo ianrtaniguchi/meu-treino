@@ -53,11 +53,33 @@ export default function Heatmap({ days, selected, onSelect }: { days: Map<string
           ))}
         </svg>
         <div ref={viewport} className="heat-scroll" role="region" aria-label="Mapa de atividade por dia" tabIndex={0}>
-          <svg viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" role="img" aria-label="Mapa de atividade dos últimos 6 meses">
+          <svg viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" role="group" aria-label="Atividade dos últimos seis meses. Use as setas para escolher o dia.">
             {months.map((m, i) => <text key={i} className="svg-lbl" x={m.x} y={10}>{m.label}</text>)}
             {cells.map((c) => (
               <rect key={c.date} className={`cell l${c.level} ${selected === c.date ? 'sel' : ''} ${c.date === today ? 'today' : ''}`} x={c.x} y={c.y} width={CELL} height={CELL} rx={3}
-                onClick={() => onSelect(c.date)}>
+                role="button"
+                tabIndex={c.date === (selected ?? today) ? 0 : -1}
+                data-heat-date={c.date}
+                aria-pressed={c.date === selected}
+                aria-label={c.label}
+                onClick={() => onSelect(c.date)}
+                onKeyDown={(event) => {
+                  let date: string
+                  switch (event.key) {
+                    case 'Enter': case ' ': date = c.date; break
+                    case 'ArrowLeft': date = addDays(c.date, -7); break
+                    case 'ArrowRight': date = addDays(c.date, 7); break
+                    case 'ArrowUp': date = addDays(c.date, -1); break
+                    case 'ArrowDown': date = addDays(c.date, 1); break
+                    case 'Home': date = from; break
+                    case 'End': date = today; break
+                    default: return
+                  }
+                  event.preventDefault()
+                  if (date < from || date > today) return
+                  onSelect(date)
+                  viewport.current?.querySelector<SVGRectElement>('[data-heat-date="' + date + '"]')?.focus()
+                }}>
                 <title>{c.label}</title>
               </rect>
             ))}

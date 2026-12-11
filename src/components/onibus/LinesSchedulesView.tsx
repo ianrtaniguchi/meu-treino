@@ -228,8 +228,10 @@ function BusStopsMap({
     routeLayerRef.current = L.layerGroup().addTo(map)
     markerLayerRef.current = L.layerGroup().addTo(map)
     vehicleLayerRef.current = L.layerGroup().addTo(map)
-    window.setTimeout(() => map.invalidateSize(), 0)
+    const observer = new ResizeObserver(() => map.invalidateSize({ pan: false }))
+    observer.observe(node)
     return () => {
+      observer.disconnect()
       map.off('moveend zoomend', updateViewport)
       map.remove()
       mapRef.current = null
@@ -309,13 +311,43 @@ function BusStopsMap({
       selectedBusStop?.id,
     )
 
-    // 1. Marcadores consolidados de Terminal Urbano / Estação (zoom < 17)
+    // Keep adjacent terminal pins independently tappable at the overview zoom.
+    const hubPinSize = 28
+    const pinSpacing = hubPinSize + 4
+    const occupiedPins: L.Point[] = []
+    const offsets: [number, number][] = []
+    for (let row = -3; row <= 3; row++) {
+      for (let column = -3; column <= 3; column++) {
+        offsets.push([column * pinSpacing, row * pinSpacing])
+      }
+    }
+    offsets.sort(([x1, y1], [x2, y2]) => x1 ** 2 + y1 ** 2 - x2 ** 2 - y2 ** 2)
     for (const { hub, stops } of terminalHubs) {
+      const origin = map.latLngToContainerPoint([hub.lat, hub.lon])
+      const offset = offsets.find(([x, y]) => {
+        const candidate = origin.add([x, y])
+        const size = map.getSize()
+        const inset = hubPinSize / 2
+        return candidate.x >= inset && candidate.x <= size.x - inset &&
+          candidate.y >= inset && candidate.y <= size.y - inset &&
+          occupiedPins.every((point) => Math.abs(point.x - candidate.x) >= hubPinSize ||
+            Math.abs(point.y - candidate.y) >= hubPinSize)
+      }) ?? offsets[0]
+      const pinPosition = origin.add(offset)
+      occupiedPins.push(pinPosition)
+      if (offset[0] !== 0 || offset[1] !== 0) {
+        L.polyline([[hub.lat, hub.lon], map.containerPointToLatLng(pinPosition)], {
+          color: 'var(--accent)',
+          weight: 1.5,
+          opacity: 0.8,
+          interactive: false,
+        }).addTo(routeLayer)
+      }
       const icon = L.divIcon({
         className: `bus-terminal-hub-pin${hub.kind === 'aquaviario' ? ' aqua' : ''}`,
         html: `<span>${stops.length}</span>`,
-        iconSize: [28, 28],
-        iconAnchor: [14, 14],
+        iconSize: [hubPinSize, hubPinSize],
+        iconAnchor: [hubPinSize / 2 - offset[0], hubPinSize / 2 - offset[1]],
       })
       const label = `${hub.name} (${stops.length} pontos)`
       const marker = L.marker([hub.lat, hub.lon], {
@@ -324,7 +356,7 @@ function BusStopsMap({
         zIndexOffset: 300,
         title: label,
       })
-        .bindTooltip(hub.name, { direction: 'top', offset: [0, -12] })
+        .bindTooltip(hub.name, { direction: 'top', offset: [offset[0], offset[1] - 12] })
         .on('click', () => onSelectTerminalHub(hub, stops))
         .addTo(layer)
       marker.getElement()?.setAttribute('aria-label', label)
@@ -481,15 +513,7 @@ function BusStopsMap({
 
   return (
     <div className="bus-map-hero">
-      <div
-        ref={containerRef}
-        className="bus-stops-map bus-stops-map-hero"
-        role="application"
-        aria-label="Mapa interativo de paradas da Grande Vitória"
-      />
-
-      {/* Pílula discreta de status no topo do mapa */}
-      <div className="bus-map-top-bar">
+      <div className="bus-map-toolbar">
         <div className="bus-map-status-glass">
           {activeRouteRef ? (
             <>
@@ -504,26 +528,30 @@ function BusStopsMap({
             </span>
           )}
         </div>
-      </div>
-
-      {/* Botões flutuantes ao alcance do polegar */}
-      <div className="bus-map-fab-stack">
-        {activeRouteRef && (
-          <button type="button" className="small bus-glass-fab" onClick={onClearRoute}>
-            Mapa completo
+        <div className="bus-map-actions">
+          {activeRouteRef && (
+            <button type="button" className="small bus-glass-fab" onClick={onClearRoute}>
+              Mapa completo
+            </button>
+          )}
+          <button
+            type="button"
+            className="small bus-glass-fab primary"
+            disabled={locating}
+            onClick={centerOnUser}
+            aria-label="Mostrar pontos perto da minha localização"
+          >
+            <GpsIcon />
+            <span>{locating ? 'Buscando…' : 'Perto de mim'}</span>
           </button>
-        )}
-        <button
-          type="button"
-          className="small bus-glass-fab primary"
-          disabled={locating}
-          onClick={centerOnUser}
-          aria-label="Mostrar pontos perto da minha localização"
-        >
-          <GpsIcon />
-          <span>{locating ? 'Buscando…' : 'Perto de mim'}</span>
-        </button>
+        </div>
       </div>
+      <div
+        ref={containerRef}
+        className="bus-stops-map bus-stops-map-hero"
+        role="application"
+        aria-label="Mapa interativo de paradas da Grande Vitória"
+      />
 
       {(loadError || mapError) && (
         <div className="bus-map-toast amber small" role="status">
@@ -1353,7 +1381,6 @@ function LiveStopsMapWorkspace({
               type="button"
               className="small ghost"
               onClick={() => setSheetSnap(sheetSnap === 'full' ? 'half' : 'full')}
-              style={{ minHeight: 32, padding: '2px 10px' }}
             >
               {sheetSnap === 'full' ? 'Reduzir' : 'Expandir'}
             </button>

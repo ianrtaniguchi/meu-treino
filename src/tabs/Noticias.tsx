@@ -134,7 +134,7 @@ export default function Noticias({
 
       <div className="card stack">
         <div className="row between">
-          <b>Ifes · Campus Vitória</b>
+          <h2 className="section-title">Ifes · Campus Vitória</h2>
           {items.length > 0 && (
             <span className={`chip ${unreadCount > 0 ? 'green' : ''}`}>
               {unreadCount > 0 ? `${unreadCount} não lida(s)` : 'tudo lido'}
@@ -144,7 +144,7 @@ export default function Noticias({
 
         <div className="row wrap">
           <button
-            className="small primary"
+            className="small"
             disabled={refreshing || !syncStatus.user}
             onClick={() => void handleRefresh()}
           >
@@ -200,18 +200,11 @@ export default function Noticias({
         return (
           <article
             key={item.id}
-            className="card stack"
-            style={{
-              borderColor: isUnread ? 'var(--green)' : 'var(--border)',
-            }}
+            className={isUnread ? 'card stack news-card is-unread' : 'card stack news-card'}
           >
             <div className="row between">
               <span className="muted small">{formatIfesPublishedAt(item.publishedAt)}</span>
-              {isUnread ? (
-                <span className="tag-pr">não lida</span>
-              ) : (
-                <span className="muted small">lida</span>
-              )}
+              {isUnread && <span className="news-state">não lida</span>}
             </div>
 
             <button
@@ -220,7 +213,7 @@ export default function Noticias({
               aria-expanded={isExpanded}
               onClick={() => handleOpenCard(item)}
             >
-              <span style={{ display: 'block', fontWeight: isUnread ? 700 : 600, color: 'var(--text)' }}>
+              <span className="news-card-title">
                 {item.title}
               </span>
               {item.summary && (

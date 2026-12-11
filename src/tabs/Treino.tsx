@@ -76,32 +76,35 @@ function Painel() {
   const day = days.get(sel)
   return (
     <>
-      <div className="card">
-        <Heatmap days={days} selected={sel} onSelect={setSel} />
-      </div>
-      <div className="card small" style={{ minHeight: 70 }}>
-        <div className="muted">{sel}{sel === t ? ' (hoje)' : ''} · {['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sáb'][parseDate(sel).getDay()]}</div>
-        {day ? (
-          <div className="stack" style={{ marginTop: 4 }}>
-            <div>treino: {day.sets ? `${day.sessions.map((s) => s.name.toLowerCase()).join(', ')} · ${day.sets} séries` : <span className="muted">—</span>}</div>
-            <div>dieta: {day.mealCount ? `${fmtNum(day.kcal)} kcal · ${fmtNum(day.protein)}g prot (meta ${goals.p}g)` : <span className="muted">—</span>}</div>
-            <div>peso: {day.weight !== undefined ? `${fmtNum(day.weight)} kg` : <span className="muted">—</span>}</div>
-          </div>
-        ) : <div className="muted" style={{ marginTop: 4 }}>sem registros.</div>}
+      {hasActive ? (
+        <button className="primary block training-cta" onClick={() => setFocus(true)}>continuar treino ({active!.name.toLowerCase()})</button>
+      ) : (
+        <button className="primary block training-cta" onClick={() => start()}>iniciar treino</button>
+      )}
+      <div className="training-overview">
+        <div className="card">
+          <Heatmap days={days} selected={sel} onSelect={setSel} />
+        </div>
+        <div className="card small training-day">
+          <div className="muted">{sel}{sel === t ? ' (hoje)' : ''} · {['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sáb'][parseDate(sel).getDay()]}</div>
+          {day ? (
+            <div className="stack" style={{ marginTop: 4 }}>
+              <div>treino: {day.sets ? `${day.sessions.map((s) => s.name.toLowerCase()).join(', ')} · ${day.sets} séries` : <span className="muted">—</span>}</div>
+              <div>dieta: {day.mealCount ? `${fmtNum(day.kcal)} kcal · ${fmtNum(day.protein)}g prot (meta ${goals.p}g)` : <span className="muted">—</span>}</div>
+              <div>peso: {day.weight !== undefined ? `${fmtNum(day.weight)} kg` : <span className="muted">—</span>}</div>
+            </div>
+          ) : <div className="muted" style={{ marginTop: 4 }}>sem registros.</div>}
+        </div>
       </div>
 
-      <div className="grid4" style={{ margin: '14px 0' }}>
+      <div className="grid4 training-stats">
         <div className="stat"><b className={st.current ? 'green' : ''}>{st.current}</b><span>streak atual</span></div>
         <div className="stat"><b>{st.longest}</b><span>maior streak</span></div>
         <div className="stat"><b>{inMonth}</b><span>treinos no mês</span></div>
         <div className="stat"><b>{inYear}</b><span>total no ano</span></div>
       </div>
 
-      {hasActive ? (
-        <button className="primary block" style={{ minHeight: 52 }} onClick={() => setFocus(true)}>continuar treino ({active!.name.toLowerCase()})</button>
-      ) : (
-        <button className="primary block" style={{ minHeight: 52 }} onClick={() => start()}>iniciar treino</button>
-      )}
+
 
       {!hasActive && routines.length > 0 && (
         <>
