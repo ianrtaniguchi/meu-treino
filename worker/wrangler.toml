@@ -29,7 +29,7 @@ OWNER_UID = "tH4A7sYnH1WDUdBVDd1mfltMPdj2"
 ALLOWED_UIDS = "tH4A7sYnH1WDUdBVDd1mfltMPdj2"
 
 # Origens permitidas no CORS (separadas por vírgula)
-ALLOWED_ORIGINS = "https://treino.taniguchi.dev,https://ianrtaniguchi.github.io,http://localhost:5173"
+ALLOWED_ORIGINS = "https://treino.taniguchi.dev,https://notes.taniguchi.dev,https://ianrtaniguchi.github.io,http://localhost:5173"
 
 # Repositório alvo para delegação remota via GitHub Issues (opcional)
 GITHUB_REPO = "ianrtaniguchi/meu-treino"
