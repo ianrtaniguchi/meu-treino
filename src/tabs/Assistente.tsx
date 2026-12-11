@@ -1371,15 +1371,6 @@ export default function Assistente() {
             >
               <Icon name="theme" />
             </button>
-            <button
-              type="button"
-              className="assistant-icon-button"
-              onClick={() => onNavigateTab?.('config')}
-              aria-label="Abrir configurações"
-              title="Configurações"
-            >
-              <Icon name="settings" />
-            </button>
           </div>
         }
       />
