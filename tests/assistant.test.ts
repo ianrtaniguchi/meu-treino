@@ -834,7 +834,7 @@ describe('Assistente de IA no App (ferramentas, rascunhos, privacidade e isolame
               timezone: 'America/Sao_Paulo',
               recurrence: ra.args.recurrence ?? 'none',
               status: 'pending',
-              url: 'https://ianrtaniguchi.github.io/meu-treino/',
+              url: 'https://treino.taniguchi.dev/',
             },
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },

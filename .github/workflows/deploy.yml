@@ -31,8 +31,8 @@ jobs:
       - run: npm test
       - run: npm run build
         env:
-          # O site fica em https://USUARIO.github.io/NOME-DO-REPO/
-          BASE_PATH: /${{ github.event.repository.name }}/
+          # Domínio próprio na raiz: base fixa em '/' (vite.config.ts já está hardcoded)
+          BASE_PATH: /
       - uses: actions/upload-pages-artifact@v3
         with:
           path: dist

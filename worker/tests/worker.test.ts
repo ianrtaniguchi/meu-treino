@@ -65,7 +65,7 @@ let publicJwk: JsonWebKeyWithKid
 const KID = 'test-key-id-1'
 const PROJECT_ID = 'meu-treino-2007'
 const MY_UID = 'uid-autorizado-12345'
-const ALLOWED_ORIGIN = 'https://ianrtaniguchi.github.io'
+const ALLOWED_ORIGIN = 'https://treino.taniguchi.dev'
 const VALID_FIRESTORE_KEY = 'gsk_ChaveValidaDeTesteNoFirestore1234567890ABCD'
 
 async function signTestJwt(
@@ -88,7 +88,7 @@ function makeBaseEnv(): Env {
     FIREBASE_PROJECT_ID: PROJECT_ID,
     OWNER_UID: MY_UID,
     ALLOWED_UIDS: MY_UID,
-    ALLOWED_ORIGINS: 'https://ianrtaniguchi.github.io,http://localhost:5173',
+    ALLOWED_ORIGINS: 'https://treino.taniguchi.dev,https://ianrtaniguchi.github.io,http://localhost:5173',
     RATE_LIMIT_PER_MIN: '20',
   }
 }

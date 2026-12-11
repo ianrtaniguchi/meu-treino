@@ -38,6 +38,7 @@
     },
     {
       "matches": [
+        "https://treino.taniguchi.dev/*",
         "https://ianrtaniguchi.github.io/*",
         "http://localhost:5173/*"
       ],

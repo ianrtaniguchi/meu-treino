@@ -172,7 +172,7 @@ async function sendOwnerPush(
       {
         title,
         body,
-        url: 'https://ianrtaniguchi.github.io/meu-treino/',
+        url: 'https://treino.taniguchi.dev/',
         route: 'assistente',
         newsId,
       },

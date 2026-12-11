@@ -679,7 +679,7 @@ export async function checkAndConsumeDailyQuota(
 // ---------- CORS e Respostas JSON ----------
 
 function getAllowedOrigins(env: Env): Set<string> {
-  const raw = env.ALLOWED_ORIGINS ?? 'https://ianrtaniguchi.github.io,http://localhost:5173'
+  const raw = env.ALLOWED_ORIGINS ?? 'https://treino.taniguchi.dev,https://ianrtaniguchi.github.io,http://localhost:5173'
   return new Set(
     raw
       .split(',')

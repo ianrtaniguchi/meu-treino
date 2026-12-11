@@ -3,9 +3,8 @@ import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import { VitePWA } from 'vite-plugin-pwa'
 
-// Em GitHub Pages o site fica em https://USUARIO.github.io/NOME-DO-REPO/
-// O workflow define BASE_PATH=/NOME-DO-REPO/ . Localmente o padrão é "/".
-const base = process.env.BASE_PATH ?? '/'
+// Domínio próprio na raiz "/": base fixa em '/'.
+const base = '/'
 
 export default defineConfig({
   base,

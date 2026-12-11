@@ -1,9 +1,9 @@
 export const IFES_VITORIA_NEWS_URL = 'https://vitoria.ifes.edu.br/noticias'
 export const IFES_VITORIA_RSS_URL = 'https://vitoria.ifes.edu.br/noticias?format=feed&type=rss'
 export const IFES_VITORIA_ORIGIN = 'https://vitoria.ifes.edu.br'
-export const PWA_APP_BASE_URL = 'https://ianrtaniguchi.github.io/meu-treino/'
-export const PWA_APP_NOTICIAS_URL = 'https://ianrtaniguchi.github.io/meu-treino/?tab=noticias'
-export const PWA_APP_ICON_URL = 'https://ianrtaniguchi.github.io/meu-treino/icon-192.png'
+export const PWA_APP_BASE_URL = 'https://treino.taniguchi.dev/'
+export const PWA_APP_NOTICIAS_URL = 'https://treino.taniguchi.dev/?tab=noticias'
+export const PWA_APP_ICON_URL = 'https://treino.taniguchi.dev/icon-192.png'
 const PWA_APP_BADGE_URL = new URL('push-badge.png', PWA_APP_BASE_URL).href
 export const MAX_PUSHES_PER_RUN = 5
 export const MAX_PUSH_BODY_CHARS = 120
@@ -973,7 +973,7 @@ export async function runIfesCron(
 
   try {
     const htmlRes = await fetcher(IFES_VITORIA_NEWS_URL, {
-      headers: { 'User-Agent': 'MeuTreino-IfesBot/1.0 (+https://ianrtaniguchi.github.io)' },
+      headers: { 'User-Agent': 'MeuTreino-IfesBot/1.0 (+https://treino.taniguchi.dev)' },
     })
     if (htmlRes.ok) {
       const html = await htmlRes.text()
@@ -989,7 +989,7 @@ export async function runIfesCron(
   if (extracted.length === 0) {
     try {
       const rssRes = await fetcher(IFES_VITORIA_RSS_URL, {
-        headers: { 'User-Agent': 'MeuTreino-IfesBot/1.0 (+https://ianrtaniguchi.github.io)' },
+        headers: { 'User-Agent': 'MeuTreino-IfesBot/1.0 (+https://treino.taniguchi.dev)' },
       })
       if (rssRes.ok) {
         const xml = await rssRes.text()

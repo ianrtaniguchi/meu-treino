@@ -679,7 +679,7 @@ describe('Notícias do Ifes Campus Vitória — Parser, Filtro, Deduplicação, 
     const env: Env = {
       FIREBASE_PROJECT_ID: PROJECT_ID,
       ALLOWED_UID: OWNER_UID,
-      ALLOWED_ORIGINS: 'https://ianrtaniguchi.github.io',
+      ALLOWED_ORIGINS: 'https://treino.taniguchi.dev',
       FCM_SERVICE_ACCOUNT: saJson,
     }
 

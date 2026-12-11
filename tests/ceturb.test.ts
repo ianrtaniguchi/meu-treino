@@ -27,7 +27,7 @@ import { handleRequest, resetWorkerCachesForTest, type Env } from '../worker/src
 
 const TEST_ENV: Env = {
   ALLOWED_UID: 'uid-teste-123',
-  ALLOWED_ORIGINS: 'https://ianrtaniguchi.github.io,http://localhost:5173',
+  ALLOWED_ORIGINS: 'https://treino.taniguchi.dev,https://ianrtaniguchi.github.io,http://localhost:5173',
 }
 
 const memoryStorage = new Map<string, string>()
@@ -250,7 +250,7 @@ describe('Ceturb-ES Service & Worker Proxy', () => {
     })
     const res1 = await handleRequest(req1, TEST_ENV, { fetcher: mockFetcher, nowMs: 1_000 })
     expect(res1.status).toBe(200)
-    expect(res1.headers.get('Access-Control-Allow-Origin')).toBe('https://ianrtaniguchi.github.io')
+    expect(res1.headers.get('Access-Control-Allow-Origin')).toBe('https://treino.taniguchi.dev')
     const body1 = (await res1.json()) as { lines: unknown[]; cached: boolean }
     expect(body1.cached).toBe(false)
     expect(body1.lines).toHaveLength(1)
