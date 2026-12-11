@@ -4,12 +4,6 @@ const P: Record<string, ReactNode> = {
   treino: <path d="M6.5 6.5v11M17.5 6.5v11M3.5 9v6M20.5 9v6M6.5 12h11" />,
   dieta: <path d="M7 3v6a2 2 0 0 0 4 0V3M9 11v10M17 3c-2.2 1.6-3 4-3 7h3v11" />,
   corpo: <path d="M3 12h4l3-8 4 16 3-8h4" />,
-  assistente: (
-    <>
-      <path d="M12 3l1.9 4.6L18.5 9.5l-4.6 1.9L12 16l-1.9-4.6L5.5 9.5l4.6-1.9L12 3z" />
-      <path d="M18.5 16.5l.9 2.1 2.1.9-2.1.9-.9 2.1-.9-2.1-2.1-.9 2.1-.9.9-2.1zM5.5 16l.7 1.6 1.6.7-1.6.7-.7 1.6-.7-1.6-1.6-.7 1.6-.7.7-1.6z" />
-    </>
-  ),
   noticias: <path d="M4 5h13v14a2 2 0 0 0 2 2H6a2 2 0 0 1-2-2V5zm13 4h3v10a2 2 0 0 1-2 2M8 9h5M8 13h5M8 17h3" />,
   onibus: <path d="M5 6a3 3 0 0 1 3-3h8a3 3 0 0 1 3 3v10a2 2 0 0 1-2 2v2h-2v-2H9v2H7v-2a2 2 0 0 1-2-2V6zm0 6h14M8.5 15h.01M15.5 15h.01" />,
   faculdade: <path d="M3 9.5 12 4l9 5.5-9 5.5-9-5.5zm3.5 2.2V17c3.5 2.5 7.5 2.5 11 0v-5.3M21 10v6" />,
@@ -102,6 +96,18 @@ export type IconName =
   | 'refresh'
 
 export default function Icon({ name }: { name: IconName }) {
+  if (name === 'assistente') {
+    return (
+      <img
+        className="assistant-brand-logo"
+        src={`${import.meta.env.BASE_URL}logo-transparent.png`}
+        alt=""
+        aria-hidden="true"
+        draggable={false}
+        style={{ display: 'block', width: '100%', height: '100%', objectFit: 'contain', position: 'relative', zIndex: 2 }}
+      />
+    )
+  }
   return (
     <svg
       viewBox="0 0 24 24"
