@@ -1,7 +1,7 @@
 import { useLiveQuery } from 'dexie-react-hooks'
 import { useMemo, useRef, useState } from 'react'
 import { PromptTitle } from '../components/TerminalChrome'
-import { Field, Progress, Seg, Sheet, useUi } from '../components/ui'
+import { Field, IconButton, Progress, Seg, Sheet, useUi } from '../components/ui'
 import { db, setSetting, uid } from '../data/db'
 import { DEFAULT_GOALS } from '../data/seed'
 import { addDays, dayTotals, fmtLong, fmtNum, fmtShort, num, sumItems, today } from '../data/stats'
@@ -83,9 +83,6 @@ export default function Dieta() {
         <button onClick={() => setDate(addDays(date, 1))} aria-label="próximo dia">›</button>
       </div>
 
-      <button className="ai block" style={{ marginTop: 10 }} disabled={photoBusy} onClick={() => fileRef.current?.click()}>
-        {photoBusy ? 'analisando prato…' : 'foto do prato (IA)'}
-      </button>
       <input
         ref={fileRef}
         type="file"
@@ -95,7 +92,7 @@ export default function Dieta() {
         onChange={(e) => void onPhoto(e.target.files?.[0])}
       />
 
-      <div className="card" style={{ marginTop: 10 }}>
+      <section className="card stack" aria-label="Resumo nutricional">
         <div className="row between" style={{ alignItems: 'baseline' }}>
           <span className="muted small">kcal</span>
           <span className="muted small">meta {fmtNum(goals.kcal)}</span>
@@ -111,15 +108,20 @@ export default function Dieta() {
             </div>
           ))}
         </div>
-        <button className="small" style={{ marginTop: 12 }} onClick={() => setShowGoals(true)}>editar metas</button>
-      </div>
+        <div className="row nutrition-actions">
+          <button className="small" onClick={() => setShowGoals(true)}>editar metas</button>
+          <button className="ai small" disabled={photoBusy} onClick={() => fileRef.current?.click()}>
+            {photoBusy ? 'analisando prato…' : 'Foto do prato (IA)'}
+          </button>
+        </div>
+      </section>
 
       {TYPES.map(([type, label]) => {
         const m = dayMeals.find((x) => x.type === type)
         const t = m ? sumItems(m.items) : null
         const canRepeat = !m && yesterday.some((y) => y.type === type)
         return (
-          <div key={type} className="card">
+          <section key={type} className="card meal-card">
             <div className="row between">
               <h3>{label}</h3>
               <span className="muted small">{t ? `${fmtNum(t.kcal)} kcal` : ''}</span>
@@ -130,7 +132,7 @@ export default function Dieta() {
                   <span style={{ display: 'block' }}>{it.name} <span className="muted small">· {it.qty}</span></span>
                   <span className="muted small" style={{ display: 'block' }}>{fmtNum(it.kcal)} kcal · P {fmtNum(it.p)} · C {fmtNum(it.c)} · G {fmtNum(it.g)}</span>
                 </button>
-                <button className="ghost danger" aria-label="Excluir alimento" onClick={() => removeItem(m, i)}>✕</button>
+                <IconButton icon="trash" label="Excluir alimento" className="danger" onClick={() => removeItem(m, i)} />
               </div>
             ))}
             <div className="row wrap" style={{ marginTop: 6 }}>
@@ -138,7 +140,7 @@ export default function Dieta() {
               {canRepeat && <button className="small" onClick={() => repeat(type)}>repetir de ontem</button>}
               {m && <button className="small danger" onClick={() => removeMeal(m, label)}>excluir refeição</button>}
             </div>
-          </div>
+          </section>
         )
       })}
 
@@ -301,13 +303,13 @@ function FoodsManager({ onClose }: { onClose: () => void }) {
       <button className="primary block" onClick={() => setEdit('new')}>+ novo alimento</button>
       <p className="muted small">Os alimentos iniciais têm valores aproximados e podem ser editados.</p>
       {sorted.map((f) => (
-        <div key={f.id} className="item">
-          <button className="ghost" aria-label="Favorito" onClick={() => void db.foods.update(f.id, { favorite: !f.favorite })}>{f.favorite ? 'fav' : '---'}</button>
+        <div key={f.id} className="item saved-food">
           <button type="button" className="grow plain-action" onClick={() => setEdit(f)}>
-            <span style={{ display: 'block' }}>{f.name}</span>
+            <span className="item-name">{f.name}</span>
             <span className="muted small" style={{ display: 'block' }}>{f.qty} · {fmtNum(f.kcal)} kcal</span>
           </button>
-          <button className="ghost danger" aria-label="Excluir" onClick={() => remove(f)}>rm</button>
+          <IconButton icon="star" label="Favorito" aria-pressed={f.favorite} onClick={() => void db.foods.update(f.id, { favorite: !f.favorite })} />
+          <IconButton icon="trash" label="Excluir" className="danger" onClick={() => remove(f)} />
         </div>
       ))}
       {edit && <FoodForm food={edit === 'new' ? undefined : edit} onClose={() => setEdit(null)} />}

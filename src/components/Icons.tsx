@@ -25,6 +25,8 @@ const P: Record<string, ReactNode> = {
   hoje: <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />,
   image: <path d="M4 5h16v14H4zM4 15l4-4 4 4 3-3 5 5M15.5 9h.01" />,
   camera: <path d="M4 7h3l1.5-2h7L17 7h3v12H4zM12 10a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7z" />,
+  chevronRight: <path d="m9 6 6 6-6 6" />,
+  star: <path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2L12 17.3l-5.6 2.9 1.1-6.2L3 9.6l6.2-.9z" />,
   plus: <path d="M12 5v14M5 12h14" />,
   mic: (
     <>
@@ -84,6 +86,8 @@ export type IconName =
   | 'hoje'
   | 'image'
   | 'camera'
+  | 'chevronRight'
+  | 'star'
   | 'plus'
   | 'mic'
   | 'send'

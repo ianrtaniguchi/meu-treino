@@ -149,7 +149,7 @@ As chaves públicas do web app ficam em [`src/firebaseConfig.ts`](src/firebaseCo
    - `localhost` (já vem por padrão para desenvolvimento)
    - `USUARIO.github.io` (para GitHub Pages)
 4. Em **Build → Firestore Database → Create database**, crie o banco no modo produção.
-5. Em **Firestore Database → Rules**, substitua `[SEU_UID]` pelo seu UID real (visível em **Authentication → Users** no console do Firebase) e publique as regras do arquivo [`firestore.rules`](firestore.rules) na raiz do projeto. O documento raiz `/users/{uid}` (onde fica `groqApiKey`, lida apenas pelo Worker) tem escrita bloqueada para clientes (`allow write: if false`), enquanto as subcoleções (`/users/{uid}/records/{id}`) permitem leitura e escrita apenas para o seu UID:
+5. Em **Firestore Database → Rules**, substitua `[SEU_UID]` pelo seu UID real (visível em **Authentication → Users** no console do Firebase) e publique as regras do arquivo [`firestore.rules`](firestore.rules) na raiz do projeto. O documento raiz `/users/{uid}` tem escrita bloqueada para clientes (`allow write: if false`), enquanto as subcoleções (`/users/{uid}/records/{id}`) permitem leitura e escrita apenas para o seu UID:
    ```
    rules_version = '2';
    service cloud.firestore {
@@ -207,16 +207,14 @@ Em **`~/config` → segurança**, você pode ativar a opção **"bloquear com Fa
   1. Remova o PWA da Tela de Início do iPhone e adicione-o novamente pelo Safari (isso limpa o IndexedDB local daquele ícone, incluindo a tranca local).
   2. Abra o app reinstalado, vá em **`~/config`** e entre na sua conta Firebase (`$ entrar`) para baixar todos os dados sincronizados da nuvem — ou toque em **`$ importar backup…`** para restaurar seu último arquivo `.json` salvo no iCloud Drive.
 
-## Assistente de IA (Groq via Cloudflare Worker Proxy)
+## Assistente de IA (Gemini e Groq)
 
-A aba **`~/assistente`** adiciona um coach técnico de calistenia e nutrição conectado aos dados locais do seu aparelho, usando a API do **Groq** (`openai/gpt-oss-120b` com fallback automático para `llama-3.3-70b-versatile`) através de um **Cloudflare Worker** ([`worker/`](worker/README.md)):
+A aba **`~/assistente`** conecta o coach de calistenia e nutrição aos dados locais do aparelho. O [Cloudflare Worker](worker/README.md) autentica o app com Firebase e usa dois provedores.
 
-- **Chave do Groq no Firestore (`users/{uid}.groqApiKey`), lida só pelo Worker**:
-  - A chave da API do Groq fica no documento raiz `users/{uid}` do Firestore, no campo `groqApiKey` (string). O app **nunca** lê esse documento/campo (o motor de sync opera somente na subcoleção `users/{uid}/records/{id}`), e a chave jamais chega ao navegador nem entra no backup JSON.
-  - No Worker, após validar o JWT RS256 do Firebase e o `ALLOWED_UID` (`[SEU_UID]`), a chave é buscada via REST (`GET .../documents/users/{uid}`) usando o mesmo ID token do usuário, validada (`começa com "gsk_"`, tamanho válido, sem espaços) e mantida em **cache em memória por `uid` por 5 minutos**.
-  - **Como cadastrar ou trocar a chave**: no console do Firebase (**Firestore Database → Data**), edite o campo `groqApiKey` no documento `users/{seu_uid}`. Como `firestore.rules` define `allow write: if false` em `/users/{uid}`, apenas você pelo console pode alterar a chave. Definir `GROQ_API_KEY` via `npx wrangler secret put` continua disponível como fallback opcional.
-- **Modelos e raciocínio**:
-  - O Worker usa `GROQ_MODEL = "openai/gpt-oss-120b"` com `GROQ_REASONING_EFFORT = "medium"` (enviado como `reasoning_effort` apenas para modelos `gpt-oss`). Se o principal retornar `404`, modelo indisponível ou `5xx`, o Worker tenta uma vez com `GROQ_FALLBACK_MODEL = "llama-3.3-70b-versatile"`. Qualquer campo de raciocínio (`reasoning`) é ignorado, exibindo apenas a resposta final.
+- **Gemini Developer API** para fotos de refeições, grades de aulas, propostas a partir de imagens, sugestões e o briefing matinal. Cada fluxo usa `gemini-3.5-flash-lite` por padrão e pode configurar seu modelo no Worker. As chamadas pedem respostas JSON com schema.
+- **Groq** para o chat (`openai/gpt-oss-120b` com raciocínio `medium`, fallback `openai/gpt-oss-20b` em caso de modelo indisponível ou falha do serviço) e a transcrição (`whisper-large-v3-turbo`).
+- **Secrets do Worker**. Cadastre `GEMINI_API_KEY` e `GROQ_API_KEY` na Cloudflare. O navegador envia seu token Firebase e o Worker autentica as chamadas aos provedores.
+
 - **Function calling somente de leitura no cliente**:
   - As ferramentas (`get_weekly_summary`, `get_exercise_history`, `get_diet_summary`, `get_body_evolution`, `list_exercises_and_routines`) rodam localmente sobre o Dexie e devolvem apenas resumos enxutos (nunca o banco inteiro).
   - Abaixo de cada resposta do assistente, um rodapé informa exatamente quais dados foram enviados naquela consulta.

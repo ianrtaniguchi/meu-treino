@@ -1,3 +1,4 @@
+import { ModalLayer } from './ui'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { createContext, useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { DB_VERSION, db } from '../data/db'
@@ -235,11 +236,11 @@ export function LockScreen({
   const [failedAttempts, setFailedAttempts] = useState(0)
   const [cooldownUntil, setCooldownUntil] = useState(0)
   const [now, setNow] = useState(Date.now())
-  const unlockButtonRef = useRef<HTMLButtonElement>(null)
+  const pinInput = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
-    unlockButtonRef.current?.focus()
-  }, [])
+    if (showPin) pinInput.current?.focus({ preventScroll: true })
+  }, [showPin])
 
   useEffect(() => {
     if (cooldownUntil <= Date.now()) return
@@ -313,48 +314,53 @@ export function LockScreen({
     }
   }
 
-  return (
-    <div className={inline ? undefined : 'lock-screen'} role={inline ? 'region' : 'dialog'} aria-modal={inline ? undefined : true} aria-labelledby={titleId}>
-      <div className="lock-panel stack">
-        <div className="lock-cmd" id={titleId}>{title}</div>
-        {error && <div className="lock-err" role="alert">{error}</div>}
-        <button ref={unlockButtonRef} className="primary block" disabled={busy} onClick={() => void handleBiometric()}>
-          {busy ? 'Verificando…' : 'Desbloquear'}
+  const panel = (
+    <div className="lock-panel stack">
+      <h2 className="lock-cmd" id={titleId}>{title}</h2>
+      {error && <div className="lock-err" role="alert">{error}</div>}
+      <button data-dialog-focus className="primary block" disabled={busy} onClick={() => void handleBiometric()}>
+        {busy ? 'Verificando…' : 'Desbloquear'}
+      </button>
+
+      {!showPin && config.pinHash && (
+        <button className="ghost small block" onClick={() => setShowPin(true)}>
+          Usar PIN de reserva
         </button>
+      )}
 
-        {!showPin && config.pinHash && (
-          <button className="ghost small block" onClick={() => setShowPin(true)}>
-            Usar PIN de reserva
+      {showPin && config.pinHash && (
+        <div className="stack" style={{ marginTop: 10, paddingTop: 10, borderTop: '1px solid var(--border)' }}>
+          <label className="f">
+            PIN de reserva (4–6 dígitos)
+            <input
+              ref={pinInput}
+              type="password"
+              name="pin"
+              autoComplete="one-time-code"
+              inputMode="numeric"
+              maxLength={6}
+              placeholder="••••"
+              value={pin}
+              disabled={busy || waitSec > 0}
+              onChange={(e) => setPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
+            />
+          </label>
+          <button
+            className="block"
+            disabled={busy || waitSec > 0 || pin.length < 4}
+            onClick={() => void handlePin()}
+          >
+            {waitSec > 0 ? `Aguarde ${waitSec}s…` : 'Confirmar PIN'}
           </button>
-        )}
-
-        {showPin && config.pinHash && (
-          <div className="stack" style={{ marginTop: 10, paddingTop: 10, borderTop: '1px solid var(--border)' }}>
-            <label className="f">
-              PIN de reserva (4–6 dígitos)
-              <input
-                type="password"
-                name="pin"
-                autoComplete="one-time-code"
-                inputMode="numeric"
-                maxLength={6}
-                placeholder="••••"
-                value={pin}
-                disabled={busy || waitSec > 0}
-                onChange={(e) => setPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
-              />
-            </label>
-            <button
-              className="block"
-              disabled={busy || waitSec > 0 || pin.length < 4}
-              onClick={() => void handlePin()}
-            >
-              {waitSec > 0 ? `Aguarde ${waitSec}s…` : 'Confirmar PIN'}
-            </button>
-          </div>
-        )}
-      </div>
+        </div>
+      )}
     </div>
+  )
+
+  return inline ? (
+    <section className="lock-inline" aria-labelledby={titleId}>{panel}</section>
+  ) : (
+    <ModalLayer variant="lock" labelledBy={titleId}>{panel}</ModalLayer>
   )
 }
 

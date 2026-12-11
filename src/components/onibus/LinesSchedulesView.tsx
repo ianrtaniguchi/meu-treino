@@ -232,8 +232,10 @@ function BusStopsMap({
     routeLayerRef.current = L.layerGroup().addTo(map)
     markerLayerRef.current = L.layerGroup().addTo(map)
     vehicleLayerRef.current = L.layerGroup().addTo(map)
-    window.setTimeout(() => map.invalidateSize(), 0)
+    const observer = new ResizeObserver(() => map.invalidateSize({ pan: false }))
+    observer.observe(node)
     return () => {
+      observer.disconnect()
       map.off('moveend zoomend', updateViewport)
       map.remove()
       mapRef.current = null
@@ -498,15 +500,7 @@ function BusStopsMap({
 
   return (
     <div className="bus-map-hero">
-      <div
-        ref={containerRef}
-        className="bus-stops-map bus-stops-map-hero"
-        role="application"
-        aria-label="Mapa interativo de paradas da Grande Vitória"
-      />
-
-      {/* Pílula discreta de status no topo do mapa */}
-      <div className="bus-map-top-bar">
+      <div className="bus-map-toolbar">
         <div className="bus-map-status-glass">
           {activeRouteRef ? (
             <>
@@ -521,26 +515,30 @@ function BusStopsMap({
             </span>
           )}
         </div>
-      </div>
-
-      {/* Botões flutuantes ao alcance do polegar */}
-      <div className="bus-map-fab-stack">
-        {activeRouteRef && (
-          <button type="button" className="small bus-glass-fab" onClick={onClearRoute}>
-            Mapa completo
+        <div className="bus-map-actions">
+          {activeRouteRef && (
+            <button type="button" className="small bus-glass-fab" onClick={onClearRoute}>
+              Mapa completo
+            </button>
+          )}
+          <button
+            type="button"
+            className="small bus-glass-fab primary"
+            disabled={locating}
+            onClick={centerOnUser}
+            aria-label="Mostrar pontos perto da minha localização"
+          >
+            <GpsIcon />
+            <span>{locating ? 'Buscando…' : 'Perto de mim'}</span>
           </button>
-        )}
-        <button
-          type="button"
-          className="small bus-glass-fab primary"
-          disabled={locating}
-          onClick={centerOnUser}
-          aria-label="Mostrar pontos perto da minha localização"
-        >
-          <GpsIcon />
-          <span>{locating ? 'Buscando…' : 'Perto de mim'}</span>
-        </button>
+        </div>
       </div>
+      <div
+        ref={containerRef}
+        className="bus-stops-map bus-stops-map-hero"
+        role="application"
+        aria-label="Mapa interativo de paradas da Grande Vitória"
+      />
 
       {(loadError || mapError) && (
         <div className="bus-map-toast amber small" role="status">
@@ -1379,7 +1377,6 @@ function LiveStopsMapWorkspace({
               type="button"
               className="small ghost"
               onClick={() => setSheetSnap(sheetSnap === 'full' ? 'half' : 'full')}
-              style={{ minHeight: 32, padding: '2px 10px' }}
             >
               {sheetSnap === 'full' ? 'Reduzir' : 'Expandir'}
             </button>

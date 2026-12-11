@@ -861,9 +861,9 @@ export default function Faculdade() {
       />
 
       {upcomingAlerts.length > 0 && (
-        <section className="card stack" aria-label="Alertas de prazos">
+        <section className="card stack faculty-alerts" aria-label="Alertas de prazos">
           <div className="row between">
-            <b>Alertas de prazos</b>
+            <h2 className="section-title">Alertas de prazos</h2>
             <span className="small muted">{upcomingAlerts.length} próximo(s)</span>
           </div>
           <div className="stack" style={{ gap: 8 }}>
@@ -919,7 +919,7 @@ export default function Faculdade() {
       {facultyTab === 'ava' && (
       <section className="card stack">
         <div className="row between">
-          <b>AVA (Cefor · IFES)</b>
+          <h2 className="section-title">AVA (Cefor · IFES)</h2>
           <div className="row" style={{ gap: 8 }}>
             {moodleConnected ? (
               <button type="button" className="small" onClick={reconnectMoodle}>
@@ -1051,7 +1051,7 @@ export default function Faculdade() {
       {facultyTab === 'horario' && (
       <section className="card stack">
         <div className="row between" style={{ gap: 8, flexWrap: 'wrap' }}>
-          <b>Horário das aulas</b>
+          <h2 className="section-title">Horário das aulas</h2>
           <button type="button" className="small primary" onClick={() => openClassEditor()}>+ aula</button>
         </div>
         <div className="faculty-actions">
@@ -1096,7 +1096,7 @@ export default function Faculdade() {
         />
 
         {weekdayClasses.length === 0 ? (
-          <div className="small muted">Nenhuma aula cadastrada. Adicione uma aula ou fotografe a grade.</div>
+          <div className="empty-state small muted">Nenhuma aula cadastrada. Adicione uma aula ou fotografe a grade.</div>
         ) : scheduleView === 'semanal' ? (
           <div style={{ overflowX: 'auto', paddingBottom: 4 }}>
             <div
@@ -1224,7 +1224,7 @@ export default function Faculdade() {
           </button>
         </div>
         {displayDeadlines.length === 0 ? (
-          <div className="small muted">Nenhuma prova, lista ou trabalho cadastrado.</div>
+          <div className="empty-state small muted">Nenhuma prova, lista ou trabalho cadastrado.</div>
         ) : (
           displayDeadlines.map((deadline) => {
             const manualDeadline = deadline.manualDeadline

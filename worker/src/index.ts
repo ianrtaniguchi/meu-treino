@@ -1,3 +1,10 @@
+import { generateGeminiJson, type GeminiRequest } from './gemini'
+import {
+  ASSISTANT_PHOTO_SCHEMA,
+  FACULTY_SCHEDULE_SCHEMA,
+  MEAL_ANALYSIS_SCHEMA,
+  SUGGESTIONS_SCHEMA,
+} from './assistantSchemas'
 import {
   decodeFirestoreDoc,
   encodeFirestoreFields,
@@ -39,6 +46,7 @@ import {
 import { runDailyAutomationsCron } from './dailyAutomations'
 import { queryDadosEsResource, resetDadosEsCachesForTest, searchDadosEs } from './dadosEs'
 import { runMoodleSyncCron } from './moodleCron'
+import { handleZernioRequest } from './zernio'
 
 export { MoodleAttemptLimiter } from './moodle'
 
@@ -87,7 +95,7 @@ export interface KVNamespaceLike {
 }
 
 export interface Env {
-  /** Segredo opcional definido via `wrangler secret put GROQ_API_KEY` (se ausente, lê do Firestore) */
+  /** Secret para o chat e a transcrição no Groq. */
   GROQ_API_KEY?: string
   /** Modelo principal forçado pelo Worker (padrão: "openai/gpt-oss-120b") */
   GROQ_MODEL?: string
@@ -95,8 +103,12 @@ export interface Env {
   GROQ_FALLBACK_MODEL?: string
   /** Esforço de raciocínio para modelos gpt-oss ("low" | "medium" | "high") */
   GROQ_REASONING_EFFORT?: string
-  /** Modelo com visão usado em /analyze-meal (padrão: "qwen/qwen3.6-27b") */
-  GROQ_VISION_MODEL?: string
+  GEMINI_API_KEY?: string
+  GEMINI_MEAL_MODEL?: string
+  GEMINI_FACULTY_SCHEDULE_MODEL?: string
+  GEMINI_ASSISTANT_PHOTO_MODEL?: string
+  GEMINI_SUGGESTIONS_MODEL?: string
+  GEMINI_BRIEFING_MODEL?: string
   /** ID do projeto Firebase (padrão: "meu-treino-2007") */
   FIREBASE_PROJECT_ID?: string
   /** UID do proprietário (dono da agenda Google Calendar e cota de 150 msgs / 30 fotos) */
@@ -131,6 +143,8 @@ export interface Env {
   GITHUB_TOKEN?: string
   /** Repositório GitHub no formato "owner/repo" (padrão: "ianrtaniguchi/meu-treino") */
   GITHUB_REPO?: string
+  /** Chave da Zernio para publicações do proprietário */
+  ZERNIO_API_KEY?: string
   /** Token PAT fine-grained para o repositório de memória `hub-ia` (leitura e gravação em `notas/`) */
   GITHUB_HUB_TOKEN?: string
   /** Repositório do hub de memória no formato "owner/repo" (padrão: "ianrtaniguchi/hub-ia") */
@@ -234,28 +248,23 @@ const MOODLE_REST_TIMEOUT_MS = 20_000
 export const MAX_BODY_BYTES = 64 * 1024 // 64 KB
 /** Limite do corpo da rota /analyze-meal (foto do prato já reduzida no cliente, em data URL base64) */
 export const MAX_IMAGE_BODY_BYTES = 1_500_000
-export const DEFAULT_VISION_MODEL = 'qwen/qwen3.6-27b'
 const MEAL_IMAGE_DATA_URL_RE = /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/]+={0,2}$/
-const MEAL_ANALYSIS_PROMPT = `Você é um nutricionista. Analise a foto do prato e estime os alimentos visíveis e a porção de cada um.
-Responda APENAS com JSON válido, sem texto antes ou depois, exatamente neste formato:
-{"itens":[{"nome":"","gramas":0,"kcal":0,"proteina_g":0,"carbo_g":0,"gordura_g":0,"confianca":"alta|media|baixa"}]}
-Regras: nomes em português do Brasil; valores numéricos (não strings) para a porção total visível de cada item; "confianca" deve ser "alta", "media" ou "baixa". Se a imagem não tiver comida, responda {"itens":[]}.`
+const MEAL_ANALYSIS_PROMPT = `Analise a foto do prato e estime os alimentos visíveis e a porção de cada um.
+Use nomes em português do Brasil. Informe gramas, calorias e macronutrientes para a porção total visível de cada item. Se a imagem não tiver comida, retorne a lista de itens vazia.`
 const ASSISTANT_PHOTO_PROMPT = `Analise a foto e o texto opcional e retorne apenas JSON com uma intenção e uma proposta:
-{"intent":"meal|expense|event|unclear","meal":{"date":"AAAA-MM-DD","type":"cafe|almoco|jantar|lanche","items":[{"name":"","qty":"","kcal":0,"p":0,"c":0,"g":0}]},"expense":{"date":"AAAA-MM-DD","amountCents":0,"category":"","merchant":""},"event":{"title":"","startAt":"ISO-8601 com fuso America/Sao_Paulo","endAt":"","location":"","description":""},"message":""}
+Preencha apenas o objeto correspondente à intenção escolhida, ou message quando a intenção for unclear.
 Escolha meal para alimento/refeição, expense para recibo/nota/comprovante e event para compromisso, agenda, prova ou prazo; se não for possível identificar os dados essenciais, use unclear e explique brevemente em message.
 Para refeição, estime apenas alimentos visíveis e porções. Para gasto, extraia somente valor total em centavos, categoria, estabelecimento e data. NUNCA extraia, reproduza ou retorne número de cartão, CPF, conta, agência, chave PIX ou dado bancário; não inclua texto OCR bruto.
-Para evento, título e data/hora são obrigatórios. Não crie nem salve nada; apenas produza uma proposta. Use português do Brasil e não invente campos ilegíveis.`
+Use AAAA-MM-DD para a data de refeição ou gasto. Para evento, título e início são obrigatórios. Retorne início e fim, quando visível, no formato ISO 8601 com o deslocamento do fuso America/Sao_Paulo. Não crie nem salve nada; apenas produza uma proposta. Use português do Brasil e não invente campos ilegíveis.`
 const FACULTY_SCHEDULE_ANALYSIS_PROMPT = `Leia a grade de horários das aulas na imagem. Não invente dados ilegíveis; use strings vazias para campos ausentes e null para professor ausente.
-Responda APENAS com JSON válido, sem texto antes ou depois, exatamente neste formato:
-{"aulas":[{"disciplina":"","dia":"segunda-feira","inicio":"08:00","fim":"10:00","sala":"","professor":null}]}
-Use o nome do dia em português, horário 24h HH:mm, e inclua uma aula por linha/horário visível. Se não houver aulas legíveis, responda {"aulas":[]}.`
+Use o nome do dia em português, horário 24h HH:mm, e inclua uma aula por linha/horário visível. Se não houver aulas legíveis, retorne a lista de aulas vazia.`
 export const MAX_MESSAGES = 40
 export const MAX_MESSAGE_CHARS = 12_000
 export const MAX_TOKENS_CEILING = 2_048
 export const DEFAULT_MAX_TOKENS = 2_048
 const CHAT_RECOVERY_MAX_TOKENS = 4_096
 export const DEFAULT_MODEL = 'openai/gpt-oss-120b'
-export const DEFAULT_FALLBACK_MODEL = 'llama-3.3-70b-versatile'
+export const DEFAULT_FALLBACK_MODEL = 'openai/gpt-oss-20b'
 export const DEFAULT_REASONING_EFFORT = 'medium'
 export const FIRESTORE_KEY_CACHE_TTL_MS = 5 * 60_000 // 5 minutos
 
@@ -1937,7 +1946,7 @@ export const AGENT_TOOLS = [
           },
           modelo: {
             type: 'string',
-            description: 'Modelo Groq opcional exclusivo dessa persona (ex.: "openai/gpt-oss-120b", "llama-3.3-70b-versatile").',
+            description: 'Modelo Groq opcional exclusivo dessa persona (ex.: "openai/gpt-oss-120b", "openai/gpt-oss-20b").',
           },
           reasoning_effort: {
             type: 'string',
@@ -2628,56 +2637,37 @@ export function parseMealAnalysisContent(content: unknown): { itens: unknown[] }
   return { itens: (parsed as any).itens as unknown[] }
 }
 
-async function analyzeMealImage(
-  imageDataUrl: string,
-  groqApiKey: string,
-  env: Env,
+async function generateAssistantJson(
+  apiKey: string,
+  request: GeminiRequest,
   fetcher: typeof fetch,
+  parse: (text: string) => Record<string, unknown>,
+  invalidResponse: string,
+  rateLimitRetryHint = '',
 ): Promise<{ status: number; body: Record<string, unknown> }> {
-  const model = (env.GROQ_VISION_MODEL ?? DEFAULT_VISION_MODEL).trim() || DEFAULT_VISION_MODEL
-  let res: Response
-  try {
-    res = await fetcher(GROQ_CHAT_URL, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${groqApiKey}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model,
-        messages: [
-          {
-            role: 'user',
-            content: [
-              { type: 'text', text: MEAL_ANALYSIS_PROMPT },
-              { type: 'image_url', image_url: { url: imageDataUrl } },
-            ],
-          },
-        ],
-        response_format: { type: 'json_object' },
-        // Desativa o raciocínio/thinking para a resposta vir rápida e só com o JSON
-        reasoning_effort: 'none',
-        temperature: 0.2,
-        max_completion_tokens: 1200,
-      }),
-    })
-  } catch {
-    return { status: 502, body: { error: 'error: falha de comunicação com o provedor de IA.' } }
-  }
-
-  if (!res.ok) {
-    if (res.status === 429) {
-      return { status: 429, body: { error: 'error: limite de uso da API de IA atingido (429). Tente novamente em instantes.' } }
+  const result = await generateGeminiJson(apiKey, request, fetcher)
+  if (!result.ok) {
+    if (result.reason === 'invalid') return { status: 502, body: { error: invalidResponse } }
+    const status = result.reason === 'http' ? result.status : undefined
+    if (status === 429) {
+      return { status: 429, body: { error: `error: limite de uso da API de IA atingido (429).${rateLimitRetryHint}` } }
     }
-    if (res.status === 401 || res.status === 403) {
+    if (request.imageDataUrl && (status === 401 || status === 403)) {
       return { status: 502, body: { error: 'error: falha de autenticação do provedor de IA.' } }
     }
-    return { status: 502, body: { error: `error: serviço de IA temporariamente indisponível (${res.status}).` } }
+    return {
+      status: 502,
+      body: {
+        error: status === undefined
+          ? 'error: falha de comunicação com o provedor de IA.'
+          : `error: serviço de IA temporariamente indisponível (${status}).`,
+      },
+    }
   }
-
   try {
-    const data = (await res.json()) as any
-    const parsed = parseMealAnalysisContent(data?.choices?.[0]?.message?.content)
-    return { status: 200, body: parsed }
+    return { status: 200, body: parse(result.text) }
   } catch {
-    return { status: 502, body: { error: 'error: a IA devolveu uma resposta inválida. Tente outra foto.' } }
+    return { status: 502, body: { error: invalidResponse } }
   }
 }
 
@@ -2784,57 +2774,6 @@ function parseAssistantPhotoContent(
   }
 }
 
-async function analyzeAssistantPhoto(
-  imageDataUrl: string,
-  text: string,
-  groqApiKey: string,
-  env: Env,
-  fetcher: typeof fetch,
-  nowMs: number,
-): Promise<{ status: number; body: Record<string, unknown> }> {
-  const model = (env.GROQ_VISION_MODEL ?? DEFAULT_VISION_MODEL).trim() || DEFAULT_VISION_MODEL
-  let response: Response
-  try {
-    response = await fetcher(GROQ_CHAT_URL, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${groqApiKey}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model,
-        messages: [
-          {
-            role: 'user',
-            content: [
-              { type: 'text', text: `${ASSISTANT_PHOTO_PROMPT}\n\nTexto opcional do usuário: ${text || '(nenhum)'}` },
-              { type: 'image_url', image_url: { url: imageDataUrl } },
-            ],
-          },
-        ],
-        response_format: { type: 'json_object' },
-        reasoning_effort: 'none',
-        temperature: 0.1,
-        max_completion_tokens: 1400,
-      }),
-    })
-  } catch {
-    return { status: 502, body: { error: 'error: falha de comunicação com o provedor de IA.' } }
-  }
-  if (!response.ok) {
-    if (response.status === 429) {
-      return { status: 429, body: { error: 'error: limite de uso da API de IA atingido (429).' } }
-    }
-    if (response.status === 401 || response.status === 403) {
-      return { status: 502, body: { error: 'error: falha de autenticação do provedor de IA.' } }
-    }
-    return { status: 502, body: { error: `error: serviço de IA temporariamente indisponível (${response.status}).` } }
-  }
-  try {
-    const data = (await response.json()) as any
-    return { status: 200, body: parseAssistantPhotoContent(data?.choices?.[0]?.message?.content, nowMs) }
-  } catch {
-    return { status: 502, body: { error: 'error: a IA devolveu uma proposta inválida. Tente outra foto.' } }
-  }
-}
-
 function parseSuggestionContext(value: unknown, isOwner: boolean): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     throw new Error('Campo "context" inválido.')
@@ -2865,7 +2804,7 @@ function parseSuggestionContext(value: unknown, isOwner: boolean): Record<string
 async function generateAssistantSuggestions(
   uid: string,
   context: Record<string, unknown>,
-  groqApiKey: string,
+  geminiApiKey: string,
   env: Env,
   fetcher: typeof fetch,
   nowMs: number,
@@ -2884,52 +2823,25 @@ async function generateAssistantSuggestions(
   const cached = memorySuggestionCache.get(cacheKey)
   if (cached && cached.expiresAt > nowMs) return { status: 200, body: { suggestions: cached.suggestions } }
 
-  const model = (env.GROQ_MODEL ?? DEFAULT_MODEL).trim() || DEFAULT_MODEL
-  let response: Response
-  try {
-    response = await fetcher(GROQ_CHAT_URL, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${groqApiKey}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model,
-        messages: [
-          {
-            role: 'user',
-            content:
-              Array.isArray((context as any)?.lastMessages) && (context as any).lastMessages.length > 0
-                ? `Gere exatamente 4 sugestões curtas em português do Brasil para o usuário continuar a conversa atual no app. Priorize continuações diretas dos últimos turnos (lastMessages) e use o contexto apenas como apoio, sem pedir nem revelar dados pessoais: ${JSON.stringify(context)}. Escreva como se o usuário estivesse falando, máximo de 40 caracteres por sugestão, sem explicações. Responda somente JSON: {"suggestions":["...","...","...","..."]}.`
-                : `Gere exatamente 4 sugestões curtas em português do Brasil para o usuário falar no app de treino. Use somente este contexto agregado, não peça nem revele dados pessoais: ${JSON.stringify(context)}. Escreva como se o usuário estivesse falando, máximo de 40 caracteres por sugestão, sem explicações. Não invente registros. Responda somente JSON: {"suggestions":["...","...","...","..."]}.`,
-          },
-        ],
-        response_format: { type: 'json_object' },
-        temperature: 0.7,
-        max_completion_tokens: 300,
-      }),
-    })
-  } catch {
-    return { status: 502, body: { error: 'error: falha de comunicação com o provedor de IA.' } }
-  }
-  if (!response.ok) {
-    if (response.status === 429) return { status: 429, body: { error: 'error: limite de uso da API de IA atingido (429).' } }
-    return { status: 502, body: { error: `error: serviço de IA temporariamente indisponível (${response.status}).` } }
-  }
-  try {
-    const data = (await response.json()) as any
-    const content = data?.choices?.[0]?.message?.content
-    const parsed = typeof content === 'string' ? JSON.parse(content) : null
+  return generateAssistantJson(geminiApiKey, {
+    model: env.GEMINI_SUGGESTIONS_MODEL,
+    prompt: `Gere exatamente 4 sugestões curtas em português do Brasil para o usuário falar no app de treino. Use somente este contexto agregado, não peça nem revele dados pessoais: ${JSON.stringify(context)}. Escreva como se o usuário estivesse falando, máximo de 40 caracteres por sugestão, sem explicações. Não invente registros.`,
+    responseSchema: SUGGESTIONS_SCHEMA,
+    maxOutputTokens: 300,
+    timeoutMs: 5_000,
+  }, fetcher, (text) => {
+    const parsed = JSON.parse(text) as { suggestions?: unknown } | null
     const suggestions = Array.isArray(parsed?.suggestions)
       ? parsed.suggestions
-          .filter((item: unknown): item is string => typeof item === 'string')
-          .map((item: string) => item.trim().slice(0, 100))
-          .filter((item: string) => item.length > 0)
+          .filter((item): item is string => typeof item === 'string')
+          .map((item) => item.trim().slice(0, 100))
+          .filter((item) => item.length > 0)
           .slice(0, 4)
       : []
     if (suggestions.length < 2) throw new Error('sugestões insuficientes')
     memorySuggestionCache.set(cacheKey, { expiresAt: nowMs + 15 * 60_000, suggestions })
-    return { status: 200, body: { suggestions } }
-  } catch {
-    return { status: 502, body: { error: 'error: a IA devolveu sugestões inválidas.' } }
-  }
+    return { suggestions }
+  }, 'error: a IA devolveu sugestões inválidas.')
 }
 
 // ---------- Foto da grade de aulas (/analyze-faculty-schedule) ----------
@@ -2944,58 +2856,6 @@ export function parseFacultyScheduleContent(content: unknown): { aulas: unknown[
     throw new Error('formato inesperado')
   }
   return { aulas: (parsed as any).aulas as unknown[] }
-}
-
-async function analyzeFacultyScheduleImage(
-  imageDataUrl: string,
-  groqApiKey: string,
-  env: Env,
-  fetcher: typeof fetch,
-): Promise<{ status: number; body: Record<string, unknown> }> {
-  const model = (env.GROQ_VISION_MODEL ?? DEFAULT_VISION_MODEL).trim() || DEFAULT_VISION_MODEL
-  let res: Response
-  try {
-    res = await fetcher(GROQ_CHAT_URL, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${groqApiKey}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model,
-        messages: [
-          {
-            role: 'user',
-            content: [
-              { type: 'text', text: FACULTY_SCHEDULE_ANALYSIS_PROMPT },
-              { type: 'image_url', image_url: { url: imageDataUrl } },
-            ],
-          },
-        ],
-        response_format: { type: 'json_object' },
-        reasoning_effort: 'none',
-        temperature: 0.1,
-        max_completion_tokens: 1600,
-      }),
-    })
-  } catch {
-    return { status: 502, body: { error: 'error: falha de comunicação com o provedor de IA.' } }
-  }
-
-  if (!res.ok) {
-    if (res.status === 429) {
-      return { status: 429, body: { error: 'error: limite de uso da API de IA atingido (429). Tente novamente em instantes.' } }
-    }
-    if (res.status === 401 || res.status === 403) {
-      return { status: 502, body: { error: 'error: falha de autenticação do provedor de IA.' } }
-    }
-    return { status: 502, body: { error: `error: serviço de IA temporariamente indisponível (${res.status}).` } }
-  }
-
-  try {
-    const data = (await res.json()) as any
-    const parsed = parseFacultyScheduleContent(data?.choices?.[0]?.message?.content)
-    return { status: 200, body: parsed }
-  } catch {
-    return { status: 502, body: { error: 'error: a IA devolveu uma resposta inválida. Tente outra foto.' } }
-  }
 }
 
 // ---------- Transcrição de áudio por voz (/transcribe): Whisper na Groq ----------
@@ -3154,6 +3014,8 @@ export async function handleRequest(
   const isMoodleRest = url.pathname === '/moodle/rest'
   const isQAcademicoLogin = url.pathname === '/qacademico/login'
   const isQAcademicoSync = url.pathname === '/qacademico/sync'
+  const isZernioAccounts = url.pathname === '/zernio/accounts'
+  const isZernioPosts = url.pathname === '/zernio/posts'
   if (
     url.pathname !== '/chat' &&
     !isAnalyzeMeal &&
@@ -3170,12 +3032,14 @@ export async function handleRequest(
     !isMoodleToken &&
     !isMoodleRest &&
     !isQAcademicoLogin &&
-    !isQAcademicoSync
+    !isQAcademicoSync &&
+    !isZernioAccounts &&
+    !isZernioPosts
   ) {
     return jsonResponse(404, { error: 'error: rota não encontrada.' }, responseOrigin)
   }
 
-  if (isIfesStatus || isPersonas || isHubTree) {
+  if (isIfesStatus || isPersonas || isHubTree || isZernioAccounts) {
     if (request.method !== 'GET') {
       return jsonResponse(405, { error: 'error: método não permitido (use GET).' }, responseOrigin)
     }
@@ -3285,6 +3149,16 @@ export async function handleRequest(
 
   if (isQAcademicoSync) {
     return handleQAcademicoSyncRequest(request, buildCorsHeaders(origin), fetcher, nowMs)
+  }
+
+  if (isZernioAccounts || isZernioPosts) {
+    if (!isOwnerUid(jwtPayload.sub, env)) {
+      return jsonResponse(403, { error: 'Acesso à Zernio restrito ao proprietário.' }, origin)
+    }
+    const result = await handleZernioRequest(request, env.ZERNIO_API_KEY, fetcher, () => deps.nowMs ?? Date.now())
+    const response = jsonResponse(result.status, result.body, origin)
+    response.headers.set('Cache-Control', 'no-store')
+    return response
   }
 
   if (isIfesStatus) {
@@ -3529,10 +3403,8 @@ export async function handleRequest(
       )
     }
 
-    let visionKey: string
-    try {
-      visionKey = resolveGroqApiKey(env)
-    } catch {
+    const geminiApiKey = env.GEMINI_API_KEY?.trim()
+    if (!geminiApiKey) {
       return jsonResponse(503, { error: 'chave do assistente não configurada' }, origin)
     }
     const photoQuota = await checkAndConsumeDailyQuota(jwtPayload.sub, 'photo', env, { fetcher, nowMs })
@@ -3543,7 +3415,14 @@ export async function handleRequest(
         origin,
       )
     }
-    const out = await analyzeAssistantPhoto(image, text.trim(), visionKey, env, fetcher, nowMs)
+    const out = await generateAssistantJson(geminiApiKey, {
+      model: env.GEMINI_ASSISTANT_PHOTO_MODEL,
+      prompt: `${ASSISTANT_PHOTO_PROMPT}\n\nTexto opcional do usuário: ${text.trim() || '(nenhum)'}`,
+      imageDataUrl: image,
+      responseSchema: ASSISTANT_PHOTO_SCHEMA,
+      maxOutputTokens: 1400,
+    }, fetcher, (content) => parseAssistantPhotoContent(content, nowMs),
+    'error: a IA devolveu uma proposta inválida. Tente outra foto.')
     if (
       out.status === 200 &&
       !isOwnerUid(jwtPayload.sub, env) &&
@@ -3569,13 +3448,11 @@ export async function handleRequest(
     } catch (error) {
       return jsonResponse(400, { error: `error: ${(error as Error).message}` }, origin)
     }
-    let groqApiKey: string
-    try {
-      groqApiKey = resolveGroqApiKey(env)
-    } catch {
+    const geminiApiKey = env.GEMINI_API_KEY?.trim()
+    if (!geminiApiKey) {
       return jsonResponse(503, { error: 'chave do assistente não configurada' }, origin)
     }
-    const out = await generateAssistantSuggestions(jwtPayload.sub, context, groqApiKey, env, fetcher, nowMs)
+    const out = await generateAssistantSuggestions(jwtPayload.sub, context, geminiApiKey, env, fetcher, nowMs)
     return jsonResponse(out.status, out.body, origin)
   }
 
@@ -3586,10 +3463,8 @@ export async function handleRequest(
     if (typeof image !== 'string' || !MEAL_IMAGE_DATA_URL_RE.test(image) || extra.length > 0) {
       return jsonResponse(400, { error: 'error: envie { "image": "data:image/jpeg;base64,..." }.' }, origin)
     }
-    let visionKey: string
-    try {
-      visionKey = resolveGroqApiKey(env)
-    } catch {
+    const geminiApiKey = env.GEMINI_API_KEY?.trim()
+    if (!geminiApiKey) {
       return jsonResponse(503, { error: 'chave do assistente não configurada' }, origin)
     }
     const photoQuota = await checkAndConsumeDailyQuota(jwtPayload.sub, 'photo', env, {
@@ -3605,7 +3480,14 @@ export async function handleRequest(
         origin,
       )
     }
-    const out = await analyzeMealImage(image, visionKey, env, fetcher)
+    const out = await generateAssistantJson(geminiApiKey, {
+      model: env.GEMINI_MEAL_MODEL,
+      prompt: MEAL_ANALYSIS_PROMPT,
+      imageDataUrl: image,
+      responseSchema: MEAL_ANALYSIS_SCHEMA,
+      maxOutputTokens: 1200,
+    }, fetcher, parseMealAnalysisContent, 'error: a IA devolveu uma resposta inválida. Tente outra foto.',
+    ' Tente novamente em instantes.')
     return jsonResponse(out.status, out.body, origin)
   }
 
@@ -3616,10 +3498,8 @@ export async function handleRequest(
     if (typeof image !== 'string' || !MEAL_IMAGE_DATA_URL_RE.test(image) || extra.length > 0) {
       return jsonResponse(400, { error: 'error: envie { "image": "data:image/jpeg;base64,..." }.' }, origin)
     }
-    let visionKey: string
-    try {
-      visionKey = resolveGroqApiKey(env)
-    } catch {
+    const geminiApiKey = env.GEMINI_API_KEY?.trim()
+    if (!geminiApiKey) {
       return jsonResponse(503, { error: 'chave do assistente não configurada' }, origin)
     }
     const photoQuota = await checkAndConsumeDailyQuota(jwtPayload.sub, 'photo', env, {
@@ -3635,7 +3515,14 @@ export async function handleRequest(
         origin,
       )
     }
-    const out = await analyzeFacultyScheduleImage(image, visionKey, env, fetcher)
+    const out = await generateAssistantJson(geminiApiKey, {
+      model: env.GEMINI_FACULTY_SCHEDULE_MODEL,
+      prompt: FACULTY_SCHEDULE_ANALYSIS_PROMPT,
+      imageDataUrl: image,
+      responseSchema: FACULTY_SCHEDULE_SCHEMA,
+      maxOutputTokens: 1600,
+    }, fetcher, parseFacultyScheduleContent, 'error: a IA devolveu uma resposta inválida. Tente outra foto.',
+    ' Tente novamente em instantes.')
     return jsonResponse(out.status, out.body, origin)
   }
 

@@ -1,14 +1,21 @@
 name = "meu-treino-assistant"
-main = "src/index.ts"
+main = "src/worker.ts"
 compatibility_date = "2024-11-01"
 
 [vars]
 # Modelo principal do Groq e modelo de fallback (console.groq.com/docs/models)
 GROQ_MODEL = "openai/gpt-oss-120b"
-GROQ_FALLBACK_MODEL = "llama-3.3-70b-versatile"
+GROQ_FALLBACK_MODEL = "openai/gpt-oss-20b"
 
 # Esforço de raciocínio enviado apenas para modelos gpt-oss ("low" | "medium" | "high")
 GROQ_REASONING_EFFORT = "medium"
+
+# Overrides por fluxo Gemini. O padrão de todos é gemini-3.5-flash-lite.
+# GEMINI_MEAL_MODEL = "gemini-3.5-flash-lite"
+# GEMINI_FACULTY_SCHEDULE_MODEL = "gemini-3.5-flash-lite"
+# GEMINI_ASSISTANT_PHOTO_MODEL = "gemini-3.5-flash-lite"
+# GEMINI_SUGGESTIONS_MODEL = "gemini-3.5-flash-lite"
+# GEMINI_BRIEFING_MODEL = "gemini-3.5-flash-lite"
 
 # Projeto Firebase para validação do JWT (iss e aud) e acesso REST ao Firestore
 FIREBASE_PROJECT_ID = "meu-treino-2007"
@@ -37,6 +44,7 @@ new_sqlite_classes = ["MoodleAttemptLimiter"]
 
 # Secrets obrigatórios no Worker:
 #   npx wrangler secret put GROQ_API_KEY
+#   npx wrangler secret put GEMINI_API_KEY
 #   npx wrangler secret put FCM_SERVICE_ACCOUNT
 # Para habilitar a voz estilo JARVIS (Fish Audio TTS) no Assistente:
 #   npx wrangler secret put FISH_AUDIO_API_KEY
@@ -48,6 +56,8 @@ new_sqlite_classes = ["MoodleAttemptLimiter"]
 #   npx wrangler secret put GOOGLE_REFRESH_TOKEN
 # Para habilitar a delegação remota no GitHub (Issues / Copilot, exclusiva do OWNER_UID):
 #   npx wrangler secret put GITHUB_TOKEN
+# Para habilitar rascunhos e agendamentos da Zernio (exclusivos do OWNER_UID):
+#   npx wrangler secret put ZERNIO_API_KEY
 
 [triggers]
 crons = ["*/5 * * * *"]

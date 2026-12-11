@@ -40,6 +40,7 @@ import Faculdade from './tabs/Faculdade'
 import Gastos from './tabs/Gastos'
 import Icon from './components/Icons'
 import FirstLoginPrompt from './components/FirstLoginPrompt'
+import PushBanner from './components/PushBanner'
 import {
   BootOverlay,
   ChromeNavContext,
@@ -59,8 +60,11 @@ import {
   countUnreadNoticias,
   fetchIfesNoticiasOnce,
   initForegroundPushListener,
+  isIosDevice,
+  isStandalonePwa,
   recordLastNotificationReceived,
   subscribeIfesNoticias,
+  type ForegroundPush,
   type IfesNoticia,
 } from './lib/notifications'
 
@@ -121,6 +125,8 @@ const WEEK = 7 * 24 * 3600 * 1000
 export default function App() {
   const { toast } = useUi()
   const [ready, setReady] = useState(false)
+  const [foregroundPush, setForegroundPush] = useState<ForegroundPush | null>(null)
+  const dismissPush = useCallback(() => setForegroundPush(null), [])
   const [error, setError] = useState<string | null>(null)
   const [tab, setTab] = useState<Tab>(() => {
     if (typeof window !== 'undefined') {
@@ -154,6 +160,7 @@ export default function App() {
   const [hasUnlockedThisSession, setHasUnlockedThisSession] = useState<boolean>(false)
   const [tabPressing, setTabPressing] = useState<boolean>(false)
   const [gastosSummaryUnlocked, setGastosSummaryUnlocked] = useState(false)
+  const [firstLoginVisible, setFirstLoginVisible] = useState(false)
   const navRef = useRef<HTMLElement | null>(null)
   const pointerDownRef = useRef<boolean>(false)
 
@@ -170,6 +177,10 @@ export default function App() {
   const unreadNoticiasCount = countUnreadNoticias(noticiasItems, ifesReadIds)
   const syncStatus = useSyncStatus()
   const tabAccess = getTabAccess(tab, syncStatus.authReady, syncStatus.user?.uid)
+  useEffect(() => {
+    if (!syncStatus.firstLoginPreview) setFirstLoginVisible(false)
+    else if (!bootVisible && !locked) setFirstLoginVisible(true)
+  }, [bootVisible, locked, syncStatus.firstLoginPreview])
   const mainNavTabsSetting = useSetting<unknown>(
     getMainNavTabsSettingKey(syncStatus.user?.uid),
     DEFAULT_MAIN_NAV_TABS,
@@ -204,14 +215,14 @@ export default function App() {
     hiddenAt: null,
   })
 
-  const selectFitnessSection = (section: FitnessSection) => {
+  const selectFitnessSection = useCallback((section: FitnessSection) => {
     setFitnessSection(section)
     persistFitnessSection(section)
     setLastNonConfigTab('treino')
     setTab('treino')
-  }
+  }, [])
 
-  const selectTab = (next: Tab) => {
+  const selectTab = useCallback((next: Tab) => {
     if (getTabAccess(next, syncStatus.authReady, syncStatus.user?.uid) !== 'allowed') return
     setConfigFromGastos(false)
     if (next === 'dieta' || next === 'corpo') {
@@ -222,7 +233,7 @@ export default function App() {
       setLastNonConfigTab(next)
     }
     setTab(next)
-  }
+  }, [selectFitnessSection, syncStatus.authReady, syncStatus.user?.uid])
 
   useEffect(() => {
     if (ready && tabAccess === 'denied') setTab('hoje')
@@ -398,36 +409,51 @@ export default function App() {
     return () => unsub()
   }, [ready, syncStatus.user?.uid])
 
+  const canShowPush = Boolean(onboarded && syncStatus.user && !(locked && lockConfig.enabled))
+  const selectPushTab = useCallback((route: unknown) => {
+    selectTab(typeof route === 'string' && (ALL_TABS as string[]).includes(route) ? route as Tab : 'noticias')
+  }, [selectTab])
+
+  useEffect(() => {
+    if (!canShowPush) dismissPush()
+  }, [canShowPush, dismissPush])
+
   useEffect(() => {
     if (!ready || typeof window === 'undefined') return
+
+    const receivePush = (push: ForegroundPush) => {
+      void recordLastNotificationReceived(push.receivedAt)
+      if (!canShowPush || document.visibilityState !== 'visible') return
+      const title = push.title.trim() || 'Meu Treino'
+      const body = push.body.trim()
+      setForegroundPush({ ...push, title, body: body === title ? '' : body })
+    }
 
     const onSwMessage = (event: MessageEvent) => {
       const data = event.data
       if (!data || typeof data !== 'object') return
       if (data.type === 'IFES_OPEN_TAB') {
-        const targetTab =
-          typeof data.tab === 'string' && (ALL_TABS as string[]).includes(data.tab)
-            ? (data.tab as Tab)
-            : 'noticias'
-        selectTab(targetTab)
+        selectPushTab(data.tab)
       } else if (data.type === 'IFES_PUSH_RECEIVED') {
-        const ts = typeof data.receivedAt === 'number' ? data.receivedAt : Date.now()
-        void recordLastNotificationReceived(ts)
-        const title = typeof data.title === 'string' ? data.title : 'Nova notícia do Ifes'
-        toast(`[ifes] ${title}`, { label: 'abrir', run: () => selectTab('noticias') })
+        receivePush({
+          title: typeof data.title === 'string' ? data.title : 'Meu Treino',
+          body: typeof data.body === 'string' ? data.body : '',
+          route: typeof data.route === 'string' ? data.route : 'noticias',
+          receivedAt: typeof data.receivedAt === 'number' && Number.isFinite(new Date(data.receivedAt).getTime())
+            ? data.receivedAt
+            : Date.now(),
+        })
       }
     }
 
     navigator.serviceWorker?.addEventListener?.('message', onSwMessage)
-    const unsubFg = initForegroundPushListener(({ title }) => {
-      toast(`[ifes] ${title}`, { label: 'abrir', run: () => selectTab('noticias') })
-    })
+    const unsubFg = initForegroundPushListener(receivePush)
 
     return () => {
       navigator.serviceWorker?.removeEventListener?.('message', onSwMessage)
       unsubFg()
     }
-  }, [ready, toast])
+  }, [ready, canShowPush, selectPushTab])
 
   useEffect(() => {
     if (!ready || typeof window === 'undefined') return
@@ -543,9 +569,13 @@ export default function App() {
     return (
       <div className="scroll">
         <PromptTitle path="~/inicio" />
-        <div className="card stack">
-          <div><b>Adicione o app à Tela de Início antes de usar.</b></div>
-          <div className="muted small">Safari → Compartilhar → Adicionar à Tela de Início.</div>
+        <div className="card stack onboarding-card">
+          <h2>Meu Treino</h2>
+          <p className="muted">{isStandalonePwa()
+            ? 'Seu app está pronto para começar.'
+            : isIosDevice()
+              ? 'Para instalar no iPhone ou iPad, abra no Safari e use Compartilhar → Adicionar à Tela de Início.'
+              : 'Você pode começar agora ou instalar o app pelo menu do navegador, quando a opção estiver disponível.'}</p>
         </div>
         <button className="primary block" onClick={() => setSetting('onboardingDone', true)}>começar</button>
       </div>
@@ -555,7 +585,9 @@ export default function App() {
   const stale = Date.now() - ref > WEEK
   const days = Math.floor((Date.now() - ref) / 86400000)
   const isCurrentlyLocked = Boolean(locked && lockConfig.enabled)
-  const navIdx = navTabs.indexOf(tab)
+  const displayedTab = tab === 'treino' ? fitnessSection : tab
+  const selectedNavTab = navTabs.includes(displayedTab) ? displayedTab : tab
+  const navIdx = navTabs.indexOf(selectedNavTab)
   const activeTabIndex = navIdx >= 0 ? navIdx : Math.max(0, navTabs.indexOf(lastNonConfigTab))
   const activeSlot = navSlots[activeTabIndex] ?? navSlots[0]
 
@@ -569,7 +601,7 @@ export default function App() {
     const hit =
       navSlots.find((s) => rel >= s.left && rel < s.left + s.width) ??
       navSlots[navSlots.length - 1]
-    if (hit && hit.tab !== tab) {
+    if (hit && hit.tab !== selectedNavTab) {
       selectTab(hit.tab)
     }
   }
@@ -598,15 +630,28 @@ export default function App() {
         {isCurrentlyLocked && (
           <LockScreen config={lockConfig} onUnlocked={handleUnlocked} />
         )}
+        <div aria-live="polite" aria-atomic="true">
+          {canShowPush && !bootVisible && foregroundPush && (
+            <PushBanner
+              push={foregroundPush}
+              onOpen={() => {
+                selectPushTab(foregroundPush.route)
+                dismissPush()
+              }}
+              onDismiss={dismissPush}
+            />
+          )}
+        </div>
         <main
           className={`scroll${tab === 'assistente' ? ' scroll-assistant' : ''}`}
           style={isCurrentlyLocked ? { visibility: 'hidden', pointerEvents: 'none' } : undefined}
           aria-hidden={isCurrentlyLocked}
+          data-tab={displayedTab}
         >
           {stale && tab !== 'config' && (
-            <div className="banner" onClick={() => selectTab('config')}>
+            <button type="button" className="banner" onClick={() => selectTab('config')}>
               {lastBackup ? `Backup há ${days}d` : 'Sem backup exportado'} · exportar agora
-            </div>
+            </button>
           )}
           <div
             key={tab === 'treino' ? `treino-${fitnessSection}` : tab}
@@ -626,7 +671,7 @@ export default function App() {
             {tab === 'corpo' && <Corpo />}
             {tab === 'assistente' && <Assistente />}
             {tabAccess === 'pending' && <div className="card muted" role="status">Restaurando sessão…</div>}
-            {tab === 'noticias' && tabAccess === 'allowed' && (
+            {tab === 'noticias' && tabAccess === 'allowed' && !isCurrentlyLocked && (
               <Noticias
                 items={noticiasItems}
                 loading={noticiasLoading}
@@ -635,11 +680,11 @@ export default function App() {
               />
             )}
             {tab === 'onibus' && <Onibus />}
-            {tab === 'faculdade' && tabAccess === 'allowed' && <Faculdade />}
-            {tab === 'gastos' && tabAccess === 'allowed' && (
+            {tab === 'faculdade' && tabAccess === 'allowed' && !isCurrentlyLocked && <Faculdade />}
+            {tab === 'gastos' && tabAccess === 'allowed' && !isCurrentlyLocked && (
               <Gastos
                 lockConfig={lockConfig}
-                globalLocked={isCurrentlyLocked}
+                showLock={!bootVisible}
                 onUnlocked={() => setGastosSummaryUnlocked(true)}
                 onOpenConfig={() => {
                   setLastNonConfigTab('gastos')
@@ -695,7 +740,7 @@ export default function App() {
             aria-hidden="true"
           />
           {navSlots.map(({ tab: k, width }) => {
-            const isActive = tab === k
+            const isActive = selectedNavTab === k
             const isAi = k === 'assistente'
             const label = TAB_LABELS[k]
             return (
@@ -722,7 +767,7 @@ export default function App() {
             )
           })}
         </nav>
-        {syncStatus.firstLoginPreview && !isCurrentlyLocked && (
+        {syncStatus.firstLoginPreview && !isCurrentlyLocked && firstLoginVisible && (
           <FirstLoginPrompt preview={syncStatus.firstLoginPreview} syncing={syncStatus.syncing} />
         )}
       </div>

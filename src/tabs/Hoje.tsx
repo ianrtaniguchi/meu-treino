@@ -6,7 +6,7 @@ import { DEFAULT_GOALS } from '../data/seed'
 import { useSetting, useSyncStatus } from '../hooks'
 import { getContextualGreeting, PromptTitle } from '../components/TerminalChrome'
 import Icon, { type IconName } from '../components/Icons'
-import { Sheet } from '../components/ui'
+import { IconButton, Sheet } from '../components/ui'
 import { countUnreadNoticias, type IfesNoticia } from '../lib/notifications'
 import { getFavoriteLineIds } from '../services/ceturbService'
 import { today, dayTotals, fmtNum } from '../data/stats'
@@ -227,29 +227,21 @@ export default function Hoje({
       <PromptTitle
         path="~/hoje"
         rightSlot={
-          <button
-            type="button"
-            className="ghost small"
-            aria-label="Personalizar cards de Hoje"
-            title="Personalizar cards"
+          <IconButton
+            icon="config"
+            label="Personalizar cards de Hoje"
             onClick={() => setModulesConfigOpen(true)}
-          >
-            <span style={{ display: 'block', width: 18, height: 18 }}>
-              <Icon name="config" />
-            </span>
-          </button>
+          />
         }
       />
       
-      <div className="card" style={{ marginBottom: 16, padding: '16px 18px', background: 'var(--surface2)' }}>
-        <div className="big" style={{ fontSize: 22, fontFamily: 'var(--serif)', marginBottom: 4 }}>
-          {greeting.phrase}
-        </div>
-        <div className="muted small">{greeting.meta}</div>
-      </div>
+      <section className="card today-greeting">
+        <h2>{greeting.phrase}</h2>
+        <p className="muted small">{greeting.meta}</p>
+      </section>
 
       {activeModules.length === 0 ? (
-        <div className="card stack" style={{ textAlign: 'center', padding: 28 }}>
+        <div className="card stack empty-state">
           <div className="muted">Nenhum card ativo no momento.</div>
           <div className="small muted">Ative os cards que deseja ver no Hoje.</div>
           <div>
@@ -257,30 +249,29 @@ export default function Hoje({
           </div>
         </div>
       ) : (
-        <div className="stack">
+        <div className="today-modules">
           {activeModules.map((mod) => {
             return (
               <button
                 type="button"
                 key={mod.id}
-                className="card tap card-action"
-                style={{ padding: '16px 18px', transition: 'border-color 0.15s ease' }}
+                className="card tap card-action today-module"
                 onClick={() => {
                   if (onNavigateTab) onNavigateTab(mod.targetTab)
                 }}
               >
                 <span className="today-card-heading">
-                  <span className="row" style={{ gap: 8 }}>
-                    <span style={{ display: 'block', flexShrink: 0, width: 18, height: 18, color: 'var(--accent)' }}>
+                  <span className="today-card-title">
+                    <span className="module-icon">
                       <Icon name={mod.icon} />
                     </span>
                     <b>{mod.title}</b>
                   </span>
-                  <span className="muted small today-card-link">abrir →</span>
+                  <span className="today-card-link" aria-hidden="true"><Icon name="chevronRight" /></span>
                 </span>
 
                 {mod.id === 'treino' && (
-                  <span className="stack" style={{ display: 'block', marginTop: 6 }}>
+                  <span className="module-content">
                     <span style={{ display: 'block' }}>
                       {hasTrained ? (
                         <span className="green">✓ Treinou hoje: {sessionNames}</span>
@@ -292,7 +283,7 @@ export default function Hoje({
                 )}
 
                 {mod.id === 'dieta' && (
-                  <span className="stack" style={{ display: 'block', marginTop: 6 }}>
+                  <span className="module-content">
                     <span className="row between small">
                       <span>Calorias: <b>{fmtNum(totals.kcal)}</b> / {goals.kcal} kcal</span>
                       <span>Prot: <b>{fmtNum(totals.p)}g</b> / {goals.p}g</span>
@@ -301,7 +292,7 @@ export default function Hoje({
                 )}
 
                 {mod.id === 'onibus' && (
-                  <span className="stack" style={{ display: 'block', marginTop: 6 }}>
+                  <span className="module-content">
                     <span className="small muted" style={{ display: 'block' }}>
                       {favoriteBusLine ? (
                         <span>Linha favorita fixada: <b>{favoriteBusLine}</b>. Toque para ver horários.</span>
@@ -313,7 +304,7 @@ export default function Hoje({
                 )}
 
                 {mod.id === 'noticias' && (
-                  <span className="stack" style={{ display: 'block', marginTop: 6 }}>
+                  <span className="module-content">
                     {latestNews ? (
                       <span style={{ display: 'block' }}>
                         <span style={{ display: 'block', fontWeight: 500, fontSize: 13.5 }}>{latestNews.title}</span>
@@ -328,7 +319,7 @@ export default function Hoje({
                 )}
 
                 {mod.id === 'agenda' && (
-                  <span className="stack" style={{ display: 'block', marginTop: 6 }}>
+                  <span className="module-content">
                     <span className="muted small" style={{ display: 'block' }}>
                       {isOwner ? 'Agenda do Google Calendar conectada (proprietário).' : 'Recurso restrito ao proprietário.'}
                     </span>
@@ -336,36 +327,40 @@ export default function Hoje({
                 )}
 
                 {mod.id === 'push' && (
-                  <span className="stack" style={{ display: 'block', marginTop: 6 }}>
+                  <span className="module-content">
                     <span className="muted small" style={{ display: 'block' }}>Toque para verificar lembretes push e notificações agendadas.</span>
                   </span>
                 )}
 
                 {mod.id === 'faculdade' && (
-                  <span className="stack small" style={{ display: 'block', marginTop: 6 }}>
-                    <span className="muted" style={{ display: 'block' }}>
-                      {qacademicoCache.todayClasses.length > 0
-                        ? `Aulas hoje (Q-Acadêmico): ${qacademicoCache.todayClasses
-                            .map((c) => `${c.disciplina} (${c.horarioInicio} · ${c.sala || 's/ sala'})`)
-                            .join(' | ')}`
-                        : `Próxima aula: ${
-                            nextFacultyClass
+                  <span className="module-content small">
+                    {qacademicoCache.todayClasses.length === 0 && !nextFacultyClass && !nextFacultyDeadline && !lowestFacultyMargin ? (
+                      <span className="muted">Nenhum horário, prazo ou nota disponível.</span>
+                    ) : (
+                      <>
+                        <span className="muted">
+                          {qacademicoCache.todayClasses.length > 0
+                            ? `Aulas hoje (Q-Acadêmico): ${qacademicoCache.todayClasses
+                                .map((c) => `${c.disciplina} (${c.horarioInicio} · ${c.sala || 's/ sala'})`)
+                                .join(' | ')}`
+                            : `Próxima aula: ${nextFacultyClass
                               ? `${nextFacultyClass.course.name} · ${nextFacultyClass.startsAt.toLocaleDateString('pt-BR', { weekday: 'short' })} ${nextFacultyClass.facultyClass.startTime} · ${nextFacultyClass.facultyClass.room}`
-                              : 'nenhuma cadastrada'
-                          }`}
-                    </span>
-                    <span className="muted" style={{ display: 'block' }}>
-                      Próximo prazo:{' '}
-                      {nextFacultyDeadline
-                        ? `${nextFacultyDeadline.course.name} · ${nextFacultyDeadline.deadline.date} ${nextFacultyDeadline.deadline.time}`
-                        : 'nenhum pendente'}
-                    </span>
-                    <span className="muted" style={{ display: 'block' }}>
-                      Menor margem:{' '}
-                      {lowestFacultyMargin
-                        ? `${lowestFacultyMargin.course.name} · ${lowestFacultyMargin.margin >= 0 ? '+' : ''}${lowestFacultyMargin.margin.toFixed(1)}`
-                        : 'sem notas registradas'}
-                    </span>
+                              : 'nenhuma cadastrada'}`}
+                        </span>
+                        <span className="muted">
+                          Próximo prazo:{' '}
+                          {nextFacultyDeadline
+                            ? `${nextFacultyDeadline.course.name} · ${nextFacultyDeadline.deadline.date} ${nextFacultyDeadline.deadline.time}`
+                            : 'nenhum pendente'}
+                        </span>
+                        <span className="muted">
+                          Menor margem:{' '}
+                          {lowestFacultyMargin
+                            ? `${lowestFacultyMargin.course.name} · ${lowestFacultyMargin.margin >= 0 ? '+' : ''}${lowestFacultyMargin.margin.toFixed(1)}`
+                            : 'sem notas registradas'}
+                        </span>
+                      </>
+                    )}
                     {qacademicoAlerts.length > 0 && (
                       <span className="red" style={{ display: 'block' }}>
                         Alerta de faltas: {qacademicoAlerts.map((d) => `${d.name} (${d.faltasRestante <= 0 ? 'limite' : `restam ${d.faltasRestante}`})`).join(' · ')}
@@ -380,7 +375,7 @@ export default function Hoje({
                 )}
 
                 {mod.id === 'gastos' && (
-                  <span className="stack small" style={{ display: 'block', marginTop: 6 }}>
+                  <span className="module-content small">
                     {gastosSummaryUnlocked && expenseSummary ? (
                       <>
                         <span style={{ display: 'block' }}>

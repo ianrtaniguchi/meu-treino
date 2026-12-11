@@ -16,6 +16,10 @@ function getScopeBaseUrl() {
   return (self.registration && self.registration.scope) || self.location.origin + '/'
 }
 
+function cleanPushText(value) {
+  return typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : ''
+}
+
 self.addEventListener('push', (event) => {
   let payload = {}
   if (event.data) {
@@ -32,18 +36,26 @@ self.addEventListener('push', (event) => {
 
   const notif = payload.notification || {}
   const data = payload.data || (notif && notif.data) || {}
-  const title = notif.title || data.title || 'Notícias do Ifes – Campus Vitória'
-  const body = notif.body || data.body || 'Nova notícia disponível no app.'
+  const title = cleanPushText(notif.title) || cleanPushText(data.title) || 'Meu Treino'
+  const message = cleanPushText(notif.body) || cleanPushText(data.body)
+  const body = message === title ? '' : message
   const scopeBase = getScopeBaseUrl()
-  const defaultTabUrl = new URL('?tab=noticias', scopeBase).toString()
+  const route = data.route || 'noticias'
+  const defaultTabUrl = new URL(scopeBase)
+  defaultTabUrl.searchParams.set('tab', route)
   const url =
     data.url ||
     (payload.fcmOptions && payload.fcmOptions.link) ||
-    defaultTabUrl
-  const route = data.route || 'noticias'
+    defaultTabUrl.href
   const newsId = data.newsId || 'ifes-noticias'
   const receivedAt = Date.now()
   const iconUrl = new URL('icon-192.png', scopeBase).toString()
+  const badgeUrl = new URL('push-badge.png', scopeBase).toString()
+  const options = {
+    body,
+    tag: newsId,
+    data: { url, route, newsId, receivedAt },
+  }
 
   const work = (async () => {
     try {
@@ -52,6 +64,7 @@ self.addEventListener('push', (event) => {
         includeUncontrolled: true,
       })
       for (const client of windowClients) {
+        if (!client.url.startsWith(scopeBase)) continue
         client.postMessage({
           type: 'IFES_PUSH_RECEIVED',
           title,
@@ -68,19 +81,14 @@ self.addEventListener('push', (event) => {
 
     try {
       await self.registration.showNotification(title, {
-        body,
+        ...options,
         icon: iconUrl,
-        badge: iconUrl,
-        tag: newsId,
-        data: {
-          url,
-          route,
-          newsId,
-          receivedAt,
-        },
+        badge: badgeUrl,
+        timestamp: receivedAt,
+        lang: 'pt-BR',
       })
     } catch {
-      await self.registration.showNotification(title, { body })
+      await self.registration.showNotification(title, options)
     }
   })()
 
@@ -94,13 +102,14 @@ self.addEventListener('notificationclick', (event) => {
   const articleUrl = data.url || ''
 
   const handleClick = (async () => {
+    const scopeUrl = getScopeBaseUrl()
     const windowClients = await self.clients.matchAll({
       type: 'window',
       includeUncontrolled: true,
     })
 
     for (const client of windowClients) {
-      if ('focus' in client) {
+      if (client.url.startsWith(scopeUrl) && 'focus' in client) {
         try {
           await client.focus()
         } catch {
@@ -115,7 +124,6 @@ self.addEventListener('notificationclick', (event) => {
       }
     }
 
-    const scopeUrl = getScopeBaseUrl()
     const targetUrl = new URL(scopeUrl)
     targetUrl.searchParams.set('tab', route)
     if (self.clients.openWindow) {

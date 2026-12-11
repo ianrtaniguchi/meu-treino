@@ -112,7 +112,7 @@ describe('moodleCron — sincronização automática do AVA', () => {
   it('reautentica quando token em cache expira e envia push quando surge nova tarefa', async () => {
     const sa = makeTestServiceAccount()
     let tokenIssueCount = 0
-    let pushCount = 0
+    const pushRoutes: string[] = []
 
     const fetcher = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input.toString()
@@ -184,7 +184,7 @@ describe('moodleCron — sincronização automática do AVA', () => {
         )
       }
       if (url.includes('fcm.googleapis.com/v1/projects/meu-treino-2007/messages:send')) {
-        pushCount += 1
+        pushRoutes.push(JSON.parse(String(init?.body)).message.data.route)
         return new Response(JSON.stringify({ name: 'msg-1' }), { status: 200 })
       }
       return new Response(JSON.stringify({ name: 'ok' }), { status: 200 })
@@ -208,6 +208,6 @@ describe('moodleCron — sincronização automática do AVA', () => {
       assignmentsCount: 1,
       pushesSent: 1,
     })
-    expect(pushCount).toBe(1)
+    expect(pushRoutes).toEqual(['faculdade'])
   })
 })

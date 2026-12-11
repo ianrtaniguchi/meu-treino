@@ -1,6 +1,8 @@
 import { useLiveQuery } from 'dexie-react-hooks'
 import { useEffect, useRef, useState } from 'react'
+import { OWNER_UID } from '../assistantConfig'
 import { PromptTitle } from '../components/TerminalChrome'
+import { ZernioPublishing } from '../components/ZernioPublishing'
 import { Field, Seg, Sheet, useUi } from '../components/ui'
 import {
   BackupError, createSnapshot, exportBackupToFile, importBackup, listSnapshots, parseBackup, previewBackup,
@@ -88,6 +90,14 @@ export default function Config({ onBackToGastos }: { onBackToGastos?: () => void
     heading?.scrollIntoView({ block: 'start' })
   }, [focusSecurity])
   const [theme, setTheme] = useTheme()
+
+  const activateTheme = (index: number) => {
+    const option = THEME_OPTIONS[index]
+    if (option.id !== theme) {
+      setTheme(option.id)
+      toast('Tema ' + option.label + ' ativado')
+    }
+  }
   const lastBackup = useSetting<number | null>('lastBackupAt', null)
   const lastSyncAt = useSetting<number | null>('lastSyncAt', null)
   const savedProfileName = useSetting<string>('profileName', '') ?? ''
@@ -352,7 +362,7 @@ export default function Config({ onBackToGastos }: { onBackToGastos?: () => void
     try {
       const res = await triggerPushTest()
       if (res.totalTokens === 0) {
-        const msg = res.message || 'Nenhum token ativo encontrado. Toque em "$ ativar notificações" primeiro.'
+        const msg = res.message || 'Ative as notificações neste aparelho antes de enviar um teste.'
         setNotifErr(msg)
       } else {
         const summary = res.results
@@ -569,36 +579,46 @@ export default function Config({ onBackToGastos }: { onBackToGastos?: () => void
 
       <h2>aparência e tema</h2>
       <div className="card stack">
-        <div className="row between">
-          <span className="muted small">tema do aplicativo</span>
-          <b className="green">{THEME_OPTIONS.find((t) => t.id === theme)?.label ?? theme}</b>
-        </div>
-        <div className="theme-grid" role="radiogroup" aria-label="Tema do aplicativo">
-          {THEME_OPTIONS.map((opt) => {
-            const active = theme === opt.id
-            return (
-              <button
-                key={opt.id}
-                type="button"
-                role="radio"
-                aria-checked={active}
-                className={`theme-card${active ? ' on' : ''}`}
-                onClick={() => {
-                  setTheme(opt.id)
-                  toast(`Tema ${opt.label} ativado`)
-                }}
-              >
-                <span className="theme-swatches" aria-hidden="true">
-                  <span className="theme-swatch" style={{ background: opt.bgPreview }} />
-                  <span className="theme-swatch" style={{ background: opt.accentPreview }} />
-                </span>
-                <b>{opt.label}</b>
-                <span className="muted" style={{ fontSize: 10, lineHeight: 1.2 }}>
-                  {opt.subtitle}
-                </span>
-              </button>
-            )
-          })}
+        <div
+          className="theme-grid"
+          role="radiogroup"
+          aria-label="Tema do aplicativo"
+          onKeyDown={(event) => {
+            const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="radio"]'))
+            const current = buttons.indexOf(event.target as HTMLButtonElement)
+            if (current < 0) return
+            const last = buttons.length - 1
+            let next = current
+            switch (event.key) {
+              case 'ArrowLeft': case 'ArrowUp': next = current === 0 ? last : current - 1; break
+              case 'ArrowRight': case 'ArrowDown': next = current === last ? 0 : current + 1; break
+              case 'Home': next = 0; break
+              case 'End': next = last; break
+              default: return
+            }
+            event.preventDefault()
+            activateTheme(next)
+            buttons[next].focus()
+          }}
+        >
+          {THEME_OPTIONS.map((option, index) => (
+            <button
+              key={option.id}
+              type="button"
+              role="radio"
+              tabIndex={theme === option.id ? 0 : -1}
+              aria-checked={theme === option.id}
+              className={theme === option.id ? 'theme-card on' : 'theme-card'}
+              onClick={() => activateTheme(index)}
+            >
+              <span className="theme-swatches" aria-hidden="true">
+                <span className="theme-swatch" style={{ background: option.bgPreview }} />
+                <span className="theme-swatch" style={{ background: option.accentPreview }} />
+              </span>
+              <b>{option.label}</b>
+              <span className="theme-subtitle muted">{option.subtitle}</span>
+            </button>
+          ))}
         </div>
       </div>
 
@@ -894,34 +914,36 @@ export default function Config({ onBackToGastos }: { onBackToGastos?: () => void
 
         <div className="row between">
           <div className="grow">
-            notícias do Ifes · Campus Vitória
+            Alertas do Meu Treino
             <div className="muted small">
               {fcmDoc
                 ? fcmDoc.enabled
-                  ? 'ativas neste aparelho (Web Push / FCM)'
-                  : 'pausadas (desligadas)'
-                : 'não ativadas neste aparelho'}
+                  ? 'Ativos neste aparelho'
+                  : 'Pausados neste aparelho'
+                : 'Desativados neste aparelho'}
             </div>
           </div>
           <button
             className={fcmDoc?.enabled ? '' : 'primary'}
-            disabled={notifBusy}
+            disabled={notifBusy || (!fcmDoc && iosNotInstalled)}
             onClick={() => void handleToggleFcmEnabled()}
           >
-            {fcmDoc ? (fcmDoc.enabled ? 'desligar' : 'ligar') : 'ligar'}
+            {notifBusy ? 'aguarde…' : fcmDoc?.enabled ? 'pausar' : fcmDoc ? 'reativar' : 'ativar'}
           </button>
         </div>
 
-        <button
-          className="primary block"
-          disabled={notifBusy}
-          onClick={() => void handleEnableNotifications()}
-        >
-          {notifBusy ? 'aguarde…' : 'ativar notificações'}
-        </button>
+        {fcmDoc && (
+          <button
+            className="block"
+            disabled={notifBusy || iosNotInstalled}
+            onClick={() => void handleEnableNotifications()}
+          >
+            renovar inscrição neste aparelho
+          </button>
+        )}
 
         <Field
-          label="palavras-chave (separadas por vírgula; vazio = tudo)"
+          label="Filtro de notícias do Ifes (separe por vírgulas)"
           type="text"
           mode="text"
           value={keywordsText}
@@ -945,88 +967,90 @@ export default function Config({ onBackToGastos }: { onBackToGastos?: () => void
           </button>
         </div>
 
-        {notifMsg && <div className="small green">{notifMsg}</div>}
-        {notifErr && <div className="small red">{notifErr}</div>}
+        {notifMsg && <div className="small green" role="status">{notifMsg}</div>}
+        {notifErr && <div className="small red" role="alert">{notifErr}</div>}
 
-        <div className="stack" style={{ borderTop: '1px solid var(--border)', paddingTop: 8, marginTop: 4 }}>
-          <div className="muted small"><b>diagnóstico de push</b></div>
-          <div className="row between small">
-            <span className="muted">permissão</span>
-            <b
-              className={
-                permissionLabel === 'concedida'
-                  ? 'green'
-                  : permissionLabel === 'negada'
-                    ? 'red'
-                    : 'amber'
-              }
-            >
-              {permissionLabel}
-            </b>
-          </div>
-          <div className="row between small">
-            <span className="muted">instalado como PWA (standalone)</span>
-            <b className={standalonePwa ? 'green' : 'amber'}>
-              {standalonePwa ? 'sim (display-mode: standalone)' : 'não (navegador)'}
-            </b>
-          </div>
-          <div className="row between small">
-            <span className="muted">token registrado</span>
-            <b className={fcmDoc || getSavedLocalFcmToken() ? 'green' : 'amber'}>
-              {fcmDoc
-                ? `sim (${fcmDoc.token.slice(0, 12)}…)`
-                : getSavedLocalFcmToken()
-                  ? `local (${getSavedLocalFcmToken()!.slice(0, 12)}…)`
-                  : 'não'}
-            </b>
-          </div>
-          <div className="row between small">
-            <span className="muted">chave VAPID ativa no app</span>
-            <b>{getActiveVapidKeyPreview()}</b>
-          </div>
-          <div className="row between small">
-            <span className="muted">última notificação recebida</span>
-            <b>
-              {notifDiagLocal.lastNotificationAt
-                ? fmtDateTime(notifDiagLocal.lastNotificationAt)
-                : 'nenhuma ainda'}
-            </b>
-          </div>
-          <div className="row between small">
-            <span className="muted">último erro</span>
-            <b className={notifDiagLocal.lastError || notifErr ? 'red' : 'muted'}>
-              {notifErr || notifDiagLocal.lastError || 'nenhum'}
-            </b>
-          </div>
+        <details className="settings-diagnostics">
+          <summary>Diagnóstico de push</summary>
+          <div className="stack">
+            <div className="row between small">
+              <span className="muted">permissão</span>
+              <b
+                className={
+                  permissionLabel === 'concedida'
+                    ? 'green'
+                    : permissionLabel === 'negada'
+                      ? 'red'
+                      : 'amber'
+                }
+              >
+                {permissionLabel}
+              </b>
+            </div>
+            <div className="row between small">
+              <span className="muted">instalado como PWA (standalone)</span>
+              <b className={standalonePwa ? 'green' : 'amber'}>
+                {standalonePwa ? 'sim (display-mode: standalone)' : 'não (navegador)'}
+              </b>
+            </div>
+            <div className="row between small">
+              <span className="muted">token registrado</span>
+              <b className={fcmDoc || getSavedLocalFcmToken() ? 'green' : 'amber'}>
+                {fcmDoc
+                  ? `sim (${fcmDoc.token.slice(0, 12)}…)`
+                  : getSavedLocalFcmToken()
+                    ? `local (${getSavedLocalFcmToken()!.slice(0, 12)}…)`
+                    : 'não'}
+              </b>
+            </div>
+            <div className="row between small">
+              <span className="muted">chave VAPID ativa no app</span>
+              <b>{getActiveVapidKeyPreview()}</b>
+            </div>
+            <div className="row between small">
+              <span className="muted">última notificação recebida</span>
+              <b>
+                {notifDiagLocal.lastNotificationAt
+                  ? fmtDateTime(notifDiagLocal.lastNotificationAt)
+                  : 'nenhuma ainda'}
+              </b>
+            </div>
+            <div className="row between small">
+              <span className="muted">último erro</span>
+              <b className={notifDiagLocal.lastError || notifErr ? 'red' : 'muted'}>
+                {notifErr || notifDiagLocal.lastError || 'nenhum'}
+              </b>
+            </div>
 
-          {workerIfesStatus && (
-            <>
-              <div className="row between small">
-                <span className="muted">última coleta do Worker</span>
-                <b>{workerIfesStatus.lastRunAt ? fmtDateTime(workerIfesStatus.lastRunAt) : 'nunca'}</b>
-              </div>
-              <div className="row between small">
-                <span className="muted">notícias no Firestore</span>
-                <b>{workerIfesStatus.totalNoticias}</b>
-              </div>
-              {(workerIfesStatus.alert || workerIfesStatus.lastError) && (
-                <div className="small red">
-                  {workerIfesStatus.alert ?? workerIfesStatus.lastError}
+            {workerIfesStatus && (
+              <>
+                <div className="row between small">
+                  <span className="muted">última coleta do Worker</span>
+                  <b>{workerIfesStatus.lastRunAt ? fmtDateTime(workerIfesStatus.lastRunAt) : 'nunca'}</b>
                 </div>
-              )}
-            </>
-          )}
+                <div className="row between small">
+                  <span className="muted">notícias no Firestore</span>
+                  <b>{workerIfesStatus.totalNoticias}</b>
+                </div>
+                {(workerIfesStatus.alert || workerIfesStatus.lastError) && (
+                  <div className="small red">
+                    {workerIfesStatus.alert ?? workerIfesStatus.lastError}
+                  </div>
+                )}
+              </>
+            )}
 
-          {syncStatus.user && (
-            <button
-              className="small ghost"
-              disabled={notifBusy}
-              onClick={() => void handleCheckIfesWorkerStatus()}
-            >
-              consultar status do coletor (/ifes/status)
-            </button>
-          )}
-        </div>
+            {syncStatus.user && (
+              <button
+                className="small ghost"
+                disabled={notifBusy}
+                onClick={() => void handleCheckIfesWorkerStatus()}
+              >
+                consultar status do coletor (/ifes/status)
+              </button>
+            )}
+          </div>
+        </details>
 
         <div className="stack" style={{ borderTop: '1px solid var(--border)', paddingTop: 8, marginTop: 4 }}>
           <div className="row between">
@@ -1067,6 +1091,8 @@ export default function Config({ onBackToGastos }: { onBackToGastos?: () => void
           )}
         </div>
       </div>
+
+      {syncStatus.user?.uid === OWNER_UID && <ZernioPublishing uid={syncStatus.user.uid} />}
 
       <h2>backup</h2>
       <div className="card stack" style={{ borderColor: backupAge === null || backupAge > 7 ? 'var(--amber)' : 'var(--green)' }}>

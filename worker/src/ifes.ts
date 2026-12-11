@@ -4,6 +4,7 @@ export const IFES_VITORIA_ORIGIN = 'https://vitoria.ifes.edu.br'
 export const PWA_APP_BASE_URL = 'https://ianrtaniguchi.github.io/meu-treino/'
 export const PWA_APP_NOTICIAS_URL = 'https://ianrtaniguchi.github.io/meu-treino/?tab=noticias'
 export const PWA_APP_ICON_URL = 'https://ianrtaniguchi.github.io/meu-treino/icon-192.png'
+const PWA_APP_BADGE_URL = new URL('push-badge.png', PWA_APP_BASE_URL).href
 export const MAX_PUSHES_PER_RUN = 5
 export const MAX_PUSH_BODY_CHARS = 120
 
@@ -330,7 +331,7 @@ export interface PushNotificationPayload {
   title: string
   body: string
   url: string
-  route: 'noticias' | 'assistente' | 'treino' | 'dieta' | 'corpo' | 'config'
+  route: 'noticias' | 'assistente' | 'treino' | 'dieta' | 'corpo' | 'config' | 'faculdade'
   newsId: string
   groupedCount?: number
 }
@@ -382,8 +383,9 @@ export function buildFcmHttpV1Message(
   fcmToken: string,
   notif: PushNotificationPayload,
 ): Record<string, unknown> {
-  const title = String(notif.title || 'Notícias do Ifes – Campus Vitória').trim()
-  const body = truncateSummary(String(notif.body || title), MAX_PUSH_BODY_CHARS)
+  const title = String(notif.title || '').replace(/\s+/g, ' ').trim() || 'Meu Treino'
+  const summary = truncateSummary(String(notif.body || ''), MAX_PUSH_BODY_CHARS)
+  const body = summary === title ? '' : summary
   const httpsLink = /^https:\/\//i.test(String(notif.url || '').trim())
     ? String(notif.url).trim()
     : PWA_APP_NOTICIAS_URL
@@ -411,7 +413,9 @@ export function buildFcmHttpV1Message(
           title,
           body,
           icon: PWA_APP_ICON_URL,
-          badge: PWA_APP_ICON_URL,
+          badge: PWA_APP_BADGE_URL,
+          tag: newsId,
+          lang: 'pt-BR',
           data: {
             url: httpsLink,
             route,
@@ -862,7 +866,7 @@ export async function sendFcmNotificationToToken(
       if (res.status === 401 || fcmCode === 'THIRD_PARTY_AUTH_ERROR' || msg.includes('Third party auth error')) {
         detailedReason =
           `HTTP ${res.status}: ${msg || 'Third party auth error.'} (${statusStr || 'UNAUTHENTICATED'}) — ` +
-          'Token Web Push vinculado a outra chave VAPID ou certificado VAPID divergente no Firebase Console. Toque em "$ ativar notificações" para recriar a inscrição.'
+          'Chave VAPID divergente. Em Notificações, renove a inscrição neste aparelho.'
       } else if (msg) {
         detailedReason = `HTTP ${res.status}: ${msg}${statusStr ? ` (${statusStr})` : ''}`
       }

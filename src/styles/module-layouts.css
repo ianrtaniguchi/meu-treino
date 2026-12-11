@@ -1,0 +1,124 @@
+/* Shared presentation across modules */
+h2.section-title {
+  margin: 0;
+  color: var(--text);
+  font: 500 21px/1.15 var(--serif);
+  letter-spacing: normal;
+  text-transform: none;
+}
+button.ghost.icon-button {
+  display: inline-grid;
+  align-self: center;
+  place-items: center;
+  flex: 0 0 var(--touch-target);
+  width: var(--touch-target);
+  min-height: var(--touch-target);
+  padding: 0;
+}
+.icon-button svg { width: var(--icon-size); height: var(--icon-size); }
+.icon-button[aria-pressed="true"] { color: var(--accent-text); }
+.icon-button[aria-pressed="true"] svg { fill: currentColor; }
+.empty-state {
+  padding: var(--space-md);
+  border-radius: var(--radius-md);
+  background: var(--surface2);
+  color: var(--text-secondary);
+}
+details > summary { min-height: var(--touch-target); }
+details > summary:focus-visible { outline: var(--focus-ring); outline-offset: 2px; }
+
+/* Hoje and fitness */
+section.today-greeting {
+  margin-bottom: var(--space-md);
+  padding: var(--page-gutter);
+  background: var(--surface2);
+}
+.today-greeting h2 {
+  margin: 0;
+  font: 500 clamp(23px, 4vw, 31px)/1.16 var(--serif);
+  color: var(--text);
+  letter-spacing: normal;
+  text-transform: none;
+}
+.today-greeting p { margin: var(--space-xs) 0 0; }
+.today-modules, .training-overview { display: grid; gap: var(--space-sm); }
+.today-modules > button.today-module {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: start;
+  margin: 0;
+  padding: var(--space-md);
+}
+.module-content { display: grid; gap: var(--space-xs); width: 100%; }
+.today-card-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+  margin-bottom: var(--space-xs);
+}
+.today-card-title { display: flex; align-items: center; gap: var(--space-xs); }
+.module-icon, .today-card-link {
+  flex: 0 0 var(--icon-size);
+  width: var(--icon-size);
+  height: var(--icon-size);
+  color: var(--accent-text);
+}
+.today-card-link { color: var(--text-secondary); }
+button.training-cta { min-height: 52px; margin-block: 0 var(--space-md); }
+.training-stats { margin-block: var(--space-md); }
+.training-day { align-content: start; }
+.nutrition-actions { padding-top: var(--space-xs); }
+.meal-card h3 { margin: 0; }
+.saved-food .item-name { display: block; font-weight: 600; }
+.saved-food { flex-wrap: nowrap; }
+.body-evolution label { max-width: 340px; }
+@media (min-width: 640px) {
+  .today-modules { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .training-overview { grid-template-columns: minmax(0, 1.65fr) minmax(210px, 1fr); }
+  .training-overview > .card { margin: 0; }
+}
+
+/* Reading, accounts, and finances */
+article.news-card.is-unread { border-inline-start: 3px solid var(--accent); }
+.news-state { font-size: var(--font-small); color: var(--accent-text); font-weight: 600; }
+.news-card-title { display: block; margin-bottom: var(--space-xs); font-weight: 600; }
+.news-card.is-unread .news-card-title { font-weight: 700; }
+.ledger-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-xs) var(--space-md);
+  border-top: 1px solid var(--border);
+  padding-top: var(--space-sm);
+}
+.ledger-row > .stack { flex: 1 1 180px; min-width: 0; }
+.ledger-row > .row { margin-inline-start: auto; }
+.expense-editor {
+  padding: var(--space-md);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface2);
+}
+.expense-categories { display: flex; flex-wrap: wrap; gap: var(--space-xs); }
+.expense-month::first-letter { text-transform: uppercase; }
+.expense-total { color: var(--accent-text); font: 600 clamp(28px, 6vw, 40px)/1.1 var(--serif); }
+.settings-diagnostics { border-block: 1px solid var(--border); padding-block: var(--space-xs); }
+.settings-diagnostics > .stack { padding-block-end: var(--space-sm); }
+.login-comparison { margin-block: var(--space-xs); }
+.login-counts {
+  background: var(--surface2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: var(--space-sm);
+}
+.login-counts h3 { margin: 0 0 var(--space-xs); }
+.login-counts dl, .login-counts dd { margin: 0; }
+.login-counts dl > div { display: flex; justify-content: space-between; gap: var(--space-xs); }
+.login-counts dt { font-size: var(--font-small); color: var(--muted); }
+.login-counts dd { font-weight: 600; }
+
+.lock-cmd { margin: 0; text-transform: none; letter-spacing: normal; }
+.lock-inline { display: grid; place-items: start center; padding-block: var(--space-lg); }

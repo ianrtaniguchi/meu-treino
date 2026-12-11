@@ -584,7 +584,7 @@ export async function updateUserFcmSettings(
 ): Promise<FcmTokenDoc | null> {
   const current = await loadUserFcmTokenDoc(uid)
   if (!current) {
-    throw new Error('error: nenhum token registrado ainda. Toque em "$ ativar notificações" primeiro.')
+    throw new Error('Ative as notificações neste aparelho antes de enviar um teste.')
   }
   const fs = getFirebaseDb()
   const nowIso = new Date().toISOString()
@@ -666,8 +666,15 @@ export async function fetchIfesWorkerStatus(): Promise<IfesWorkerStatus> {
 
 // ---------- Listener de notificações em primeiro plano (foreground) ----------
 
+export interface ForegroundPush {
+  title: string
+  body: string
+  route: string
+  receivedAt: number
+}
+
 export function initForegroundPushListener(
-  onForegroundNotification: (info: { title: string; body: string; url?: string }) => void,
+  onForegroundNotification: (info: ForegroundPush) => void,
 ): () => void {
   let unsubMessaging: (() => void) | null = null
   let cancelled = false
@@ -679,14 +686,12 @@ export function initForegroundPushListener(
       const app = getApps()[0] ?? initializeApp(firebaseConfig)
       const messaging = getMessaging(app)
       unsubMessaging = onMessage(messaging, (payload) => {
-        const title =
-          payload.notification?.title ??
-          payload.data?.title ??
-          'Notícias do Ifes – Campus Vitória'
-        const body = payload.notification?.body ?? payload.data?.body ?? ''
-        const url = payload.data?.url
-        void recordLastNotificationReceived(Date.now())
-        onForegroundNotification({ title, body, url })
+        onForegroundNotification({
+          title: payload.notification?.title ?? payload.data?.title ?? 'Meu Treino',
+          body: payload.notification?.body ?? payload.data?.body ?? '',
+          route: payload.data?.route ?? 'noticias',
+          receivedAt: Date.now(),
+        })
       })
     } catch {
       // ignora se FCM não estiver disponível no ambiente atual

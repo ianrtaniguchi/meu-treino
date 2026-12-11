@@ -63,12 +63,12 @@ function active<T extends { deleted?: boolean }>(items: readonly T[] | undefined
 
 export default function Gastos({
   lockConfig,
-  globalLocked,
+  showLock,
   onUnlocked,
   onOpenConfig,
 }: {
   lockConfig?: LockConfig
-  globalLocked: boolean
+  showLock: boolean
   onUnlocked: () => void
   onOpenConfig: () => void
 }) {
@@ -89,22 +89,19 @@ export default function Gastos({
       </>
     )
   }
-  return <GastosUnlock lockConfig={lockConfig} globalLocked={globalLocked} onUnlocked={onUnlocked} />
+  return <GastosUnlock lockConfig={lockConfig} showLock={showLock} onUnlocked={onUnlocked} />
 }
 
 function GastosUnlock({
   lockConfig,
-  globalLocked,
+  showLock,
   onUnlocked,
 }: {
   lockConfig: LockConfig
-  globalLocked: boolean
+  showLock: boolean
   onUnlocked: () => void
 }) {
   const [unlocked, setUnlocked] = useState(false)
-  useEffect(() => {
-    if (globalLocked) setUnlocked(false)
-  }, [globalLocked])
   useEffect(() => {
     const onHidden = () => {
       if (document.visibilityState === 'hidden') setUnlocked(false)
@@ -112,7 +109,8 @@ function GastosUnlock({
     document.addEventListener('visibilitychange', onHidden)
     return () => document.removeEventListener('visibilitychange', onHidden)
   }, [])
-  if (!unlocked || globalLocked) {
+  if (!unlocked) {
+    if (!showLock) return null
     return (
       <>
         <PromptTitle path="~/gastos" />
@@ -385,18 +383,18 @@ function GastosDashboard() {
     <>
       <PromptTitle path="~/gastos" />
 
-      <section className="card stack">
+      <section className="card stack expense-summary">
         <div className="row between">
-          <h2 style={{ margin: 0 }}>Resumo do mês</h2>
+          <h2 className="section-title">Resumo do mês</h2>
           <div className="row">
             <button className="small" aria-label="Mês anterior" onClick={() => setSelectedMonth((value) => shiftMonth(value, -1))}>‹</button>
             <button className="small" aria-label="Próximo mês" onClick={() => setSelectedMonth((value) => shiftMonth(value, 1))}>›</button>
           </div>
         </div>
-        <div className="muted small" style={{ textTransform: 'capitalize' }}>{monthLabel(selectedMonth)}</div>
+        <div className="muted small expense-month">{monthLabel(selectedMonth)}</div>
         <div className="row between">
           <span>Total previsto</span>
-          <b style={{ fontSize: 22 }}>{formatCents(summary.totalCents)}</b>
+          <b className="expense-total">{formatCents(summary.totalCents)}</b>
         </div>
         <div className="row between small muted">
           <span>Lançamentos</span><span>{formatCents(summary.expensesCents)}</span>
@@ -425,25 +423,24 @@ function GastosDashboard() {
 
       <section className="card stack">
         <div className="row between">
-          <h2 style={{ margin: 0 }}>Lançamentos</h2>
+          <h2 className="section-title">Lançamentos</h2>
           <button className="primary small" onClick={openNewExpense}>Novo gasto</button>
         </div>
         {editor && (
-          <div className="stack" aria-label="Formulário de gasto">
+          <div className="stack expense-editor" aria-label="Formulário de gasto">
             <label className="stack small">
               Valor em reais
               <input inputMode="decimal" type="text" value={editor.amount} placeholder="0,00" onChange={(event) => setEditor({ ...editor, amount: event.target.value })} />
             </label>
             <div className="stack small">
               <b>Categoria</b>
-              <div className="grid2">
+              <div className="expense-categories" role="group" aria-label="Categoria">
                 {categories.map((category) => (
                   <button
                     key={category}
                     type="button"
-                    className={editor.category === category ? 'primary' : ''}
+                    className={editor.category === category ? 'small on' : 'small'}
                     aria-pressed={editor.category === category}
-                    style={{ minHeight: 48 }}
                     onClick={() => setEditor({ ...editor, category })}
                   >
                     {category}
@@ -468,7 +465,7 @@ function GastosDashboard() {
         {monthExpenses.length === 0 ? (
           <div className="muted small">Nenhum lançamento neste mês.</div>
         ) : monthExpenses.map((item) => (
-          <div key={item.id} className="row between" style={{ borderTop: '1px solid var(--border)', paddingTop: 10 }}>
+          <div key={item.id} className="ledger-row">
             <div className="stack" style={{ gap: 2 }}>
               <b>{item.merchantNote || item.category}</b>
               <span className="muted small">{displayDate(item.date)} · {item.category}</span>
@@ -489,7 +486,7 @@ function GastosDashboard() {
       </section>
 
       <section className="card stack">
-        <h2 style={{ margin: 0 }}>Limites mensais</h2>
+        <h2 className="section-title">Limites mensais</h2>
         {categories.map((category) => {
           const total = summary.byCategory.find((item) => item.category === category)?.totalCents ?? 0
           const limit = limits.find((item) => item.category === category)
@@ -527,7 +524,7 @@ function GastosDashboard() {
 
       <section className="card stack">
         <div className="row between">
-          <h2 style={{ margin: 0 }}>Fixos e assinaturas</h2>
+          <h2 className="section-title">Fixos e assinaturas</h2>
           <button className="small" onClick={() => setRecurringEditor({
             name: '',
             amount: '',
@@ -570,7 +567,7 @@ function GastosDashboard() {
         {recurring.length === 0 ? (
           <div className="muted small">Nenhum gasto fixo cadastrado.</div>
         ) : recurring.map((item) => (
-          <div key={item.id} className="row between" style={{ borderTop: '1px solid var(--border)', paddingTop: 10 }}>
+          <div key={item.id} className="ledger-row">
             <div className="stack" style={{ gap: 2 }}>
               <b>{item.name}</b>
               <span className="muted small">{item.category} · dia {item.dayOfMonth} · vence {displayDate(getNextRecurringDueDate(item.dayOfMonth, today()))}</span>
@@ -591,7 +588,7 @@ function GastosDashboard() {
       </section>
 
       <section className="card stack">
-        <h2 style={{ margin: 0 }}>Categorias</h2>
+        <h2 className="section-title">Categorias</h2>
         <div className="row">
           <input aria-label="Nova categoria de gastos" maxLength={40} value={categoryDraft} onChange={(event) => setCategoryDraft(event.target.value)} />
           <button className="small" onClick={() => void runAction('Não foi possível adicionar a categoria', addCategory)}>Adicionar</button>
