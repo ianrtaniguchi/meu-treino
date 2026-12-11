@@ -742,7 +742,7 @@ describe('Notícias do Ifes Campus Vitória — Parser, Filtro, Deduplicação, 
     const unauthRes = await handleRequest(
       new Request('https://worker.example.com/ifes/status', {
         method: 'GET',
-        headers: { Origin: 'https://ianrtaniguchi.github.io' },
+        headers: { Origin: 'https://treino.taniguchi.dev' },
       }),
       env,
       { fetcher: mockFetcher, nowMs },
@@ -754,7 +754,7 @@ describe('Notícias do Ifes Campus Vitória — Parser, Filtro, Deduplicação, 
       new Request('https://worker.example.com/ifes/status', {
         method: 'GET',
         headers: {
-          Origin: 'https://ianrtaniguchi.github.io',
+          Origin: 'https://treino.taniguchi.dev',
           Authorization: `Bearer ${validIdToken}`,
         },
       }),
@@ -771,7 +771,7 @@ describe('Notícias do Ifes Campus Vitória — Parser, Filtro, Deduplicação, 
       new Request('https://worker.example.com/push-test', {
         method: 'POST',
         headers: {
-          Origin: 'https://ianrtaniguchi.github.io',
+          Origin: 'https://treino.taniguchi.dev',
           Authorization: `Bearer ${validIdToken}`,
         },
       }),
