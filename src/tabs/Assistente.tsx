@@ -172,6 +172,7 @@ export function AssistantErrorBubble({
 }
 
 export interface RunTextTurnParams {
+  unrestricted?: boolean
   text: string
   userMsg: ChatTurnMessage
   priorHistory: ChatTurnMessage[]
@@ -193,6 +194,7 @@ export interface RunTextTurnParams {
 export async function runTextTurnWithGuard(params: RunTextTurnParams): Promise<boolean> {
   if (params.inFlightRef.current || params.signal?.aborted) return false
   params.inFlightRef.current = true
+  params.userMsg = { ...params.userMsg, unrestricted: params.unrestricted === true }
   params.onStart(params.userMsg)
 
   const saveFn = params.saveHistory ?? saveAssistantHistory
@@ -208,6 +210,7 @@ export async function runTextTurnWithGuard(params: RunTextTurnParams): Promise<b
     if (params.signal?.aborted) return false
     const reply = await sendFn(params.text, params.priorHistory, {
       userUid: params.activeUid,
+      unrestricted: params.unrestricted === true,
       personaId: params.personaId,
       temperature: params.temperature,
       onStatus: params.onStatus,
@@ -251,6 +254,7 @@ export default function Assistente() {
   )
 
   const [input, setInput] = useState('')
+  const [unrestricted, setUnrestricted] = useState(false)
   const [busy, setBusy] = useState(false)
   const [loadingStatus, setLoadingStatus] = useState('Pensando...')
   const [pendingUserMsg, setPendingUserMsg] = useState<ChatTurnMessage | null>(null)
@@ -598,14 +602,14 @@ export default function Assistente() {
   }, [videoPreview])
 
   useEffect(() => {
-    if (!activeUid || !canUse) {
+    if (!activeUid || !canUse || unrestricted) {
       setSuggestions(fallbackSuggestions())
       return
     }
     if (busy) return
     let active = true
     void fetchAssistantSuggestions(activeUid, {
-      lastMessages: history.slice(-4).map((message) => ({
+      lastMessages: history.filter((message) => !message.unrestricted).slice(-4).map((message) => ({
         role: message.role,
         content: message.content,
       })),
@@ -620,7 +624,7 @@ export default function Assistente() {
     return () => {
       active = false
     }
-  }, [activeUid, canUse, history.length, busy])
+  }, [activeUid, canUse, history.length, busy, unrestricted])
 
   const resetTextareaHeight = () => {
     if (textareaRef.current) {
@@ -898,6 +902,7 @@ export default function Assistente() {
       userMsg,
       priorHistory,
       activeUid,
+      unrestricted: userMsg.unrestricted ?? unrestricted,
       personaId: isOwner ? activePersona.id : undefined,
       temperature: isOwner ? activePersona.temperatura : undefined,
       isRetry,
@@ -919,7 +924,7 @@ export default function Assistente() {
         if (isNearBottomRef.current) {
           forceScrollOnNextUpdateRef.current = true
         }
-        if (!irisSignal && autoTts && reply.content.trim()) {
+        if (!irisSignal && !reply.unrestricted && autoTts && reply.content.trim()) {
           handleSpeakMessage(reply.id, reply.content)
         }
       },
@@ -956,6 +961,7 @@ export default function Assistente() {
     const priorHistory = irisSignal ? await loadAssistantHistory(activeUid) : [...history]
     if (irisSignal?.aborted) return null
     const userMsg: ChatTurnMessage = {
+      unrestricted,
       id: `u-${uid()}`,
       role: 'user',
       content: text,
@@ -1411,7 +1417,7 @@ export default function Assistente() {
                   {m.role === 'assistant' ? (
                     <>
                       <AssistantMarkdown content={m.content} />
-                      {m.content.trim() && (
+                      {m.content.trim() && !m.unrestricted && (
                         <div className="assistant-tts-row">
                           <button
                             type="button"
@@ -1532,6 +1538,25 @@ export default function Assistente() {
         </div>
 
         <div className="assistant-composer-wrap">
+          <div className="assistant-mode-row">
+            <button
+              type="button"
+              className="assistant-mode-toggle"
+              aria-pressed={unrestricted}
+              aria-describedby="assistant-mode-description"
+              disabled={busy || voiceState !== 'idle' || Boolean(irisStatus || selectedPhoto || selectedVideo)}
+              onClick={() => {
+                setUnrestricted((active) => !active)
+                setMediaMenuOpen(false)
+                stopAssistantSpeech()
+              }}
+            >
+              Unrestricted{unrestricted ? ' · ativo' : ''}
+            </button>
+            <span id="assistant-mode-description" role="status">
+              {unrestricted ? 'LLM local ativo · sem fallback para nuvem' : 'Nuvem · Groq'}
+            </span>
+          </div>
           {statusNotice && (
             <div className="assistant-status" role="status">
               <span className={err ? 'assistant-error' : undefined}>{statusNotice}</span>
@@ -1614,7 +1639,7 @@ export default function Assistente() {
             </div>
           )}
 
-          {voiceState === 'idle' && !irisStatus && (
+          {voiceState === 'idle' && !irisStatus && !unrestricted && (
             <div className="assistant-iris-controls" role="group" aria-label="Conversas por voz com Iris">
               <button
                 type="button"
@@ -1665,7 +1690,7 @@ export default function Assistente() {
                   className="assistant-add-button"
                   aria-label="Adicionar anexo"
                   aria-expanded={mediaMenuOpen}
-                  disabled={!canUse || busy}
+                  disabled={!canUse || busy || unrestricted}
                   onClick={() => setMediaMenuOpen((open) => !open)}
                 >
                   <Icon name="plus" />
@@ -1716,7 +1741,7 @@ export default function Assistente() {
                     type="button"
                     className="assistant-mic-button"
                     aria-label="Gravar áudio"
-                    disabled={!canUse || busy}
+                    disabled={!canUse || busy || unrestricted}
                     onClick={() => void handleStartVoice()}
                   >
                     <Icon name="mic" />

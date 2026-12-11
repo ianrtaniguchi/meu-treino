@@ -1135,8 +1135,8 @@ describe('Cloudflare Worker Proxy (/chat)', () => {
     expect(data1.choices[0].message.reasoning).toBeUndefined()
   })
 
-  it.each(['success', 'no-cloud-key', 'http-error', 'network-error', 'timeout', 'invalid-json', 'missing-id', 'missing-secret'])(
-    'prioridade do LLM local e fallback transparente: %s', async (scenario) => {
+  it.each(['success', 'no-cloud-key', 'http-error', 'network-error', 'timeout', 'invalid-json', 'missing-id', 'missing-secret', 'cloud-default', 'cloud-false', 'invalid-flag'])(
+    'Unrestricted usa somente local; padrão usa somente Groq: %s', async (scenario) => {
       const env: Env = {
         ...makeBaseEnv(),
         CF_ACCESS_CLIENT_ID: scenario === 'missing-id' ? undefined : 'local-client-id',
@@ -1176,13 +1176,20 @@ describe('Cloudflare Worker Proxy (/chat)', () => {
         const response = await handleRequest(new Request('https://worker.example.com/chat', {
           method: 'POST',
           headers: { Origin: ALLOWED_ORIGIN, Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ messages: [{ role: 'user', content: 'Oi' }], temperature: 0.3, stream: false, tool_choice: 'none' }),
+          body: JSON.stringify({ messages: [{ role: 'user', content: 'Oi' }], temperature: 0.3, stream: false, tool_choice: 'none', ...(scenario === 'cloud-default' ? {} : { unrestricted: scenario === 'invalid-flag' ? 'true' : scenario !== 'cloud-false' }) }),
         }), env, { fetcher, nowMs })
         const localSuccess = scenario === 'success' || scenario === 'no-cloud-key'
-        expect(response.status).toBe(200)
-        expect(await response.json()).toMatchObject({ choices: [{ message: { content: localSuccess ? 'local' : 'cloud' } }] })
-        expect(calls).toEqual(localSuccess ? ['local'] : scenario.startsWith('missing-') ? ['cloud'] : ['local', 'cloud'])
-        if (!scenario.startsWith('missing-')) {
+        const cloud = scenario.startsWith('cloud-')
+        expect(response.status).toBe(scenario === 'invalid-flag' ? 400 : localSuccess || cloud ? 200 : 503)
+        const data = await response.json()
+        if (localSuccess || cloud) {
+          expect(data).toMatchObject({ choices: [{ message: { content: localSuccess ? 'local' : 'cloud' } }] })
+        } else if (scenario !== 'invalid-flag') {
+          expect(data).toMatchObject({ code: 'unrestricted_unavailable' })
+          expect(data.error).toContain('Unrestricted')
+        }
+        expect(calls).toEqual(cloud ? ['cloud'] : scenario.startsWith('missing-') || scenario === 'invalid-flag' ? [] : ['local'])
+        if (calls.includes('local')) {
           const headers = new Headers(localInit?.headers)
           expect(headers.get('CF-Access-Client-Id')).toBe('local-client-id')
           expect(headers.get('CF-Access-Client-Secret')).toBe('local-client-secret')

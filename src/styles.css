@@ -2243,6 +2243,35 @@ html[data-assistant-keyboard="open"] .assistant-empty {
   padding: 0 4px;
 }
 .assistant-error { color: var(--red-text); }
+.assistant-mode-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-xs) var(--space-sm);
+}
+.assistant-mode-toggle {
+  min-height: var(--touch-target);
+  padding: var(--space-xs) var(--space-sm);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  color: var(--text);
+  font-size: var(--font-small);
+}
+.assistant-mode-toggle[aria-pressed="true"] {
+  border-color: var(--accent-text);
+  color: var(--accent-text);
+  background: var(--surface2);
+}
+.assistant-mode-toggle:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: 2px;
+}
+.assistant-mode-row > span {
+  color: var(--muted);
+  font-size: var(--font-small);
+  flex: 1 1 140px;
+}
 .assistant-composer-wrap {
   position: relative;
   flex: 0 0 auto;

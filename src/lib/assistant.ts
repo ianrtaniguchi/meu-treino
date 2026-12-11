@@ -229,6 +229,8 @@ export interface PushReminderCardItem {
 }
 
 export interface ChatTurnMessage {
+  /** Turno local: nunca incluir como contexto de uma requisição em nuvem. */
+  unrestricted?: boolean
   id: string
   role: 'user' | 'assistant'
   content: string
@@ -2261,6 +2263,7 @@ export function extractFinalAssistantContent(message: {
 }
 
 export interface SendAssistantOptions {
+  unrestricted?: boolean
   fetcher?: typeof fetch
   getToken?: () => Promise<string | null>
   workerUrl?: string
@@ -2425,7 +2428,7 @@ function mapHttpError(status: number, serverError?: string): string {
     return 'error: conversa muito longa para uma única requisição (413). Limpe o histórico e tente de novo.'
   }
   if (status === 503) {
-    return 'error: chave do assistente não configurada'
+    return serverError ? `error: ${serverError.replace(/^error:\s*/i, '')}` : 'error: chave do assistente não configurada'
   }
   if (serverError) {
     return serverError.startsWith('error:') ? serverError : `error: ${serverError}`
@@ -2460,7 +2463,8 @@ export async function sendAssistantTurn(
     /\b(gasto|gastei|gastos|despesa|despesas|orçamento|orcamento|limite|assinatura|recorrente|fixo|vencimento)\b|quanto\s+(?:saiu|foi)|total do mês|categoria mais pesada/i.test(
       userText,
     )
-  const recentContext = (expenseRequest ? [] : filterFinancialIdentifiers(priorHistory).slice(-10)).map<ApiMessage>((m) => ({
+  const recentContext = (expenseRequest ? [] : filterFinancialIdentifiers(priorHistory)
+    .filter((m) => options.unrestricted === true || !m.unrestricted).slice(-10)).map<ApiMessage>((m) => ({
     role: m.role,
     content: m.content,
   }))
@@ -2481,6 +2485,7 @@ export async function sendAssistantTurn(
   const hasInteractiveItems = () =>
     collectedDrafts.length > 0 || collectedCalendarCards.length > 0 || collectedReminderCards.length > 0
   const reply = (content?: string): ChatTurnMessage => ({
+    unrestricted: options.unrestricted === true,
     id: uid(),
     role: 'assistant',
     content:
@@ -2519,6 +2524,7 @@ export async function sendAssistantTurn(
           tool_choice: 'auto',
           temperature: options.temperature ?? 0.3,
           max_tokens: 2048,
+          unrestricted: options.unrestricted === true,
           ...(options.personaId ? { persona_id: options.personaId } : {}),
         }),
         signal: options.signal,
@@ -2633,6 +2639,7 @@ export async function sendAssistantTurn(
         tool_choice: 'none',
         temperature: options.temperature ?? 0.3,
         max_tokens: 2048,
+        unrestricted: options.unrestricted === true,
         ...(options.personaId ? { persona_id: options.personaId } : {}),
       }),
       signal: options.signal,
@@ -2643,6 +2650,7 @@ export async function sendAssistantTurn(
   const finalPayload = (await finalRes.json().catch(() => ({}))) as WorkerChatResponse
 
   if (!finalRes.ok) {
+    if (options.unrestricted) throw new Error(mapHttpError(finalRes.status, finalPayload.error))
     if (!hasInteractiveItems()) {
       throw new Error(mapHttpError(finalRes.status, finalPayload.error))
     }

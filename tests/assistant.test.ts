@@ -69,6 +69,66 @@ describe('Assistente de IA no App (ferramentas, rascunhos, privacidade e isolame
     await resetDb()
   })
 
+  it.each([undefined, false, true])('envia modo explícito e protege contexto local: %s', async (unrestricted) => {
+    const requests: any[] = []
+    const reply = await sendAssistantTurn('Pergunta atual', [
+      { id: 'cloud', role: 'user', content: 'Histórico normal', createdAt: 1 },
+      { id: 'local', role: 'user', content: 'Histórico local privado', createdAt: 2, unrestricted: true },
+    ], {
+      unrestricted,
+      getToken: async () => 'test-token',
+      fetcher: async (_url, init) => {
+        requests.push(JSON.parse(String(init?.body)))
+        return Response.json({ choices: [{ message: { content: 'Resposta' } }] })
+      },
+    })
+    expect(requests).toHaveLength(1)
+    expect(requests[0].unrestricted).toBe(unrestricted === true)
+    expect(requests[0].messages.some((m: any) => m.content === 'Histórico local privado')).toBe(unrestricted === true)
+    expect(reply.unrestricted).toBe(unrestricted === true)
+  })
+
+  it('mantém o modo local após ferramentas e na síntese final', async () => {
+    const requests: any[] = []
+    await sendAssistantTurn('Consulte os dados', [], {
+      unrestricted: true,
+      getToken: async () => 'test-token',
+      fetcher: async (_url, init) => {
+        const body = JSON.parse(String(init?.body))
+        requests.push(body)
+        return Response.json({ choices: [{ message: body.tool_choice === 'none'
+          ? { content: 'Concluído' }
+          : { content: null, tool_calls: [{ id: 'call', type: 'function', function: { name: 'unknown_test_tool', arguments: '{}' } }] },
+        }] })
+      },
+    })
+    expect(requests).toHaveLength(7)
+    expect(requests.every((r) => r.unrestricted === true)).toBe(true)
+    expect(requests[6].tool_choice).toBe('none')
+  })
+
+  it('exibe erro 503 local e libera o envio para tentar novamente', async () => {
+    const inFlightRef = { current: false }
+    let finished = false
+    let failure: AssistantFailedTurn | undefined
+    const ok = await runTextTurnWithGuard({
+      text: 'Teste local', userMsg: { id: 'local', role: 'user', content: 'Teste local', createdAt: 1 },
+      priorHistory: [], activeUid: null, unrestricted: true, inFlightRef,
+      onStart: () => {}, onStatus: () => {}, onSuccess: () => { throw new Error('Unexpected success') },
+      onError: (error) => { failure = error }, onFinally: () => { finished = true },
+      saveHistory: async () => {},
+      sendTurn: (text, history, options) => sendAssistantTurn(text, history, {
+        ...options, getToken: async () => 'test-token',
+        fetcher: async () => Response.json({ error: 'O modo Unrestricted está offline ou indisponível no momento.' }, { status: 503 }),
+      }),
+    })
+    expect(ok).toBe(false)
+    expect(failure?.message).toContain('Unrestricted está offline')
+    expect(failure?.retryPayload.userMsg.unrestricted).toBe(true)
+    expect(inFlightRef.current).toBe(false)
+    expect(finished).toBe(true)
+  })
+
   it('cancela um turno por voz antes da chamada se o modo conversa for encerrado ao salvar', async () => {
     const controller = new AbortController()
     let requests = 0

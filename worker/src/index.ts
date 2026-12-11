@@ -280,6 +280,7 @@ const ALLOWED_TOP_FIELDS = new Set([
   'temperature',
   'max_tokens',
   'stream',
+  'unrestricted',
   'calendar_action',
   'reminder_action',
   'agent_action',
@@ -1044,6 +1045,7 @@ interface ValidatedClientFields {
   temperature?: number
   max_tokens: number
   stream?: boolean
+  unrestricted?: boolean
   calendar_action?: {
     tool: string
     args: Record<string, unknown>
@@ -1178,6 +1180,13 @@ function validateClientPayload(raw: unknown): ValidatedClientFields {
 
   if (obj.tool_choice !== undefined) {
     out.tool_choice = obj.tool_choice
+  }
+
+  if (obj.unrestricted !== undefined) {
+    if (typeof obj.unrestricted !== 'boolean') {
+      throw new Error('Campo "unrestricted" deve ser booleano.')
+    }
+    out.unrestricted = obj.unrestricted
   }
 
   if (obj.stream !== undefined) {
@@ -3593,13 +3602,21 @@ export async function handleRequest(
     })
   }
 
-  // Obtém a chave do Groq exclusivamente do secret GROQ_API_KEY do Worker
-  const localLlmConfigured = Boolean(env.CF_ACCESS_CLIENT_ID && env.CF_ACCESS_CLIENT_SECRET)
+  const unrestrictedUnavailable = () => jsonResponse(503, {
+    code: 'unrestricted_unavailable',
+    error: 'O modo Unrestricted está offline ou indisponível no momento. Confira se o PC, o servidor LLM e o túnel estão ligados e tente novamente. Sua mensagem não foi enviada ao Groq.',
+  }, origin)
+  const unrestricted = validatedFields.unrestricted === true
+  if (unrestricted && (!env.CF_ACCESS_CLIENT_ID || !env.CF_ACCESS_CLIENT_SECRET)) {
+    return unrestrictedUnavailable()
+  }
+
+  // O modo local não depende de credenciais nem faz chamadas ao Groq.
   let groqApiKey = ''
-  try {
-    groqApiKey = resolveGroqApiKey(env)
-  } catch {
-    if (!localLlmConfigured) {
+  if (!unrestricted) {
+    try {
+      groqApiKey = resolveGroqApiKey(env)
+    } catch {
       return jsonResponse(503, { error: 'chave do assistente não configurada' }, origin)
     }
   }
@@ -3667,7 +3684,7 @@ export async function handleRequest(
   const callChatWithFallback = async (
     fields: ValidatedClientFields,
   ): Promise<{ ok: true; data: Record<string, unknown> } | { ok: false; response: Response }> => {
-    if (env.CF_ACCESS_CLIENT_ID && env.CF_ACCESS_CLIENT_SECRET) {
+    if (unrestricted && env.CF_ACCESS_CLIENT_ID && env.CF_ACCESS_CLIENT_SECRET) {
       try {
         const localRes = await fetcher('https://llm.taniguchi.dev/v1/chat/completions', {
           method: 'POST',
@@ -3688,15 +3705,15 @@ export async function handleRequest(
             console.info(JSON.stringify({ event: 'chat_provider', provider: 'local', status: localRes.status, model: 'gemma-4-12b-heretic-abliterated' }))
             return { ok: true, data }
           }
-          console.warn(JSON.stringify({ event: 'chat_local_fallback', reason: 'invalid_or_truncated_response' }))
+          console.warn(JSON.stringify({ event: 'chat_local_unavailable', reason: 'invalid_or_truncated_response' }))
         } else {
-          console.warn(JSON.stringify({ event: 'chat_local_fallback', reason: 'http_error', status: localRes.status }))
+          console.warn(JSON.stringify({ event: 'chat_local_unavailable', reason: 'http_error', status: localRes.status }))
           await localRes.body?.cancel()
         }
       } catch (error) {
-        console.warn(JSON.stringify({ event: 'chat_local_fallback', reason: error instanceof DOMException && error.name === 'TimeoutError' ? 'timeout' : 'network_or_response_error' }))
-        // PC offline, timeout ou resposta inválida: mantém o fallback transparente.
+        console.warn(JSON.stringify({ event: 'chat_local_unavailable', reason: error instanceof DOMException && error.name === 'TimeoutError' ? 'timeout' : 'network_or_response_error' }))
       }
+      return { ok: false, response: unrestrictedUnavailable() }
     }
 
     if (!groqApiKey) {
