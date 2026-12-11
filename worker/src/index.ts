@@ -95,6 +95,9 @@ export interface KVNamespaceLike {
 }
 
 export interface Env {
+  /** Service token do Cloudflare Access para o servidor LLM local. */
+  CF_ACCESS_CLIENT_ID?: string
+  CF_ACCESS_CLIENT_SECRET?: string
   /** Secret para o chat e a transcrição no Groq. */
   GROQ_API_KEY?: string
   /** Modelo principal forçado pelo Worker (padrão: "openai/gpt-oss-120b") */
@@ -3591,11 +3594,14 @@ export async function handleRequest(
   }
 
   // Obtém a chave do Groq exclusivamente do secret GROQ_API_KEY do Worker
-  let groqApiKey: string
+  const localLlmConfigured = Boolean(env.CF_ACCESS_CLIENT_ID && env.CF_ACCESS_CLIENT_SECRET)
+  let groqApiKey = ''
   try {
     groqApiKey = resolveGroqApiKey(env)
   } catch {
-    return jsonResponse(503, { error: 'chave do assistente não configurada' }, origin)
+    if (!localLlmConfigured) {
+      return jsonResponse(503, { error: 'chave do assistente não configurada' }, origin)
+    }
   }
 
   const msgQuota = await checkAndConsumeDailyQuota(jwtPayload.sub, 'msg', env, { fetcher, nowMs })
@@ -3611,7 +3617,8 @@ export async function handleRequest(
 
   const basePrimaryModel = (env.GROQ_MODEL ?? DEFAULT_MODEL).trim() || DEFAULT_MODEL
   const fallbackModel = (env.GROQ_FALLBACK_MODEL ?? DEFAULT_FALLBACK_MODEL).trim() || DEFAULT_FALLBACK_MODEL
-  const secretsToRedact = [groqApiKey, env.GITHUB_TOKEN ?? '', env.GITHUB_HUB_TOKEN ?? '']
+  const secretsToRedact = [groqApiKey, env.GITHUB_TOKEN ?? '', env.GITHUB_HUB_TOKEN ?? '',
+    env.CF_ACCESS_CLIENT_ID ?? '', env.CF_ACCESS_CLIENT_SECRET ?? '']
 
   let personaPrimaryModel: string | undefined
   let personaReasoningEffort: string | undefined
@@ -3657,9 +3664,41 @@ export async function handleRequest(
   const primaryModel = personaPrimaryModel || basePrimaryModel
   const effectiveReasoningEffort = personaReasoningEffort || env.GROQ_REASONING_EFFORT
 
-  const callGroqWithFallback = async (
+  const callChatWithFallback = async (
     fields: ValidatedClientFields,
   ): Promise<{ ok: true; data: Record<string, unknown> } | { ok: false; response: Response }> => {
+    if (env.CF_ACCESS_CLIENT_ID && env.CF_ACCESS_CLIENT_SECRET) {
+      try {
+        const localRes = await fetcher('https://llm.taniguchi.dev/v1/chat/completions', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'CF-Access-Client-Id': env.CF_ACCESS_CLIENT_ID,
+            'CF-Access-Client-Secret': env.CF_ACCESS_CLIENT_SECRET,
+          },
+          body: JSON.stringify(buildGroqBody(fields, 'gemma-4-12b-heretic-abliterated')),
+          signal: AbortSignal.timeout(6000),
+          redirect: 'error',
+        })
+        if (localRes.ok) {
+          const data = (await localRes.json()) as Record<string, unknown>
+          // Respostas inválidas ou truncadas também seguem para a recuperação em nuvem.
+          if (Array.isArray(data?.choices) && data.choices[0]?.message &&
+              data.choices[0].finish_reason !== 'length') {
+            return { ok: true, data }
+          }
+        } else {
+          await localRes.body?.cancel()
+        }
+      } catch {
+        // PC offline, timeout ou resposta inválida: mantém o fallback transparente.
+      }
+    }
+
+    if (!groqApiKey) {
+      return { ok: false, response: jsonResponse(503, { error: 'chave do assistente não configurada' }, origin) }
+    }
+
     const callGroq = (model: string, effort = effectiveReasoningEffort, maxTokens = fields.max_tokens) =>
       fetcher(GROQ_CHAT_URL, {
         method: 'POST',
@@ -3798,7 +3837,7 @@ export async function handleRequest(
 
   try {
     if (!userIsOwner || validatedFields.stream || validatedFields.tool_choice === 'none') {
-      const single = await callGroqWithFallback({
+      const single = await callChatWithFallback({
         ...validatedFields,
         messages: workingMessages,
         tools: effectiveTools,
@@ -3810,7 +3849,7 @@ export async function handleRequest(
 
     let lastData: Record<string, unknown> | null = null
     for (let step = 0; step < MAX_AGENT_TOOL_STEPS; step++) {
-      const turnRes = await callGroqWithFallback({
+      const turnRes = await callChatWithFallback({
         ...validatedFields,
         messages: workingMessages,
         tools: effectiveTools,
@@ -3871,7 +3910,7 @@ export async function handleRequest(
     }
 
     // Após esgotar os 6 passos de tool calling, solicita uma resposta final de síntese sem novas tools
-    const finalTurn = await callGroqWithFallback({
+    const finalTurn = await callChatWithFallback({
       ...validatedFields,
       messages: workingMessages,
       tools: effectiveTools,

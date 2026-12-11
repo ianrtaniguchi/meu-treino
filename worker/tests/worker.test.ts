@@ -1135,6 +1135,75 @@ describe('Cloudflare Worker Proxy (/chat)', () => {
     expect(data1.choices[0].message.reasoning).toBeUndefined()
   })
 
+  it.each(['success', 'no-cloud-key', 'http-error', 'network-error', 'timeout', 'invalid-json', 'missing-id', 'missing-secret'])(
+    'prioridade do LLM local e fallback transparente: %s', async (scenario) => {
+      const env: Env = {
+        ...makeBaseEnv(),
+        CF_ACCESS_CLIENT_ID: scenario === 'missing-id' ? undefined : 'local-client-id',
+        CF_ACCESS_CLIENT_SECRET: scenario === 'missing-secret' ? undefined : 'local-client-secret',
+        GROQ_API_KEY: scenario === 'no-cloud-key' ? undefined : VALID_FIRESTORE_KEY,
+      }
+      const calls: string[] = []
+      let localInit: RequestInit | undefined
+      const cloudFetcher = createMockFetcher({
+        onGroqCall: (init) => {
+          calls.push('cloud')
+          const headers = new Headers(init?.headers)
+          expect(headers.get('CF-Access-Client-Secret')).toBeNull()
+          expect(headers.get('Authorization')).toBe(`Bearer ${VALID_FIRESTORE_KEY}`)
+          expect(JSON.parse(String(init?.body)).model).toBe('openai/gpt-oss-120b')
+          return Response.json({ choices: [{ message: { role: 'assistant', content: 'cloud' } }] })
+        },
+      })
+      const timeoutSpy = vi.spyOn(AbortSignal, 'timeout')
+      const fetcher: typeof fetch = async (input, init) => {
+        if (String(input) !== 'https://llm.taniguchi.dev/v1/chat/completions') {
+          return cloudFetcher(input, init)
+        }
+        calls.push('local')
+        localInit = init
+        if (scenario === 'network-error') throw new TypeError('offline')
+        if (scenario === 'timeout') throw new DOMException('timed out', 'TimeoutError')
+        if (scenario === 'http-error') return new Response('unavailable', { status: 503 })
+        if (scenario === 'invalid-json') return new Response('<html>Access login</html>')
+        return Response.json({ choices: [{ message: { role: 'assistant', content: 'local', reasoning: 'private' } }] })
+      }
+      try {
+        const token = await signTestJwt({
+          iss: `https://securetoken.google.com/${PROJECT_ID}`, aud: PROJECT_ID,
+          sub: MY_UID, iat: nowSec - 10, exp: nowSec + 3600,
+        })
+        const response = await handleRequest(new Request('https://worker.example.com/chat', {
+          method: 'POST',
+          headers: { Origin: ALLOWED_ORIGIN, Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ messages: [{ role: 'user', content: 'Oi' }], temperature: 0.3, stream: false, tool_choice: 'none' }),
+        }), env, { fetcher, nowMs })
+        const localSuccess = scenario === 'success' || scenario === 'no-cloud-key'
+        expect(response.status).toBe(200)
+        expect(await response.json()).toMatchObject({ choices: [{ message: { content: localSuccess ? 'local' : 'cloud' } }] })
+        expect(calls).toEqual(localSuccess ? ['local'] : scenario.startsWith('missing-') ? ['cloud'] : ['local', 'cloud'])
+        if (!scenario.startsWith('missing-')) {
+          const headers = new Headers(localInit?.headers)
+          expect(headers.get('CF-Access-Client-Id')).toBe('local-client-id')
+          expect(headers.get('CF-Access-Client-Secret')).toBe('local-client-secret')
+          expect(headers.get('Content-Type')).toBe('application/json')
+          expect(localInit?.signal).toBeInstanceOf(AbortSignal)
+          expect(timeoutSpy).toHaveBeenCalledWith(6000)
+          const payload = JSON.parse(String(localInit?.body))
+          expect(payload).toMatchObject({
+            model: 'gemma-4-12b-heretic-abliterated',
+            temperature: 0.3, stream: false, tool_choice: 'none',
+          })
+          expect(payload.messages).toContainEqual({ role: 'user', content: 'Oi' })
+          expect(payload.reasoning_effort).toBeUndefined()
+        }
+
+      } finally {
+        timeoutSpy.mockRestore()
+      }
+    },
+  )
+
   it('tenta o fallback GPT-OSS 20B quando o modelo principal retorna 404', async () => {
     const env = makeBaseEnv()
     const calledModels: Array<{ model: string; reasoning_effort?: string }> = []
