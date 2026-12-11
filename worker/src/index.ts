@@ -3678,19 +3678,23 @@ export async function handleRequest(
           },
           body: JSON.stringify(buildGroqBody(fields, 'gemma-4-12b-heretic-abliterated')),
           signal: AbortSignal.timeout(6000),
-          redirect: 'error',
+          redirect: 'manual',
         })
         if (localRes.ok) {
           const data = (await localRes.json()) as Record<string, unknown>
           // Respostas inválidas ou truncadas também seguem para a recuperação em nuvem.
           if (Array.isArray(data?.choices) && data.choices[0]?.message &&
               data.choices[0].finish_reason !== 'length') {
+            console.info(JSON.stringify({ event: 'chat_provider', provider: 'local', status: localRes.status, model: 'gemma-4-12b-heretic-abliterated' }))
             return { ok: true, data }
           }
+          console.warn(JSON.stringify({ event: 'chat_local_fallback', reason: 'invalid_or_truncated_response' }))
         } else {
+          console.warn(JSON.stringify({ event: 'chat_local_fallback', reason: 'http_error', status: localRes.status }))
           await localRes.body?.cancel()
         }
-      } catch {
+      } catch (error) {
+        console.warn(JSON.stringify({ event: 'chat_local_fallback', reason: error instanceof DOMException && error.name === 'TimeoutError' ? 'timeout' : 'network_or_response_error' }))
         // PC offline, timeout ou resposta inválida: mantém o fallback transparente.
       }
     }
@@ -3755,6 +3759,7 @@ export async function handleRequest(
     }
 
     const data = (await upstreamRes.json()) as Record<string, unknown>
+    console.info(JSON.stringify({ event: 'chat_provider', provider: 'groq', status: upstreamRes.status, model }))
     const choice = Array.isArray(data.choices) ? data.choices[0] : undefined
     if (choice?.finish_reason !== 'length') return { ok: true, data }
 
