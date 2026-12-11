@@ -246,7 +246,7 @@ describe('Ceturb-ES Service & Worker Proxy', () => {
 
     const req1 = new Request('https://meu-treino-assistant.workers.dev/ceturb/lines?tipo=T', {
       method: 'GET',
-      headers: { Origin: 'https://ianrtaniguchi.github.io' },
+      headers: { Origin: 'https://treino.taniguchi.dev' },
     })
     const res1 = await handleRequest(req1, TEST_ENV, { fetcher: mockFetcher, nowMs: 1_000 })
     expect(res1.status).toBe(200)
