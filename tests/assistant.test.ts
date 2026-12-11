@@ -77,7 +77,8 @@ describe('Assistente de IA no App (ferramentas, rascunhos, privacidade e isolame
     ], {
       unrestricted,
       getToken: async () => 'test-token',
-      fetcher: async (_url, init) => {
+      fetcher: async (url, init) => {
+        if (String(url).endsWith('/chat/local-ready')) return Response.json({ ready: true })
         requests.push(JSON.parse(String(init?.body)))
         return Response.json({ choices: [{ message: { content: 'Resposta' } }] })
       },
@@ -93,7 +94,8 @@ describe('Assistente de IA no App (ferramentas, rascunhos, privacidade e isolame
     await sendAssistantTurn('Consulte os dados', [], {
       unrestricted: true,
       getToken: async () => 'test-token',
-      fetcher: async (_url, init) => {
+      fetcher: async (url, init) => {
+        if (String(url).endsWith('/chat/local-ready')) return Response.json({ ready: true })
         const body = JSON.parse(String(init?.body))
         requests.push(body)
         return Response.json({ choices: [{ message: body.tool_choice === 'none'
@@ -119,7 +121,7 @@ describe('Assistente de IA no App (ferramentas, rascunhos, privacidade e isolame
       saveHistory: async () => {},
       sendTurn: (text, history, options) => sendAssistantTurn(text, history, {
         ...options, getToken: async () => 'test-token',
-        fetcher: async () => Response.json({ error: 'O modo Unrestricted está offline ou indisponível no momento.' }, { status: 503 }),
+        fetcher: async (url) => String(url).endsWith('/chat/local-ready') ? Response.json({ ready: true }) : Response.json({ error: 'O modo Unrestricted está offline ou indisponível no momento.' }, { status: 503 }),
       }),
     })
     expect(ok).toBe(false)

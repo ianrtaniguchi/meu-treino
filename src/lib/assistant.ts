@@ -2501,6 +2501,27 @@ export async function sendAssistantTurn(
   })
 
   options.signal?.throwIfAborted()
+  if (options.unrestricted) {
+    options.onStatus?.('Aguardando o PC e o Gemma ficarem prontos…')
+    const deadline = Date.now() + 180_000
+    let ready = false
+    while (Date.now() < deadline && !ready) {
+      options.signal?.throwIfAborted()
+      const response = await fetchWorkerWithTimeout(fetcher, `${baseUrl}/chat/local-ready`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+        signal: options.signal,
+      }, 5000, 'Não foi possível verificar o servidor local.').catch(() => null)
+      if (response?.status === 401 || response?.status === 403) {
+        throw new Error(mapHttpError(response.status))
+      }
+      const status = response?.ok ? await response.json().catch(() => null) : null
+      ready = status?.ready === true
+      if (!ready) await new Promise<void>((resolve) => setTimeout(resolve, 3000))
+    }
+    options.signal?.throwIfAborted()
+    if (!ready) throw new Error('O modo Unrestricted ainda está indisponível. Confira o PC e tente novamente. Sua mensagem não foi enviada ao Groq.')
+  }
   options.onStatus?.('Pensando...')
 
   const MAX_TOOL_ROUNDS = 6

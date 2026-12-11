@@ -3029,7 +3029,7 @@ export async function handleRequest(
   const isZernioAccounts = url.pathname === '/zernio/accounts'
   const isZernioPosts = url.pathname === '/zernio/posts'
   if (
-    url.pathname !== '/chat' &&
+    url.pathname !== '/chat' && url.pathname !== '/chat/local-ready' &&
     !isAnalyzeMeal &&
     !isAnalyzeFacultySchedule &&
     !isAnalyzeAssistantPhoto &&
@@ -3145,6 +3145,31 @@ export async function handleRequest(
 
   if (!origin || !jwtPayload?.sub || !userIdToken) {
     return jsonResponse(401, { error: 'error: autenticação de usuário necessária.' }, responseOrigin)
+  }
+
+  if (url.pathname === '/chat/local-ready') {
+    let ready = false
+    if (env.CF_ACCESS_CLIENT_ID && env.CF_ACCESS_CLIENT_SECRET) {
+      try {
+        const response = await fetcher('https://llm.taniguchi.dev/api/v1/models', {
+          headers: {
+            'CF-Access-Client-Id': env.CF_ACCESS_CLIENT_ID,
+            'CF-Access-Client-Secret': env.CF_ACCESS_CLIENT_SECRET,
+          },
+          redirect: 'error',
+          signal: AbortSignal.timeout(3000),
+        })
+        if (response.ok) {
+          const data = await response.json() as { models?: Array<{ loaded_instances?: Array<{ id?: string }> }> }
+          ready = data.models?.some((model) => model.loaded_instances?.some(
+            (instance) => instance.id === 'gemma-4-12b-heretic-abliterated',
+          )) ?? false
+        }
+      } catch {
+        // O PC ainda pode estar inicializando.
+      }
+    }
+    return jsonResponse(200, { ready }, origin)
   }
 
   if (isMoodleToken) {
