@@ -223,12 +223,6 @@ export default function App() {
   }, [])
 
   const selectTab = useCallback((next: Tab) => {
-    if (
-      (next === 'noticias' || next === 'faculdade' || next === 'gastos') &&
-      syncStatus.user?.uid !== OWNER_UID
-    ) {
-      return
-    }
     if (getTabAccess(next, syncStatus.authReady, syncStatus.user?.uid) !== 'allowed') return
     setConfigFromGastos(false)
     if (next === 'dieta' || next === 'corpo') {
@@ -240,11 +234,6 @@ export default function App() {
     }
     setTab(next)
   }, [selectFitnessSection, syncStatus.authReady, syncStatus.user?.uid])
-
-
-
-
-
 
   useEffect(() => {
     if (ready && tabAccess === 'denied') setTab('hoje')

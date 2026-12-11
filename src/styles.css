@@ -926,15 +926,11 @@ button.push-banner:focus-visible { outline: 2px solid #d4bc8b; outline-offset: 3
   button.push-banner { animation: none; }
 }
 
-<<<<<<< Updated upstream
 button.banner {
   display: flex;
   width: 100%;
   justify-content: flex-start;
   text-align: start;
-=======
-.banner {
->>>>>>> Stashed changes
   border: 1px solid var(--btn-primary-border);
   color: var(--accent-light);
   background: var(--surface);
@@ -1898,18 +1894,6 @@ html[data-assistant-keyboard="open"] .tab-view-assistant > .prompt-header-bar {
   top: auto;
   margin-top: 0;
 }
-html[data-assistant-keyboard="open"] .scroll.scroll-assistant {
-  position: fixed;
-  inset: var(--assistant-vv-top) 0 auto;
-  height: var(--assistant-vv-height);
-  max-height: none;
-  padding-top: calc(max(0px, var(--sat) - var(--assistant-vv-top)) + var(--space-xs));
-}
-html[data-assistant-keyboard="open"] .tab-view-assistant > .prompt-header-bar {
-  position: relative;
-  top: auto;
-  margin-top: 0;
-}
 html[data-assistant-keyboard="open"] .tabbar {
   opacity: 0;
   visibility: hidden;
@@ -2266,11 +2250,7 @@ html[data-assistant-keyboard="open"] .assistant-empty {
   display: flex;
   flex-direction: column;
   gap: 8px;
-<<<<<<< Updated upstream
   padding: var(--space-xs) var(--page-gutter) calc(var(--nav-clearance) + var(--space-sm));
-=======
-  padding: 8px 16px calc(var(--tabbar-h) + var(--sab) + 34px);
->>>>>>> Stashed changes
   background: var(--bg);
   border-top: 1px solid var(--border-subtle);
 }
