@@ -12,6 +12,7 @@ const adapters = new Map([
 ])
 
 config.watchFolders = [web, path.join(project, 'assets')]
+config.resolver.nodeModulesPaths = [path.join(__dirname, 'node_modules')]
 config.resolver.resolveRequest = (context, name, platform) => {
   if (name.startsWith('.') && context.originModulePath.startsWith(web + path.sep)) {
     const absolute = path.resolve(path.dirname(context.originModulePath), name)
