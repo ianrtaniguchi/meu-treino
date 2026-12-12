@@ -4,7 +4,8 @@
     "strict": true,
     "types": [
       "react",
-      "node"
+      "node",
+      "vite/client"
     ],
     "paths": {
       "../data/db": [

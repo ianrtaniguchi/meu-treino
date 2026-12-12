@@ -11,7 +11,7 @@ const adapters = new Map([
   [path.join(web, 'lib', 'facultyReminders'), path.join(native, 'facultyReminders.ts')],
 ])
 
-config.watchFolders = [web, path.join(project, 'assets')]
+config.watchFolders = [web, path.join(project, 'assets'), path.join(project, 'public', 'data')]
 config.resolver.nodeModulesPaths = [path.join(__dirname, 'node_modules')]
 config.resolver.resolveRequest = (context, name, platform) => {
   if (name.startsWith('.') && context.originModulePath.startsWith(web + path.sep)) {

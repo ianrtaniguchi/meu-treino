@@ -21,7 +21,7 @@ export async function setPin(pin: string) {
   setDeviceValue('lockEnabled', true)
 }
 
-export function Unlock({ onUnlock, title = 'Meu Treino' }: { onUnlock: () => void; title?: string }) {
+export function Unlock({ onUnlock, onCancel, title = 'Meu Treino' }: { onUnlock: () => void; onCancel?: () => void; title?: string }) {
   const [pin, setInput] = useState('')
   const [failed, setFailed] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -60,6 +60,7 @@ export function Unlock({ onUnlock, title = 'Meu Treino' }: { onUnlock: () => voi
     <Field value={pin} onChangeText={setInput} placeholder="PIN do app" secureTextEntry keyboardType="number-pad" maxLength={12} />
     <Action primary label="Desbloquear com PIN" onPress={() => void validate()} disabled={!pin || busy} />
     {failed && <Label>Verifique o PIN ou use o Face ID.</Label>}
+    {onCancel && <Action label="Cancelar" onPress={onCancel} />}
   </View>
 }
 
@@ -70,7 +71,7 @@ export function SecurityGate({ children }: { children: ReactNode }) {
     const subscription = AppState.addEventListener('change', next => {
       if (next === 'background') backgroundAt.current = Date.now()
       if (next === 'active' && backgroundAt.current !== null) {
-        const timeout = deviceValue('lockTimeout', 5)
+        const timeout = deviceValue('lockTimeout', 0)
         if (deviceValue('lockEnabled', false) && Date.now() - backgroundAt.current >= timeout * 60_000) setLocked(true)
         backgroundAt.current = null
       }

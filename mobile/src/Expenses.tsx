@@ -103,6 +103,7 @@ export function Expenses() {
         <Label>{category}{limit ? ' · ' + Math.round(100 * used / limit.monthlyLimitCents) + '% do limite' : ''}</Label>
         <Field accessibilityLabel={'Limite para ' + category} placeholder={limit ? fromCents(limit.monthlyLimitCents) : 'R$'} keyboardType="decimal-pad"
           value={limitInput[category] ?? ''} onChangeText={value => setLimitInput(previous => ({ ...previous, [category]: value }))} />
+        {limit && <Action label="Remover limite" onPress={() => remove('Remover limite?', () => putRow('expenseLimits', { ...limit, deleted: true }))} />}
         <Action label="Salvar limite" disabled={!parseMoneyToCents(limitInput[category] ?? '')} onPress={() => {
           putRow('expenseLimits', { id: limit?.id ?? uid(), category, monthlyLimitCents: parseMoneyToCents(limitInput[category]) })
           setLimitInput(previous => ({ ...previous, [category]: '' }))

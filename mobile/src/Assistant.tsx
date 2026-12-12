@@ -1,7 +1,7 @@
 import { router } from 'expo-router'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Alert, AppState, FlatList, Image, Pressable, StyleSheet, View } from 'react-native'
-import { Ionicons } from '@expo/vector-icons'
+import Ionicons from '@expo/vector-icons/Ionicons'
 import { AudioModule, RecordingPresets, setAudioModeAsync, useAudioPlayer, useAudioRecorder, useAudioRecorderState } from 'expo-audio'
 import { File, Paths } from 'expo-file-system'
 import * as ImagePicker from 'expo-image-picker'
@@ -9,6 +9,8 @@ import { impactAsync, ImpactFeedbackStyle } from 'expo-haptics'
 import { applyConfirmedDraft, clearAssistantHistory, confirmCalendarCard, containsSensitiveFinancialMessage, DEFAULT_PERSONAS,
   fetchAssistantLocalModels, loadAssistantHistory, saveAssistantHistory, sendAssistantTurn, type AssistantDraft, type ChatTurnMessage,
 } from '../../src/lib/assistant'
+import { ChatText } from './ChatText'
+import { formatCents } from '../../src/lib/expenses'
 import { nativePhoto, nativeSuggestions } from './assistantData'
 import { analyzeVideo } from './video'
 import { useIrisRecognition } from './iris'
@@ -328,7 +330,9 @@ function Conversation({ onAccount }: { onAccount: () => void }) {
         onPress={() => setDeviceValue('autoTts', !deviceValue('autoTts', false))} />
       <Icon name="ellipsis-horizontal" label="Opções da conversa" onPress={() => Alert.alert('Conversa', undefined, [
         { text: 'Cancelar', style: 'cancel' },
-        { text: 'Modelo de conversa', onPress: () => void chooseModel() },
+        { text: 'Configurações', onPress: onAccount },
+        { text: 'Escolher modelo local', onPress: () => void chooseModel() },
+        ...(localModel ? [{ text: 'Voltar à nuvem', onPress: () => setLocalModel(undefined) }] : []),
         ...(user?.uid === OWNER_UID ? [{ text: 'Publicações · Zernio', onPress: () => router.push('/publicacoes') }] : []),
         { text: 'Limpar histórico', style: 'destructive', onPress: () => {
           if (!busy.current) void clearAssistantHistory(user?.uid).then(() => setMessages([])).catch(fail)
@@ -344,13 +348,20 @@ function Conversation({ onAccount }: { onAccount: () => void }) {
           ready && <Action primary label="Entrar para conversar" onPress={onAccount} />}
       </View>}
       renderItem={({ item }) => <View style={{ gap: 8, alignSelf: item.role === 'user' ? 'flex-end' : 'stretch', maxWidth: '100%' }}>
-        <Card><Label>{item.content}</Label></Card>
+        <Card><ChatText content={item.content} /></Card>
         {item.role === 'assistant' && !item.unrestricted && <Icon name={playing === item.id ? 'pause-outline' : 'volume-medium-outline'}
           label={playing === item.id ? 'Pausar voz' : 'Ouvir resposta'} onPress={() => void speak(item).catch(fail)} />}
         {item.drafts?.filter(draft => draft.kind !== 'expense' || user?.uid === OWNER_UID).map(draft => <Card key={draft.id}>
           <Label>{draft.kind === 'meal' ? draft.items.map(food => food.name).join(', ') :
             draft.kind === 'routine' ? draft.name : draft.kind === 'event' ? draft.title :
             draft.kind === 'body' ? 'Peso ' + draft.weight + ' kg' : 'Gasto · ' + draft.category}</Label>
+          {draft.kind === 'meal' && <>
+            <Label muted>{draft.date} · {draft.mealType}</Label>
+            {draft.items.map((food, index) => <Label key={index} muted>{food.name} · {food.qty} · {Math.round(food.kcal)} kcal</Label>)}
+          </>}
+          {draft.kind === 'event' && <Label muted>{new Date(draft.startAt).toLocaleString('pt-BR')}{draft.location ? ' · ' + draft.location : ''}</Label>}
+          {draft.kind === 'routine' && <Label muted>{draft.exerciseNames.join(' · ')}</Label>}
+          {draft.kind === 'expense' && <Label muted>{formatCents(draft.amountCents)} · {draft.date}{draft.merchantNote ? ' · ' + draft.merchantNote : ''}</Label>}
           {draft.status === 'pending' ? <>
             <Action primary label="Confirmar" onPress={() => void resolveDraft(item, draft, true)} />
             <Action label="Descartar" onPress={() => void resolveDraft(item, draft, false)} />

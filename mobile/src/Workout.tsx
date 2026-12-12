@@ -1,3 +1,4 @@
+import { router } from 'expo-router'
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { Alert, ScrollView, View } from 'react-native'
 import { impactAsync, ImpactFeedbackStyle } from 'expo-haptics'
@@ -84,6 +85,10 @@ export function Workout() {
   const counts = new Set(sessions.filter(item => item.entries.length).map(item => item.date))
   const selected = exercises.find(item => item.id === exerciseHistoryId)
   return <Page title="Treino">
+    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+      <Action label="Dieta" onPress={() => router.push({ pathname: '/module/[name]', params: { name: 'dieta' } })} />
+      <Action label="Corpo" onPress={() => router.push({ pathname: '/module/[name]', params: { name: 'corpo' } })} />
+    </View>
     <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
       {(['Painel', 'Histórico', 'Exercícios', 'Rotinas'] as const).map(section =>
         <Action key={section} label={section} primary={screen === section} onPress={() => setScreen(section)} />)}

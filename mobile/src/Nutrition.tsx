@@ -4,6 +4,7 @@ import { launchCameraAsync, launchImageLibraryAsync, requestCameraPermissionsAsy
 import { ImageManipulator, SaveFormat } from 'expo-image-manipulator'
 import { File } from 'expo-file-system'
 import { addDays, dayTotals, fmtLong, fmtNum, num, today } from '../../src/data/stats'
+import { mealId, mealTypeForHour, validateMealAnalysis } from '../../src/lib/mealPhoto'
 import { DEFAULT_GOALS } from '../../src/data/seed'
 import type { Food, Goals, Meal, MealItem, MealType } from '../../src/data/types'
 import { useAccount } from './firebase'
@@ -36,7 +37,7 @@ export function Nutrition() {
   const [library, setLibrary] = useState(false)
   const [search, setSearch] = useState('')
   const [photoItems, setPhotoItems] = useState<MealItem[] | null>(null)
-  const [photoType, setPhotoType] = useState<MealType>('almoco')
+  const [photoType, setPhotoType] = useState<MealType>(mealTypeForHour)
   const [feedback, setFeedback] = useState('')
   const [busy, setBusy] = useState(false)
 
@@ -49,7 +50,7 @@ export function Nutrition() {
   function addItems(type: MealType, items: MealItem[]) {
     const current = todayMeals.find(item => item.type === type)
     if (current) putRow('meals', { ...current, items: [...current.items, ...items] })
-    else putRow('meals', { id: uid(), date, type, items, createdAt: Date.now() })
+    else putRow('meals', { id: mealId(date, type), date, type, items, createdAt: Date.now() })
   }
 
   function saveMeal() {
@@ -79,8 +80,9 @@ export function Nutrition() {
       if (Math.max(asset.width, asset.height) > 1024) editor.resize(asset.width > asset.height ? { width: 1024 } : { height: 1024 })
       const file = await (await editor.renderAsync()).saveAsync({ base64: true, format: SaveFormat.JPEG, compress: 0.72 })
       try {
-        const result = await workerRequest<{ itens: MealItem[] }>('/analyze-meal', { image: 'data:image/jpeg;base64,' + file.base64 })
-        if (result.itens.length) setPhotoItems(result.itens)
+        if (!file.base64 || file.base64.length > 1_390_000) throw new Error('Escolha uma imagem menor.')
+        const result = validateMealAnalysis(await workerRequest('/analyze-meal', { image: 'data:image/jpeg;base64,' + file.base64 }))
+        if (result.length) setPhotoItems(result)
         else setFeedback('Nenhum alimento identificado na foto.')
       } finally { new File(file.uri).delete() }
     } catch (failure) {
