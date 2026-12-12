@@ -96,6 +96,8 @@ export interface KVNamespaceLike {
 }
 
 export interface Env {
+  NATIVE_ASSISTANT_ENABLED?: string
+  NATIVE_TRANSPORT_ENABLED?: string
   /** Service token do Cloudflare Access para o servidor LLM local. */
   LOCAL_MODELS?: LocalModelsNamespace
   CF_ACCESS_CLIENT_ID?: string
@@ -695,7 +697,8 @@ function getAllowedOrigins(env: Env): Set<string> {
   )
 }
 
-function buildCorsHeaders(origin: string): Record<string, string> {
+function buildCorsHeaders(origin: string | null): Record<string, string> {
+  if (origin === null) return {}
   return {
     'Access-Control-Allow-Origin': origin,
     'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
@@ -752,7 +755,7 @@ async function hashMoodleUsername(username: string): Promise<string> {
 
 async function handleMoodleTokenRequest(
   request: Request,
-  origin: string,
+  origin: string | null,
   env: Env,
   fetcher: typeof fetch,
   nowMs: number,
@@ -877,7 +880,7 @@ function getMoodleRestEndpoint(baseUrl: string): URL | null {
 
 async function handleMoodleRestRequest(
   request: Request,
-  origin: string,
+  origin: string | null,
   fetcher: typeof fetch,
 ): Promise<Response> {
   const contentLength = request.headers.get('Content-Length')
@@ -2973,6 +2976,18 @@ async function transcribeAudioWithGroq(
 
 // ---------- Handler principal do Cloudflare Worker ----------
 
+const NATIVE_ASSISTANT_ROUTES = new Set([
+  '/personas', '/chat', '/chat/local-ready', '/chat/local-load', '/suggestions', '/tts',
+  '/transcribe', '/analyze-assistant-photo', '/analyze-meal', '/analyze-faculty-schedule',
+  '/moodle/token', '/moodle/rest', '/qacademico/login', '/qacademico/sync',
+  '/ifes/status', '/zernio/accounts', '/zernio/posts',
+])
+
+const NATIVE_CETURB_ROUTES = new Set([
+  '/ceturb/lines', '/ceturb/schedules', '/ceturb/schedules/bulk', '/ceturb/aquaviario',
+  '/ceturb/itinerary', '/ceturb/integrations', '/ceturb/fares', '/ceturb/sitrip',
+])
+
 export async function handleRequest(
   request: Request,
   env: Env,
@@ -3004,8 +3019,14 @@ export async function handleRequest(
 
   const responseOrigin = originAllowed ? origin : null
 
-  // O serviço do Hub não depende de uma origem do navegador.
-  if (!isHubServiceBypass && (!originAllowed || !origin)) {
+  const isNativeRoute = origin === null && env.NATIVE_ASSISTANT_ENABLED === 'true' &&
+    NATIVE_ASSISTANT_ROUTES.has(url.pathname)
+  const isNativeCeturb = origin === null && env.NATIVE_TRANSPORT_ENABLED === 'true' &&
+    NATIVE_CETURB_ROUTES.has(url.pathname)
+  const isNativeGeocontrol = origin === null && env.NATIVE_TRANSPORT_ENABLED === 'true' &&
+    url.pathname.startsWith('/geocontrol/')
+  const isNativeTransport = isNativeCeturb || isNativeGeocontrol
+  if (!isHubServiceBypass && !originAllowed && !isNativeRoute && !isNativeTransport) {
     return jsonResponse(403, { error: 'error: origem não permitida pelo CORS.' })
   }
 
@@ -3039,7 +3060,7 @@ export async function handleRequest(
   const isZernioAccounts = url.pathname === '/zernio/accounts'
   const isZernioPosts = url.pathname === '/zernio/posts'
   if (
-    url.pathname !== '/chat' && url.pathname !== '/chat/local-ready' && url.pathname !== '/chat/local-load' &&
+    !isNativeTransport && url.pathname !== '/chat' && url.pathname !== '/chat/local-ready' && url.pathname !== '/chat/local-load' &&
     !isAnalyzeMeal &&
     !isAnalyzeFacultySchedule &&
     !isAnalyzeAssistantPhoto &&
@@ -3061,7 +3082,7 @@ export async function handleRequest(
     return jsonResponse(404, { error: 'error: rota não encontrada.' }, responseOrigin)
   }
 
-  if (isIfesStatus || isPersonas || isHubTree || isZernioAccounts) {
+  if (isNativeCeturb || isIfesStatus || isPersonas || isHubTree || isZernioAccounts) {
     if (request.method !== 'GET') {
       return jsonResponse(405, { error: 'error: método não permitido (use GET).' }, responseOrigin)
     }
@@ -3090,20 +3111,27 @@ export async function handleRequest(
       return jsonResponse(401, { error: 'error: token de autenticação inválido ou expirado.' }, responseOrigin)
     }
 
-    if (!isUidAllowed(jwtPayload.sub, env)) {
+    if (!jwtPayload.sub || (!isNativeTransport && !isUidAllowed(jwtPayload.sub, env))) {
       return jsonResponse(403, { error: 'error: usuário não autorizado para este assistente.' }, responseOrigin)
     }
     userUid = jwtPayload.sub
   }
 
   // Rate limiting por UID
-  const withinLimit = await checkRateLimit(userUid, env, nowMs)
+  const withinLimit = await checkRateLimit(isNativeTransport ? 'transport:' + userUid : userUid, env, nowMs)
   if (!withinLimit) {
     return jsonResponse(
       429,
       { error: 'error: limite de requisições por minuto atingido. Aguarde um instante.' },
       responseOrigin,
     )
+  }
+
+  if (isNativeCeturb) {
+    return handleCeturbProxyRequest(url, request, {}, { fetcher, nowMs, env })
+  }
+  if (isNativeGeocontrol) {
+    return handleGeocontrolProxyRequest(url, request, {}, { fetcher, nowMs })
   }
 
   if (isHubTree || isHubFile) {
@@ -3153,7 +3181,7 @@ export async function handleRequest(
     return jsonResponse(delRes.ok ? 200 : 400, delRes, responseOrigin)
   }
 
-  if (!origin || !jwtPayload?.sub || !userIdToken) {
+  if (!jwtPayload?.sub || !userIdToken) {
     return jsonResponse(401, { error: 'error: autenticação de usuário necessária.' }, responseOrigin)
   }
 

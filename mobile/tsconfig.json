@@ -1,0 +1,26 @@
+{
+  "extends": "expo/tsconfig.base",
+  "compilerOptions": {
+    "strict": true,
+    "types": [
+      "react",
+      "node",
+      "vite/client"
+    ],
+    "paths": {
+      "../data/db": [
+        "./src/store"
+      ],
+      "../data/sync": [
+        "./src/firebase"
+      ]
+    }
+  },
+  "include": [
+    "app/**/*.tsx",
+    "src/**/*.ts",
+    "src/**/*.tsx",
+    "app.config.ts",
+    "expo-env.d.ts"
+  ]
+}

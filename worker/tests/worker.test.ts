@@ -118,6 +118,53 @@ describe('Cloudflare Worker Proxy (/chat)', () => {
     resetWorkerCachesForTest()
   })
 
+  it('só aceita rotas móveis configuradas e com token Firebase de um UID autorizado', async () => {
+    const env = { ...makeBaseEnv(), NATIVE_ASSISTANT_ENABLED: 'true' }
+    const fetcher = createMockFetcher()
+    const token = (sub: string) => signTestJwt({
+      iss: `https://securetoken.google.com/${PROJECT_ID}`, aud: PROJECT_ID, sub,
+      iat: nowSec - 60, exp: nowSec + 3600,
+    })
+    const request = (path: string, authorization?: string, origin?: string) => handleRequest(
+      new Request('https://worker.example.com' + path, {
+        headers: {
+          ...(authorization ? { Authorization: 'Bearer ' + authorization } : {}),
+          ...(origin ? { Origin: origin } : {}),
+        },
+      }), env, { fetcher, nowMs },
+    )
+    const allowed = await token(MY_UID)
+    const response = await request('/personas', allowed)
+    expect(response.status).toBe(200)
+    expect(response.headers.get('Access-Control-Allow-Origin')).toBeNull()
+    expect((await request('/personas')).status).toBe(401)
+    expect((await request('/personas', 'inválido')).status).toBe(401)
+    expect((await request('/personas', await token('outra-conta'))).status).toBe(403)
+    expect((await request('/personas', allowed, 'https://unlisted.example')).status).toBe(403)
+    expect((await request('/hub/tree', allowed)).status).toBe(403)
+    expect((await request('/ceturb/lines', allowed)).status).toBe(403)
+  })
+
+  it('preserva o acesso web a Ônibus e exige Firebase para o transporte nativo', async () => {
+    const env = { ...makeBaseEnv(), NATIVE_TRANSPORT_ENABLED: 'true' }
+    const fetcher = createMockFetcher()
+    const token = await signTestJwt({
+      iss: `https://securetoken.google.com/${PROJECT_ID}`, aud: PROJECT_ID, sub: 'visitante-autenticado',
+      iat: nowSec - 60, exp: nowSec + 3600,
+    })
+    const address = 'https://worker.example.com/ceturb/lines'
+    const run = (headers: HeadersInit) => handleRequest(new Request(address, { headers }), env, { fetcher, nowMs })
+    expect((await run({})).status).toBe(401)
+    expect((await run({ Authorization: 'Bearer inválido' })).status).toBe(401)
+    expect((await run({ Origin: 'https://unlisted.example', Authorization: 'Bearer ' + token })).status).toBe(403)
+    const native = await run({ Authorization: 'Bearer ' + token })
+    const web = await run({ Origin: ALLOWED_ORIGIN })
+    expect(native.status).toBe(web.status)
+    expect([401, 403]).not.toContain(native.status)
+    expect(native.headers.get('Access-Control-Allow-Origin')).toBeNull()
+    expect(web.headers.get('Access-Control-Allow-Origin')).toBe(ALLOWED_ORIGIN)
+  })
+
   describe('Zernio', () => {
     const accountId = '66b2e19d8c3f5a7e9d0b1c2d'
     const postId = '65f1c0a9e2b5af0012ab34cd'
