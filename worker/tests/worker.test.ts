@@ -118,6 +118,33 @@ describe('Cloudflare Worker Proxy (/chat)', () => {
     resetWorkerCachesForTest()
   })
 
+  it('só aceita rotas móveis configuradas e com token Firebase de um UID autorizado', async () => {
+    const env = { ...makeBaseEnv(), NATIVE_ASSISTANT_ENABLED: 'true' }
+    const fetcher = createMockFetcher()
+    const token = (sub: string) => signTestJwt({
+      iss: `https://securetoken.google.com/${PROJECT_ID}`, aud: PROJECT_ID, sub,
+      iat: nowSec - 60, exp: nowSec + 3600,
+    })
+    const request = (path: string, authorization?: string, origin?: string) => handleRequest(
+      new Request('https://worker.example.com' + path, {
+        headers: {
+          ...(authorization ? { Authorization: 'Bearer ' + authorization } : {}),
+          ...(origin ? { Origin: origin } : {}),
+        },
+      }), env, { fetcher, nowMs },
+    )
+    const allowed = await token(MY_UID)
+    const response = await request('/personas', allowed)
+    expect(response.status).toBe(200)
+    expect(response.headers.get('Access-Control-Allow-Origin')).toBeNull()
+    expect((await request('/personas')).status).toBe(401)
+    expect((await request('/personas', 'inválido')).status).toBe(401)
+    expect((await request('/personas', await token('outra-conta'))).status).toBe(403)
+    expect((await request('/personas', allowed, 'https://unlisted.example')).status).toBe(403)
+    expect((await request('/hub/tree', allowed)).status).toBe(403)
+    expect((await request('/ceturb/lines', allowed)).status).toBe(403)
+  })
+
   describe('Zernio', () => {
     const accountId = '66b2e19d8c3f5a7e9d0b1c2d'
     const postId = '65f1c0a9e2b5af0012ab34cd'
