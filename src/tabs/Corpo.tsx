@@ -89,7 +89,10 @@ export default function Corpo() {
       {entries.length === 0 && <p className="card empty-state muted">Nenhum registro ainda.</p>}
       {[...entries].reverse().map((e) => (
         <div key={e.id} className="card row">
-          <button type="button" className="grow plain-action" onClick={() => { setDate(e.date); window.scrollTo(0, 0) }}>
+          <button type="button" className="grow plain-action" onClick={(event) => {
+            setDate(e.date)
+            event.currentTarget.closest('main')?.scrollTo({ top: 0 })
+          }}>
             <b>{fmtShort(e.date)}</b> {e.weight !== undefined && <span>· {fmtNum(e.weight)} kg</span>}
             <span className="muted small" style={{ display: 'block' }}>
               {Object.entries(e.measures).map(([k, v]) => `${MEASURES.find((x) => x[0] === k)?.[1] ?? k}: ${fmtNum(v)}`).join(' · ')}

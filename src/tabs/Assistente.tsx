@@ -1,12 +1,10 @@
 import { useLiveQuery } from 'dexie-react-hooks'
 import { useContext, useEffect, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
 import { OWNER_UID } from '../assistantConfig'
 import { AssistantMarkdown } from '../lib/assistantMarkdown'
-import { observeAssistantKeyboard } from '../lib/assistantViewport'
 import { uid } from '../data/db'
 import { ChromeNavContext, PromptTitle } from '../components/TerminalChrome'
-import { useUi } from '../components/ui'
+import { Sheet, useUi } from '../components/ui'
 import { dayTotals } from '../data/stats'
 import { useSyncStatus } from '../hooks'
 import { formatCents } from '../lib/expenses'
@@ -276,49 +274,7 @@ export default function Assistente() {
   const [personas, setPersonas] = useState<AssistantPersona[]>(DEFAULT_PERSONAS)
   const [selectedPersonaId, setSelectedPersonaState] = useState<string>(() => getSelectedPersonaId())
   const [personaMenuOpen, setPersonaMenuOpen] = useState(false)
-  const [personaMenuPos, setPersonaMenuPos] = useState<{ top: number; right: number; maxHeight: number }>({
-    top: 64,
-    right: 16,
-    maxHeight: 420,
-  })
-  const personaTriggerRef = useRef<HTMLButtonElement | null>(null)
   const activePersona = personas.find((p) => p.id === selectedPersonaId) ?? personas[0] ?? DEFAULT_PERSONAS[0]
-
-  const updatePersonaMenuPosition = () => {
-    if (!personaTriggerRef.current || typeof window === 'undefined') return
-    const rect = personaTriggerRef.current.getBoundingClientRect()
-    const menuWidth = Math.min(window.innerWidth - 24, 372)
-    const desiredRight = Math.max(12, window.innerWidth - rect.right)
-    const maxRight = Math.max(12, window.innerWidth - 12 - menuWidth)
-    const top = Math.min(Math.max(12, window.innerHeight - 240), Math.max(12, rect.bottom + 8))
-    const maxHeight = Math.max(200, Math.min(460, window.innerHeight - top - 16))
-    setPersonaMenuPos({
-      top,
-      right: Math.min(desiredRight, maxRight),
-      maxHeight,
-    })
-  }
-
-  const togglePersonaMenu = () => {
-    if (!personaMenuOpen) {
-      updatePersonaMenuPosition()
-    }
-    setPersonaMenuOpen((prev) => !prev)
-  }
-
-  useEffect(() => {
-    if (!personaMenuOpen) return
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setPersonaMenuOpen(false)
-    }
-    const onResize = () => updatePersonaMenuPosition()
-    window.addEventListener('keydown', onKeyDown)
-    window.addEventListener('resize', onResize)
-    return () => {
-      window.removeEventListener('keydown', onKeyDown)
-      window.removeEventListener('resize', onResize)
-    }
-  }, [personaMenuOpen])
 
   const getPersonaGlyph = (id: string): string => {
     switch (id) {
@@ -384,12 +340,13 @@ export default function Assistente() {
 
   const scrollToBottom = (behavior: ScrollBehavior = 'smooth') => {
     if (typeof window === 'undefined') return
-    programmaticScrollUntilRef.current = Date.now() + (behavior === 'smooth' ? 460 : 90)
+    const smooth = behavior === 'smooth' && !window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    programmaticScrollUntilRef.current = smooth ? performance.now() + 460 : 0
     window.requestAnimationFrame(() => {
       const el = messagesContainerRef.current
       if (!el) return
       if (typeof el.scrollTo === 'function') {
-        el.scrollTo({ top: el.scrollHeight, behavior })
+        el.scrollTo({ top: el.scrollHeight, behavior: smooth ? 'smooth' : 'auto' })
       } else {
         el.scrollTop = el.scrollHeight
       }
@@ -404,7 +361,7 @@ export default function Assistente() {
       scrollTop: el.scrollTop,
       clientHeight: el.clientHeight,
     })
-    if (Date.now() < programmaticScrollUntilRef.current) {
+    if (performance.now() < programmaticScrollUntilRef.current) {
       if (near) {
         isNearBottomRef.current = true
         setShowScrollDown(false)
@@ -523,15 +480,16 @@ export default function Assistente() {
       setShowScrollDown(false)
       scrollToBottom('smooth')
     }
-  }, [displayMessages.length, busy, failedTurn?.id, suggestions.length])
+  }, [displayMessages.length, busy, failedTurn?.id, suggestions.length, loadingStatus])
 
   useEffect(() => {
-    return observeAssistantKeyboard(
-      () => document.activeElement === textareaRef.current,
-      () => {
-        if (isNearBottomRef.current) scrollToBottom('auto')
-      },
-    )
+    const messages = messagesContainerRef.current
+    if (!messages || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => {
+      if (isNearBottomRef.current) scrollToBottom('auto')
+    })
+    observer.observe(messages)
+    return () => observer.disconnect()
   }, [])
 
   useEffect(() => {
@@ -1262,14 +1220,16 @@ export default function Assistente() {
             {isOwner && (
               <div className="assistant-persona-wrap">
                 <button
-                  ref={personaTriggerRef}
                   type="button"
                   className="assistant-persona-trigger"
                   aria-label="Selecionar persona do assistente"
                   aria-expanded={personaMenuOpen}
                   title={activePersona.quando_usar || activePersona.nome}
-                  disabled={busy}
-                  onClick={togglePersonaMenu}
+                  aria-haspopup="dialog"
+                  onClick={(event) => {
+                    event.currentTarget.focus({ preventScroll: true })
+                    setPersonaMenuOpen(true)
+                  }}
                 >
                   <span className="assistant-persona-glyph" aria-hidden="true">
                     {getPersonaGlyph(activePersona.id)}
@@ -1279,70 +1239,46 @@ export default function Assistente() {
                     {personaMenuOpen ? '▴' : '▾'}
                   </span>
                 </button>
-                {personaMenuOpen &&
-                  typeof document !== 'undefined' &&
-                  createPortal(
-                    <>
-                      <div
-                        className="assistant-persona-backdrop"
-                        onClick={() => setPersonaMenuOpen(false)}
-                        aria-hidden="true"
-                      />
-                      <div
-                        className="assistant-persona-menu"
-                        role="listbox"
-                        aria-label="Escolher agente"
-                        style={{
-                          top: `${personaMenuPos.top}px`,
-                          right: `${personaMenuPos.right}px`,
-                          maxHeight: `${personaMenuPos.maxHeight}px`,
-                        }}
-                      >
-                        <div className="assistant-persona-menu-head">
-                          <span>Escolha o agente</span>
-                          <span>{personas.length} modos</span>
-                        </div>
-                        <div className="assistant-persona-list">
-                          {personas.map((p) => {
-                            const isSelected = p.id === activePersona.id
-                            return (
-                              <button
-                                key={p.id}
-                                type="button"
-                                role="option"
-                                aria-selected={isSelected}
-                                className={`assistant-persona-card${isSelected ? ' is-selected' : ''}`}
-                                onClick={() => {
-                                  setSelectedPersonaState(p.id)
-                                  setSelectedPersonaId(p.id)
-                                  setPersonaMenuOpen(false)
-                                }}
-                              >
-                                <span className="assistant-persona-card-icon" aria-hidden="true">
-                                  {getPersonaGlyph(p.id)}
-                                </span>
-                                <span className="assistant-persona-card-body">
-                                  <span className="assistant-persona-card-top">
-                                    <span>{p.nome}</span>
-                                    {p.fish_voice_id && <span className="assistant-persona-badge">Voz</span>}
-                                    {isSelected && (
-                                      <span className="assistant-persona-badge" style={{ marginLeft: 'auto' }}>
-                                        Ativo
-                                      </span>
-                                    )}
+                {personaMenuOpen && (
+                  <Sheet title="Escolha o agente" onClose={() => setPersonaMenuOpen(false)}>
+                    <div className="assistant-persona-list">
+                      {personas.map((p) => {
+                        const isSelected = p.id === activePersona.id
+                        return (
+                          <button
+                            key={p.id}
+                            type="button"
+                            aria-pressed={isSelected}
+                            className={`assistant-persona-card${isSelected ? ' is-selected' : ''}`}
+                            onClick={() => {
+                              setSelectedPersonaState(p.id)
+                              setSelectedPersonaId(p.id)
+                              setPersonaMenuOpen(false)
+                            }}
+                          >
+                            <span className="assistant-persona-card-icon" aria-hidden="true">
+                              {getPersonaGlyph(p.id)}
+                            </span>
+                            <span className="assistant-persona-card-body">
+                              <span className="assistant-persona-card-top">
+                                <span>{p.nome}</span>
+                                {p.fish_voice_id && <span className="assistant-persona-badge">Voz</span>}
+                                {isSelected && (
+                                  <span className="assistant-persona-badge" style={{ marginLeft: 'auto' }}>
+                                    Ativo
                                   </span>
-                                  {p.quando_usar && (
-                                    <span className="assistant-persona-card-desc">{p.quando_usar}</span>
-                                  )}
-                                </span>
-                              </button>
-                            )
-                          })}
-                        </div>
-                      </div>
-                    </>,
-                    document.body,
-                  )}
+                                )}
+                              </span>
+                              {p.quando_usar && (
+                                <span className="assistant-persona-card-desc">{p.quando_usar}</span>
+                              )}
+                            </span>
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </Sheet>
+                )}
               </div>
             )}
             {(displayMessages.length > 0 || failedTurn) && (
@@ -1580,38 +1516,37 @@ export default function Assistente() {
           </div>
 
           {mediaMenuOpen && (
-            <div className="assistant-media-menu" role="menu">
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setMediaMenuOpen(false)
-                  photoInputRef.current?.click()
-                }}
-              >
-                <Icon name="camera" /> Tirar foto
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setMediaMenuOpen(false)
-                  galleryInputRef.current?.click()
-                }}
-              >
-                <Icon name="image" /> Escolher da galeria
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setMediaMenuOpen(false)
-                  videoInputRef.current?.click()
-                }}
-              >
-                <Icon name="video" /> Vídeo
-              </button>
-            </div>
+            <Sheet title="Adicionar anexo" onClose={() => setMediaMenuOpen(false)}>
+              <div className="assistant-media-menu">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMediaMenuOpen(false)
+                    photoInputRef.current?.click()
+                  }}
+                >
+                  <Icon name="camera" /> Tirar foto
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMediaMenuOpen(false)
+                    galleryInputRef.current?.click()
+                  }}
+                >
+                  <Icon name="image" /> Escolher da galeria
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMediaMenuOpen(false)
+                    videoInputRef.current?.click()
+                  }}
+                >
+                  <Icon name="video" /> Vídeo
+                </button>
+              </div>
+            </Sheet>
           )}
 
           <input ref={photoInputRef} className="assistant-file-input" type="file" accept="image/*" capture="environment" hidden onChange={(event) => handlePhotoSelection(event.target.files?.[0])} />
@@ -1690,8 +1625,12 @@ export default function Assistente() {
                   className="assistant-add-button"
                   aria-label="Adicionar anexo"
                   aria-expanded={mediaMenuOpen}
+                  aria-haspopup="dialog"
                   disabled={!canUse || busy || unrestricted}
-                  onClick={() => setMediaMenuOpen((open) => !open)}
+                  onClick={(event) => {
+                    event.currentTarget.focus({ preventScroll: true })
+                    setMediaMenuOpen(true)
+                  }}
                 >
                   <Icon name="plus" />
                 </button>
@@ -1699,11 +1638,11 @@ export default function Assistente() {
                   ref={textareaRef}
                   rows={1}
                   value={input}
-                  disabled={!canUse || busy || voiceState === 'transcribing'}
+                  disabled={!syncStatus.user || voiceState === 'transcribing'}
                   onChange={(event) => {
                     setInput(event.target.value)
                     event.target.style.height = 'auto'
-                    event.target.style.height = `${Math.max(40, Math.min(event.target.scrollHeight, 120))}px`
+                    event.target.style.height = `${event.target.scrollHeight}px`
                   }}
                   onKeyDown={(event) => {
                     if (
@@ -1720,7 +1659,7 @@ export default function Assistente() {
                     }
                   }}
                   aria-label="Mensagem para o assistente"
-                  placeholder={busy ? 'Aguarde…' : 'Faça uma pergunta'}
+                  placeholder="Faça uma pergunta"
                 />
                 {input.trim() || selectedPhoto || selectedVideo ? (
                   <button

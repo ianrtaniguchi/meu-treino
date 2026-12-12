@@ -102,7 +102,7 @@ export default function Noticias({
 
   // Pull-to-refresh simples via eventos de toque quando o scroll está no topo
   const onTouchStart = (e: React.TouchEvent) => {
-    const scrollTop = window.scrollY || document.documentElement.scrollTop || 0
+    const scrollTop = e.currentTarget.closest('main')?.scrollTop ?? 0
     if (scrollTop <= 2 && e.touches.length === 1) {
       touchStartYRef.current = e.touches[0].clientY
     } else {

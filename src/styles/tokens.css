@@ -108,10 +108,17 @@
   --touch-target: 44px;
   --font-small: 13px;
   --font-control: 16px;
-  --space-xs: 6px;
-  --space-sm: 10px;
-  --space-md: 14px;
-  --space-lg: 18px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-xs: var(--space-1);
+  --space-sm: var(--space-2);
+  --space-md: var(--space-3);
+  --space-lg: var(--space-4);
+  --shadow-raised: 0 4px 16px rgba(0, 0, 0, 0.14);
   --page-gutter: clamp(16px, 3vw, 24px);
   --content-reading: 680px;
   --content-dashboard: 960px;
@@ -127,10 +134,9 @@
   --sal: env(safe-area-inset-left, 0px);
   --sar: env(safe-area-inset-right, 0px);
   --sab: env(safe-area-inset-bottom, 0px);
-  --tabbar-h: 62px;
+  --tabbar-h: 56px;
   --orb-size: 42px;
-  --nav-inset: 8px;
-  --nav-clearance: calc(var(--tabbar-h) + var(--nav-inset) + var(--sab));
+  --nav-inset: var(--space-2);
 }
 
 [data-theme="light"] {

@@ -25,10 +25,7 @@ export function getAssistantKeyboardViewport(metrics: AssistantViewportMetrics) 
   }
 }
 
-export function observeAssistantKeyboard(
-  isComposerFocused: () => boolean,
-  onHeightChange: () => void,
-): () => void {
+export function observeAppKeyboard(): () => void {
   const root = document.documentElement
   const viewport = window.visualViewport
   const touchPointer = window.matchMedia('(any-pointer: coarse)')
@@ -41,7 +38,11 @@ export function observeAssistantKeyboard(
     const layoutHeight = window.innerHeight
     const height = viewport?.height ?? layoutHeight
     const scale = viewport?.scale ?? 1
-    const composerFocused = isComposerFocused()
+    const active = document.activeElement
+    const composerFocused =
+      (active instanceof HTMLTextAreaElement && !active.readOnly) ||
+      (active instanceof HTMLInputElement && !active.readOnly &&
+        ['text', 'search', 'email', 'password', 'tel', 'url', 'number'].includes(active.type))
     if (window.innerWidth !== layoutWidth) {
       layoutWidth = window.innerWidth
       restingHeight = layoutHeight
@@ -59,18 +60,14 @@ export function observeAssistantKeyboard(
     if (!keyboard && !composerFocused && scale === 1) restingHeight = layoutHeight
 
     if (keyboard) {
-      root.style.setProperty('--assistant-vv-top', `${keyboard.top}px`)
-      root.style.setProperty('--assistant-vv-height', `${keyboard.height}px`)
-      root.dataset.assistantKeyboard = 'open'
+      root.style.setProperty('--keyboard-viewport-top', `${keyboard.top}px`)
+      root.style.setProperty('--keyboard-viewport-height', `${keyboard.height}px`)
+      root.dataset.keyboard = 'open'
     } else if (previousHeight !== null) {
       reset()
     }
 
-    const nextHeight = keyboard?.height ?? null
-    if (previousHeight !== nextHeight) {
-      previousHeight = nextHeight
-      onHeightChange()
-    }
+    previousHeight = keyboard?.height ?? null
   }
 
   const scheduleUpdate = () => {
@@ -81,9 +78,9 @@ export function observeAssistantKeyboard(
     })
   }
   const reset = () => {
-    delete root.dataset.assistantKeyboard
-    root.style.removeProperty('--assistant-vv-top')
-    root.style.removeProperty('--assistant-vv-height')
+    delete root.dataset.keyboard
+    root.style.removeProperty('--keyboard-viewport-top')
+    root.style.removeProperty('--keyboard-viewport-height')
   }
 
   update()

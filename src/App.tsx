@@ -1,6 +1,7 @@
 import { useLiveQuery } from 'dexie-react-hooks'
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { OWNER_UID } from './assistantConfig'
+import { observeAppKeyboard } from './lib/assistantViewport'
 import { autoSnapshotIfDue } from './data/backup'
 import { db, setSetting } from './data/db'
 import { ensureSeed } from './data/seed'
@@ -162,6 +163,7 @@ export default function App() {
   const [gastosSummaryUnlocked, setGastosSummaryUnlocked] = useState(false)
   const [firstLoginVisible, setFirstLoginVisible] = useState(false)
   const navRef = useRef<HTMLElement | null>(null)
+  const mainRef = useRef<HTMLElement | null>(null)
   const pointerDownRef = useRef<boolean>(false)
 
   const [noticiasItems, setNoticiasItems] = useState<IfesNoticia[]>([])
@@ -221,6 +223,12 @@ export default function App() {
     setLastNonConfigTab('treino')
     setTab('treino')
   }, [])
+
+  useLayoutEffect(() => {
+    if (mainRef.current) mainRef.current.scrollTop = 0
+  }, [tab, fitnessSection])
+
+  useEffect(() => observeAppKeyboard(), [])
 
   const selectTab = useCallback((next: Tab) => {
     if (getTabAccess(next, syncStatus.authReady, syncStatus.user?.uid) !== 'allowed') return
@@ -535,7 +543,7 @@ export default function App() {
 
   if (error)
     return (
-      <div className="scroll">
+      <div className="scroll onboarding">
         <PromptTitle path="~/erro" />
         <p className="red">error: {error}</p>
         <p className="muted">Abra pelo ícone instalado na Tela de Início.</p>
@@ -643,6 +651,7 @@ export default function App() {
           )}
         </div>
         <main
+          ref={mainRef}
           className={`scroll${tab === 'assistente' ? ' scroll-assistant' : ''}`}
           style={isCurrentlyLocked ? { visibility: 'hidden', pointerEvents: 'none' } : undefined}
           aria-hidden={isCurrentlyLocked}

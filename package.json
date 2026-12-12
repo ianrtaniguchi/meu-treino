@@ -10,7 +10,8 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "test:visual": "node scripts/test-visual.mjs"
   },
   "dependencies": {
     "@fontsource-variable/inter": "5.3.1",
@@ -33,6 +34,7 @@
     "@types/react-dom": "^18.3.1",
     "@vitejs/plugin-react": "^4.3.3",
     "fake-indexeddb": "^6.0.0",
+    "playwright": "1.66.0",
     "sharp": "^0.35.6",
     "typescript": "^5.6.3",
     "vite": "^5.4.10",

@@ -11,13 +11,13 @@ A fonte de valores é src/styles/tokens.css. Use tokens por função.
 | Fundo e superfícies | --bg, --surface, --surface2 | Página, cartão e superfície secundária |
 | Texto e separação | --text, --muted, --muted-dim, --border | Conteúdo, metadados, texto terciário e divisores |
 | Acento e feedback | --accent, --accent-text, --on-accent, --amber, --red-text | Seleção, valor relevante, texto sobre acento, aviso e erro |
-| Espaçamento | --space-xs, --space-sm, --space-md, --space-lg | 6, 10, 14 e 18 px |
+| Espaçamento | --space-1, --space-2, --space-3, --space-4, --space-6, --space-8 | 4, 8, 12, 16, 24 e 32 px. Os aliases xs, sm, md e lg usam os quatro primeiros valores. |
 | Formas | --radius-sm, --radius-md, --radius-lg, --radius-pill | 8, 10 e 14 px, com cápsula para status ou navegação |
 | Controles | --touch-target, --icon-size, --focus-ring | 44 px de alvo, ícone de 20 px e contorno de 2 px |
 | Tipografia | --serif, --sans, --mono, --font-small, --font-control | Títulos, leitura, dados técnicos, texto auxiliar de 13 px e campos de 16 px |
 | Movimento | --motion-fast, --motion-standard, --motion-ease | 150 ms para resposta imediata e 220 ms para mudanças de superfície. Respeitar movimento reduzido. |
 | Larguras | --content-reading, --content-settings, --content-dashboard, --content-workspace, --content-dialog | 680, 780, 960, 1120 e 580 px antes de considerar a largura disponível |
-| PWA | --sat, --sab, --sal, --sar, --nav-clearance | Insets do sistema e reserva de navegação flutuante |
+| PWA | --sat, --sab, --sal, --sar | O shell aplica o inset superior e a navegação aplica o inferior. As áreas de leitura e os diálogos respeitam os insets laterais. |
 
 Obsidian usa base #0b0d11 e acento #b89b5e. Editorial usa base #f5f4f0 e acento #8c6d32. Quartzo usa base #faf2f5 e acento de seleção #ad5270. As variantes de texto, fundo e borda de cada tema estão declaradas no CSS. Ao escolher um acento textual, valide a relação com a superfície usada. A referência é 4,5:1 para texto normal e 3:1 para ícones essenciais, contornos de foco e indicadores de estado.
 
@@ -38,6 +38,10 @@ O estado atual de navegação usa aria-current. A seleção de abas, alternânci
 ## Composição e validação
 
 - Use coluna de leitura para conversa e formulários. Use largura de painel em Hoje e Treino. A partir de 640 px, as duas colunas de Hoje mantêm a ordem de leitura. A partir de 900 px, mapa e painel de Transporte podem ficar lado a lado.
-- Em mobile, empilhe seções e deixe a ação principal perto do conteúdo relacionado. O cabeçalho e a barra inferior respeitam os insets. Em tela estreita, permita quebra antes de reduzir o texto.
+- Em mobile, empilhe seções e deixe a ação principal perto do conteúdo relacionado. O shell reserva uma linha real para a navegação. No Assistente, cabeçalho e compositor ficam no fluxo e a conversa ocupa a linha flexível com rolagem própria. Em tela estreita, permita quebra antes de reduzir o texto.
 - Preserve a saudação pós-login e pós-desbloqueio, seguida do diálogo ou trava relevante. A tela de Gastos exige seu desbloqueio próprio mesmo depois da trava global. Ambos são estados distintos que merecem captura.
 - Exemplos de implementação estão em src/tabs/Hoje.tsx, src/components/FirstLoginPrompt.tsx, src/components/onibus/LinesSchedulesView.tsx e src/styles/module-layouts.css. Para as checagens de entrega, consulte AGENTS.md.
+
+## Regressão visual
+
+Instale Chromium e WebKit com `npx playwright install chromium webkit`. Gere o build com `npm run build` e rode `npm run test:visual`. As capturas são gravadas em `visual-results/` ou no diretório escolhido em `VISUAL_OUTPUT`. Use `VISUAL_REFERENCE` para comparar com capturas aprovadas produzidas no mesmo sistema e na mesma versão dos navegadores. A suíte usa contas e respostas fictícias, simula insets e teclado via VisualViewport e valida a geometria de cada rota e a recarga offline do build.
