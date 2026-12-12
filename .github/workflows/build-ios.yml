@@ -12,8 +12,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ios-${{ github.ref }}
-  cancel-in-progress: false
+  group: ios-${{ github.sha }}
+  cancel-in-progress: true
 
 jobs:
   ipa:
@@ -53,7 +53,7 @@ jobs:
           test -n "$app"
           test -s "$app/main.jsbundle"
           binary="$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$app/Info.plist")"
-          lipo "$app/$binary" -verify_arch arm64
+          xcrun lipo -archs "$app/$binary" | tr ' ' '\n' | grep -qx arm64
           test ! -e "$app/embedded.mobileprovision"
           mkdir -p "$RUNNER_TEMP/package/Payload"
           ditto "$app" "$RUNNER_TEMP/package/Payload/MeuTreino.app"
