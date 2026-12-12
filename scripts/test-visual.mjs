@@ -111,8 +111,11 @@ async function setup(browser, { width, height, standalone = false, identity = 'o
     const headers = { 'access-control-allow-origin': '*', 'access-control-allow-headers': 'authorization, content-type', 'access-control-allow-methods': 'GET, POST, OPTIONS' }
     if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers })
     if (identity !== 'guest' && url.pathname.endsWith('/chat/local-ready')) {
+      return route.fulfill({ headers, json: { ready: true, models: [{ key: 'visual-model', name: 'Modelo de teste', loaded: false }] } })
+    }
+    if (identity !== 'guest' && url.pathname.endsWith('/chat/local-load')) {
       if (backend === 'waiting') await wake
-      return route.fulfill({ headers, json: { ready: true } })
+      return route.fulfill({ headers, body: '{"progress":0.5}\n{"loaded":true}\n' })
     }
     if (identity !== 'guest' && url.pathname.endsWith('/chat')) {
       if (backend === 'unavailable') return route.fulfill({ headers, status: 503, json: { error: 'Servidor indisponível' } })
@@ -230,16 +233,17 @@ async function conversation(browser, engine) {
       assert.equal(await opener.evaluate(el => document.activeElement === el), true)
     }
     await page.getByRole('button', { name: 'Unrestricted' }).click()
+    await page.getByRole('combobox', { name: 'Modelo local' }).waitFor()
     test.setBackend('waiting')
     await input.fill('Olá')
     await send.click()
-    await page.getByText('Aguardando o PC e o Gemma ficarem prontos…').waitFor()
+    await page.getByText('Preparando modelo local…').waitFor()
     await input.fill('Rascunho durante a espera')
     assert.equal(await send.isDisabled(), true)
     await page.getByRole('button', { name: 'Alterar tema' }).click()
     assert.equal(await page.locator('html').getAttribute('data-theme'), 'light')
-    await verifyGeometry(page, engine + ' iniciando Gemma')
-    await capture(page, engine + '-gemma')
+    await verifyGeometry(page, engine + ' carregando modelo local')
+    await capture(page, engine + '-modelo-local')
     test.releaseLocal()
     await page.getByText('Pensando...', { exact: true }).waitFor()
     await capture(page, engine + '-llm')
@@ -318,6 +322,10 @@ async function themeRoutes(browser, engine) {
       assert.equal(await test.page.locator('main').getAttribute('data-tab'), 'assistente')
       for (const tab of routes) {
         await test.open(tab)
+        if (tab === 'assistente') {
+          await test.page.getByRole('button', { name: 'Unrestricted' }).click()
+          await test.page.getByRole('combobox', { name: 'Modelo local' }).waitFor()
+        }
         await verifyGeometry(test.page, `${engine} ${label} ${tab}`)
         await capture(test.page, `${engine}-390-${tab}-${label.toLowerCase()}`)
       }
@@ -404,6 +412,10 @@ try {
           for (const tab of routes) {
             await test.open(tab)
             assert.equal(await test.page.locator('main.scroll').getAttribute('data-tab'), tab)
+            if (tab === 'assistente') {
+              await test.page.getByRole('button', { name: 'Unrestricted' }).click()
+              await test.page.getByRole('combobox', { name: 'Modelo local' }).waitFor()
+            }
             await verifyGeometry(test.page, `${engine} ${width} ${tab}`)
             await capture(test.page, `${engine}-${width}-${tab}`)
           }

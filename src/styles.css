@@ -2263,6 +2263,13 @@ html[data-keyboard="open"] .assistant-iris-controls {
   font-size: var(--font-small);
   flex: 1 1 140px;
 }
+.assistant-local-model {
+  flex: 1 1 120px;
+  width: 0;
+  padding-inline-start: var(--space-2);
+  border-radius: var(--radius-sm);
+  background-color: var(--surface);
+}
 .assistant-composer-wrap {
   position: relative;
   flex: 0 0 auto;

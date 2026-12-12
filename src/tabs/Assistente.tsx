@@ -15,13 +15,16 @@ import {
   confirmCalendarCard,
   containsSensitiveFinancialMessage,
   DEFAULT_PERSONAS,
+  fetchAssistantLocalModels,
   fetchAssistantPersonas,
   getSelectedPersonaId,
   loadAssistantHistory,
+  loadAssistantLocalModel,
   saveAssistantHistory,
   sendAssistantTurn,
   setSelectedPersonaId,
   type AssistantDraft,
+  type AssistantLocalModel,
   type AssistantPersona,
   type CalendarCardItem,
   type ChatTurnMessage,
@@ -171,6 +174,7 @@ export function AssistantErrorBubble({
 
 export interface RunTextTurnParams {
   unrestricted?: boolean
+  localModel?: string
   text: string
   userMsg: ChatTurnMessage
   priorHistory: ChatTurnMessage[]
@@ -209,6 +213,7 @@ export async function runTextTurnWithGuard(params: RunTextTurnParams): Promise<b
     const reply = await sendFn(params.text, params.priorHistory, {
       userUid: params.activeUid,
       unrestricted: params.unrestricted === true,
+      localModel: params.localModel,
       personaId: params.personaId,
       temperature: params.temperature,
       onStatus: params.onStatus,
@@ -254,6 +259,47 @@ export default function Assistente() {
   const [input, setInput] = useState('')
   const [unrestricted, setUnrestricted] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [localModels, setLocalModels] = useState<AssistantLocalModel[]>([])
+  const [localModel, setLocalModel] = useState('')
+  const [localNotice, setLocalNotice] = useState('')
+  const [localError, setLocalError] = useState('')
+  const [localLoading, setLocalLoading] = useState(false)
+
+  useEffect(() => {
+    if (!unrestricted || !activeUid) return
+    const controller = new AbortController()
+    setLocalModels([])
+    setLocalError('')
+    setLocalNotice('Consultando modelos locais…')
+    void fetchAssistantLocalModels({ signal: controller.signal }).then((models) => {
+      if (controller.signal.aborted) return
+      setLocalModels(models)
+      setLocalModel((current) => models.some((model) => model.key === current) ? current :
+        (models.find((model) => model.loaded) ?? models[0])?.key ?? '')
+      setLocalNotice(models.length ? '' : 'Nenhum modelo conversacional instalado no LM Studio.')
+    }).catch((error: Error) => {
+      if (controller.signal.aborted) return
+      setLocalNotice('')
+      setLocalError(error.message)
+    })
+    return () => controller.abort()
+  }, [unrestricted, activeUid])
+
+  async function changeLocalModel(key: string) {
+    setLocalModel(key)
+    setLocalLoading(true)
+    setLocalError('')
+    try {
+      await loadAssistantLocalModel(key, { onStatus: setLocalNotice })
+      setLocalNotice('')
+    } catch (error) {
+      setLocalNotice('')
+      setLocalError(error instanceof Error ? error.message : 'Falha ao carregar o modelo.')
+    } finally {
+      setLocalLoading(false)
+    }
+  }
+
   const [loadingStatus, setLoadingStatus] = useState('Pensando...')
   const [pendingUserMsg, setPendingUserMsg] = useState<ChatTurnMessage | null>(null)
   const [failedTurn, setFailedTurn] = useState<AssistantFailedTurn | null>(null)
@@ -853,7 +899,7 @@ export default function Assistente() {
     isRetry = false,
     irisSignal?: AbortSignal,
   ): Promise<ChatTurnMessage | null> => {
-    if (inFlightRef.current || busy) return null
+    if (inFlightRef.current || busy || localLoading) return null
     let replyMessage: ChatTurnMessage | null = null
     await runTextTurnWithGuard({
       text,
@@ -861,6 +907,7 @@ export default function Assistente() {
       priorHistory,
       activeUid,
       unrestricted: userMsg.unrestricted ?? unrestricted,
+      localModel,
       personaId: isOwner ? activePersona.id : undefined,
       temperature: isOwner ? activePersona.temperatura : undefined,
       isRetry,
@@ -897,7 +944,7 @@ export default function Assistente() {
   }
 
   const handleSend = async (promptText?: string, irisSignal?: AbortSignal): Promise<ChatTurnMessage | null> => {
-    if (inFlightRef.current || busy || (irisSession.current && !irisSignal)) return null
+    if (inFlightRef.current || busy || localLoading || (unrestricted && !localModels.length) || (irisSession.current && !irisSignal)) return null
     const text = (promptText ?? input).trim()
     if (!text) return null
     setErr('')
@@ -1479,8 +1526,8 @@ export default function Assistente() {
               type="button"
               className="assistant-mode-toggle"
               aria-pressed={unrestricted}
-              aria-describedby="assistant-mode-description"
-              disabled={busy || voiceState !== 'idle' || Boolean(irisStatus || selectedPhoto || selectedVideo)}
+              aria-describedby={unrestricted && localModels.length ? undefined : 'assistant-mode-description'}
+              disabled={busy || localLoading || voiceState !== 'idle' || Boolean(irisStatus || selectedPhoto || selectedVideo)}
               onClick={() => {
                 setUnrestricted((active) => !active)
                 setMediaMenuOpen(false)
@@ -1489,10 +1536,17 @@ export default function Assistente() {
             >
               Unrestricted{unrestricted ? ' · ativo' : ''}
             </button>
-            <span id="assistant-mode-description" role="status">
-              {unrestricted ? 'LLM local ativo · sem fallback para nuvem' : 'Nuvem · Groq'}
-            </span>
+            {unrestricted && localModels.length > 0 ? (
+              <select aria-label="Modelo local" className="assistant-local-model" value={localModel}
+                disabled={busy || localLoading} onChange={(event) => void changeLocalModel(event.target.value)}>
+                {localModels.map((model) => <option key={model.key} value={model.key}>{model.name}</option>)}
+              </select>
+            ) : (
+              <span id="assistant-mode-description" role="status">{unrestricted ? 'LM Studio local' : 'Nuvem · Groq'}</span>
+            )}
           </div>
+          {unrestricted && localNotice && <div className="assistant-status" role="status">{localNotice}</div>}
+          {unrestricted && localError && <div className="assistant-status assistant-error" role="alert">{localError}</div>}
           {statusNotice && (
             <div className="assistant-status" role="status">
               <span className={err ? 'assistant-error' : undefined}>{statusNotice}</span>
@@ -1666,7 +1720,7 @@ export default function Assistente() {
                     type="button"
                     className="assistant-send-button"
                     aria-label="Enviar mensagem"
-                    disabled={!canUse || busy}
+                    disabled={!canUse || busy || localLoading || (unrestricted && !localModels.length)}
                     onClick={() => {
                       if (selectedPhoto) void handleSendPhoto()
                       else if (selectedVideo) void handleSendVideo()

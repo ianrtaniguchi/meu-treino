@@ -2264,6 +2264,7 @@ export function extractFinalAssistantContent(message: {
 
 export interface SendAssistantOptions {
   unrestricted?: boolean
+  localModel?: string
   fetcher?: typeof fetch
   getToken?: () => Promise<string | null>
   workerUrl?: string
@@ -2436,6 +2437,74 @@ function mapHttpError(status: number, serverError?: string): string {
   return `error: falha no assistente (HTTP ${status}). Tente novamente em instantes.`
 }
 
+export interface AssistantLocalModel {
+  key: string
+  name: string
+  loaded: boolean
+}
+
+async function requestLocalModelWorker(
+  endpoint: string,
+  options: SendAssistantOptions,
+  key?: string,
+): Promise<Response> {
+  const token = await (options.getToken ?? defaultGetIdToken)()
+  if (!token) throw new Error(mapHttpError(401))
+  const baseUrl = (options.workerUrl ?? ASSISTANT_WORKER_URL).replace(/\/+$/, '')
+  const timeout = AbortSignal.timeout(key ? 120_000 : 10_000)
+  const response = await (options.fetcher ?? fetch)(`${baseUrl}/chat/${endpoint}`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: key ? JSON.stringify({ key }) : undefined,
+    signal: options.signal ? AbortSignal.any([options.signal, timeout]) : timeout,
+  })
+  if (!response.ok) {
+    const body = await response.json().catch(() => null)
+    throw new Error(mapHttpError(response.status, body?.error))
+  }
+  return response
+}
+
+export async function fetchAssistantLocalModels(options: SendAssistantOptions = {}): Promise<AssistantLocalModel[]> {
+  const response = await requestLocalModelWorker('local-ready', options)
+  const payload = await response.json() as { models: AssistantLocalModel[] }
+  if (!Array.isArray(payload.models)) throw new Error('O Worker não retornou o catálogo de modelos locais.')
+  return payload.models
+}
+
+export async function loadAssistantLocalModel(key: string, options: SendAssistantOptions = {}) {
+  options.onStatus?.('Preparando modelo local…')
+  const response = await requestLocalModelWorker('local-load', options, key)
+  if (!response.body) throw new Error('O servidor local não retornou o progresso.')
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
+  let buffer = ''
+  let lastPercent = -1
+  try {
+    while (true) {
+      const chunk = await reader.read()
+      if (chunk.done) break
+      const lines = (buffer + chunk.value).split('\n')
+      buffer = lines.pop() ?? ''
+      for (const line of lines) {
+        if (!line.trim()) continue
+        const event = JSON.parse(line) as { progress?: number; loaded?: boolean; error?: string }
+        if (event.error) throw new Error(event.error)
+        if (event.loaded) return
+        if (typeof event.progress === 'number') {
+          const percent = Math.floor(event.progress * 100)
+          if (percent !== lastPercent) {
+            options.onStatus?.(`Carregando modelo local… ${percent}%`)
+            lastPercent = percent
+          }
+        }
+      }
+    }
+    throw new Error('O carregamento do modelo local foi interrompido.')
+  } finally {
+    await reader.cancel().catch(() => undefined)
+  }
+}
+
 export async function sendAssistantTurn(
   userText: string,
   priorHistory: ChatTurnMessage[],
@@ -2476,7 +2545,7 @@ export async function sendAssistantTurn(
   ]
   const activeTools = getAssistantToolsForUser(options.userUid)
 
-  const timeoutMs = options.timeoutMs ?? DEFAULT_ASSISTANT_TIMEOUT_MS
+  const timeoutMs = options.timeoutMs ?? (options.unrestricted ? 120_000 : DEFAULT_ASSISTANT_TIMEOUT_MS)
   const dataSentLabels: string[] = ['mensagem da conversa']
   const collectedDrafts: AssistantDraft[] = []
   const collectedCalendarCards: CalendarCardItem[] = []
@@ -2501,26 +2570,15 @@ export async function sendAssistantTurn(
   })
 
   options.signal?.throwIfAborted()
+  let localModel = options.localModel
   if (options.unrestricted) {
-    options.onStatus?.('Aguardando o PC e o Gemma ficarem prontos…')
-    const deadline = Date.now() + 180_000
-    let ready = false
-    while (Date.now() < deadline && !ready) {
-      options.signal?.throwIfAborted()
-      const response = await fetchWorkerWithTimeout(fetcher, `${baseUrl}/chat/local-ready`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
-        signal: options.signal,
-      }, 5000, 'Não foi possível verificar o servidor local.').catch(() => null)
-      if (response?.status === 401 || response?.status === 403) {
-        throw new Error(mapHttpError(response.status))
-      }
-      const status = response?.ok ? await response.json().catch(() => null) : null
-      ready = status?.ready === true
-      if (!ready) await new Promise<void>((resolve) => setTimeout(resolve, 3000))
+    const localOptions = { ...options, getToken: async () => token }
+    if (!localModel) {
+      const models = await fetchAssistantLocalModels(localOptions)
+      localModel = (models.find((model) => model.loaded) ?? models[0])?.key
     }
-    options.signal?.throwIfAborted()
-    if (!ready) throw new Error('O modo Unrestricted ainda está indisponível. Confira o PC e tente novamente. Sua mensagem não foi enviada ao Groq.')
+    if (!localModel) throw new Error('Nenhum modelo conversacional instalado no LM Studio.')
+    await loadAssistantLocalModel(localModel, localOptions)
   }
   options.onStatus?.('Pensando...')
 
@@ -2546,6 +2604,7 @@ export async function sendAssistantTurn(
           temperature: options.temperature ?? 0.3,
           max_tokens: 2048,
           unrestricted: options.unrestricted === true,
+          ...(options.unrestricted && localModel ? { local_model: localModel } : {}),
           ...(options.personaId ? { persona_id: options.personaId } : {}),
         }),
         signal: options.signal,
@@ -2661,6 +2720,7 @@ export async function sendAssistantTurn(
         temperature: options.temperature ?? 0.3,
         max_tokens: 2048,
         unrestricted: options.unrestricted === true,
+        ...(options.unrestricted && localModel ? { local_model: localModel } : {}),
         ...(options.personaId ? { persona_id: options.personaId } : {}),
       }),
       signal: options.signal,

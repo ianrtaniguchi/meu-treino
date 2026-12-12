@@ -1,3 +1,4 @@
+import { LocalModels } from '../src/local-models'
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { notifyDiscordHealthWebhook } from '../src/ifes'
 import {
@@ -1157,6 +1158,9 @@ describe('Cloudflare Worker Proxy (/chat)', () => {
       })
       const timeoutSpy = vi.spyOn(AbortSignal, 'timeout')
       const fetcher: typeof fetch = async (input, init) => {
+        if (String(input).endsWith('/api/v1/models')) {
+          return Response.json({ models: [{ type: 'llm', key: 'installed-model', loaded_instances: [{ id: 'active-instance' }] }] })
+        }
         if (String(input) !== 'https://llm.taniguchi.dev/v1/chat/completions') {
           return cloudFetcher(input, init)
         }
@@ -1168,6 +1172,11 @@ describe('Cloudflare Worker Proxy (/chat)', () => {
         if (scenario === 'invalid-json') return new Response('<html>Access login</html>')
         return Response.json({ choices: [{ message: { role: 'assistant', content: 'local', reasoning: 'private' } }] })
       }
+      const local = new LocalModels({
+        waitUntil() {},
+        storage: { async get() { return undefined }, async put() {}, async delete() { return true }, async setAlarm() {} },
+      }, env, fetcher)
+      env.LOCAL_MODELS = { idFromName: (name) => name, get: () => local }
       try {
         const token = await signTestJwt({
           iss: `https://securetoken.google.com/${PROJECT_ID}`, aud: PROJECT_ID,
@@ -1195,10 +1204,10 @@ describe('Cloudflare Worker Proxy (/chat)', () => {
           expect(headers.get('CF-Access-Client-Secret')).toBe('local-client-secret')
           expect(headers.get('Content-Type')).toBe('application/json')
           expect(localInit?.signal).toBeInstanceOf(AbortSignal)
-          expect(timeoutSpy).toHaveBeenCalledWith(20000)
+          expect(timeoutSpy).toHaveBeenCalledWith(60000)
           const payload = JSON.parse(String(localInit?.body))
           expect(payload).toMatchObject({
-            model: 'gemma-4-12b-heretic-abliterated',
+            model: 'active-instance',
             temperature: 0.3, stream: false, tool_choice: 'none',
           })
           expect(payload.messages).toContainEqual({ role: 'user', content: 'Oi' })

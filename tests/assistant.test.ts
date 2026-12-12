@@ -64,6 +64,15 @@ function listFilesRecursive(dir: string): string[] {
   return out
 }
 
+function mockLocalModelRequest(url: RequestInfo | URL) {
+  if (String(url).endsWith('/chat/local-ready')) {
+    return Response.json({ ready: true, models: [{ key: 'installed-model', name: 'Modelo de teste', loaded: false }] })
+  }
+  if (String(url).endsWith('/chat/local-load')) {
+    return new Response('{"progress":0.5}\n{"loaded":true}\n')
+  }
+}
+
 describe('Assistente de IA no App (ferramentas, rascunhos, privacidade e isolamento)', () => {
   beforeEach(async () => {
     await resetDb()
@@ -78,7 +87,8 @@ describe('Assistente de IA no App (ferramentas, rascunhos, privacidade e isolame
       unrestricted,
       getToken: async () => 'test-token',
       fetcher: async (url, init) => {
-        if (String(url).endsWith('/chat/local-ready')) return Response.json({ ready: true })
+        const local = mockLocalModelRequest(url)
+        if (local) return local
         requests.push(JSON.parse(String(init?.body)))
         return Response.json({ choices: [{ message: { content: 'Resposta' } }] })
       },
@@ -95,7 +105,8 @@ describe('Assistente de IA no App (ferramentas, rascunhos, privacidade e isolame
       unrestricted: true,
       getToken: async () => 'test-token',
       fetcher: async (url, init) => {
-        if (String(url).endsWith('/chat/local-ready')) return Response.json({ ready: true })
+        const local = mockLocalModelRequest(url)
+        if (local) return local
         const body = JSON.parse(String(init?.body))
         requests.push(body)
         return Response.json({ choices: [{ message: body.tool_choice === 'none'
@@ -105,7 +116,7 @@ describe('Assistente de IA no App (ferramentas, rascunhos, privacidade e isolame
       },
     })
     expect(requests).toHaveLength(7)
-    expect(requests.every((r) => r.unrestricted === true)).toBe(true)
+    expect(requests.every((r) => r.unrestricted === true && r.local_model === 'installed-model')).toBe(true)
     expect(requests[6].tool_choice).toBe('none')
   })
 
@@ -121,7 +132,7 @@ describe('Assistente de IA no App (ferramentas, rascunhos, privacidade e isolame
       saveHistory: async () => {},
       sendTurn: (text, history, options) => sendAssistantTurn(text, history, {
         ...options, getToken: async () => 'test-token',
-        fetcher: async (url) => String(url).endsWith('/chat/local-ready') ? Response.json({ ready: true }) : Response.json({ error: 'O modo Unrestricted está offline ou indisponível no momento.' }, { status: 503 }),
+        fetcher: async (url) => mockLocalModelRequest(url) ?? Response.json({ error: 'O modo Unrestricted está offline ou indisponível no momento.' }, { status: 503 }),
       }),
     })
     expect(ok).toBe(false)

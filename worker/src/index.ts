@@ -1,3 +1,4 @@
+import type { LocalModelsNamespace } from './local-models'
 import { generateGeminiJson, type GeminiRequest } from './gemini'
 import {
   ASSISTANT_PHOTO_SCHEMA,
@@ -96,6 +97,7 @@ export interface KVNamespaceLike {
 
 export interface Env {
   /** Service token do Cloudflare Access para o servidor LLM local. */
+  LOCAL_MODELS?: LocalModelsNamespace
   CF_ACCESS_CLIENT_ID?: string
   CF_ACCESS_CLIENT_SECRET?: string
   /** Secret para o chat e a transcrição no Groq. */
@@ -281,6 +283,7 @@ const ALLOWED_TOP_FIELDS = new Set([
   'max_tokens',
   'stream',
   'unrestricted',
+  'local_model',
   'calendar_action',
   'reminder_action',
   'agent_action',
@@ -1046,6 +1049,7 @@ interface ValidatedClientFields {
   max_tokens: number
   stream?: boolean
   unrestricted?: boolean
+  local_model?: string
   calendar_action?: {
     tool: string
     args: Record<string, unknown>
@@ -1182,6 +1186,12 @@ function validateClientPayload(raw: unknown): ValidatedClientFields {
     out.tool_choice = obj.tool_choice
   }
 
+  if (obj.local_model !== undefined) {
+    if (typeof obj.local_model !== 'string' || !obj.local_model.trim() || obj.local_model.length > 512) {
+      throw new Error('Modelo local inválido.')
+    }
+    out.local_model = obj.local_model
+  }
   if (obj.unrestricted !== undefined) {
     if (typeof obj.unrestricted !== 'boolean') {
       throw new Error('Campo "unrestricted" deve ser booleano.')
@@ -3029,7 +3039,7 @@ export async function handleRequest(
   const isZernioAccounts = url.pathname === '/zernio/accounts'
   const isZernioPosts = url.pathname === '/zernio/posts'
   if (
-    url.pathname !== '/chat' && url.pathname !== '/chat/local-ready' &&
+    url.pathname !== '/chat' && url.pathname !== '/chat/local-ready' && url.pathname !== '/chat/local-load' &&
     !isAnalyzeMeal &&
     !isAnalyzeFacultySchedule &&
     !isAnalyzeAssistantPhoto &&
@@ -3147,29 +3157,30 @@ export async function handleRequest(
     return jsonResponse(401, { error: 'error: autenticação de usuário necessária.' }, responseOrigin)
   }
 
-  if (url.pathname === '/chat/local-ready') {
-    let ready = false
-    if (env.CF_ACCESS_CLIENT_ID && env.CF_ACCESS_CLIENT_SECRET) {
-      try {
-        const response = await fetcher('https://llm.taniguchi.dev/api/v1/models', {
-          headers: {
-            'CF-Access-Client-Id': env.CF_ACCESS_CLIENT_ID,
-            'CF-Access-Client-Secret': env.CF_ACCESS_CLIENT_SECRET,
-          },
-          redirect: 'error',
-          signal: AbortSignal.timeout(3000),
-        })
-        if (response.ok) {
-          const data = await response.json() as { models?: Array<{ loaded_instances?: Array<{ id?: string }> }> }
-          ready = data.models?.some((model) => model.loaded_instances?.some(
-            (instance) => instance.id === 'gemma-4-12b-heretic-abliterated',
-          )) ?? false
-        }
-      } catch {
-        // O PC ainda pode estar inicializando.
-      }
+  const localModels = env.LOCAL_MODELS
+  const localRequest = (path: string, body?: object) => localModels!
+    .get(localModels!.idFromName('local-origin'))
+    .fetch(new Request('https://local-models.internal' + path, {
+      method: body ? 'POST' : 'GET',
+      body: body ? JSON.stringify(body) : undefined,
+    }))
+
+  if (url.pathname === '/chat/local-ready' || url.pathname === '/chat/local-load') {
+    if (!localModels) return jsonResponse(503, { error: 'Gerenciamento de modelos locais indisponível.' }, origin)
+    const loading = url.pathname === '/chat/local-load'
+    const payload = loading ? await request.json().catch(() => null) as { key?: unknown } | null : null
+    if (loading && (typeof payload?.key !== 'string' || !payload.key.trim() || payload.key.length > 512)) {
+      return jsonResponse(400, { error: 'Modelo local inválido.' }, origin)
     }
-    return jsonResponse(200, { ready }, origin)
+    try {
+      const result = await localRequest(loading ? '/load' : '/models', loading ? { key: payload?.key } : undefined)
+      const headers = new Headers(buildCorsHeaders(origin))
+      headers.set('Content-Type', result.headers.get('Content-Type') ?? 'application/json')
+      headers.set('Cache-Control', 'no-store')
+      return new Response(result.body, { status: result.status, headers })
+    } catch {
+      return jsonResponse(503, { error: 'Gerenciamento de modelos locais indisponível.' }, origin)
+    }
   }
 
   if (isMoodleToken) {
@@ -3632,7 +3643,7 @@ export async function handleRequest(
     error: 'O modo Unrestricted está offline ou indisponível no momento. Confira se o PC, o servidor LLM e o túnel estão ligados e tente novamente. Sua mensagem não foi enviada ao Groq.',
   }, origin)
   const unrestricted = validatedFields.unrestricted === true
-  if (unrestricted && (!env.CF_ACCESS_CLIENT_ID || !env.CF_ACCESS_CLIENT_SECRET)) {
+  if (unrestricted && !localModels) {
     return unrestrictedUnavailable()
   }
 
@@ -3709,34 +3720,28 @@ export async function handleRequest(
   const callChatWithFallback = async (
     fields: ValidatedClientFields,
   ): Promise<{ ok: true; data: Record<string, unknown> } | { ok: false; response: Response }> => {
-    if (unrestricted && env.CF_ACCESS_CLIENT_ID && env.CF_ACCESS_CLIENT_SECRET) {
+    if (unrestricted) {
       try {
-        const localRes = await fetcher('https://llm.taniguchi.dev/v1/chat/completions', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'CF-Access-Client-Id': env.CF_ACCESS_CLIENT_ID,
-            'CF-Access-Client-Secret': env.CF_ACCESS_CLIENT_SECRET,
-          },
-          body: JSON.stringify(buildGroqBody(fields, 'gemma-4-12b-heretic-abliterated')),
-          signal: AbortSignal.timeout(20000),
-          redirect: 'manual',
+        const localRes = await localRequest('/chat', {
+          key: validatedFields.local_model,
+          fields: buildGroqBody(fields, ''),
         })
-        if (localRes.ok) {
-          const data = (await localRes.json()) as Record<string, unknown>
-          // Respostas inválidas ou truncadas também seguem para a recuperação em nuvem.
-          if (Array.isArray(data?.choices) && data.choices[0]?.message &&
-              data.choices[0].finish_reason !== 'length') {
-            console.info(JSON.stringify({ event: 'chat_provider', provider: 'local', status: localRes.status, model: 'gemma-4-12b-heretic-abliterated' }))
-            return { ok: true, data }
-          }
-          console.warn(JSON.stringify({ event: 'chat_local_unavailable', reason: 'invalid_or_truncated_response' }))
-        } else {
-          console.warn(JSON.stringify({ event: 'chat_local_unavailable', reason: 'http_error', status: localRes.status }))
-          await localRes.body?.cancel()
+        const data = await localRes.json() as Record<string, unknown>
+        if (localRes.ok && Array.isArray(data.choices) && data.choices[0]?.message &&
+            data.choices[0].finish_reason !== 'length') {
+          console.info(JSON.stringify({ event: 'chat_provider', provider: 'local', status: localRes.status }))
+          return { ok: true, data }
         }
-      } catch (error) {
-        console.warn(JSON.stringify({ event: 'chat_local_unavailable', reason: error instanceof DOMException && error.name === 'TimeoutError' ? 'timeout' : 'network_or_response_error' }))
+        console.warn(JSON.stringify({ event: 'chat_local_unavailable', status: localRes.status,
+          reason: localRes.ok ? 'invalid_or_truncated_response' : 'model_request_failed' }))
+        if (!localRes.ok && typeof data.error === 'string') {
+          return { ok: false, response: jsonResponse(localRes.status, {
+            code: 'unrestricted_unavailable',
+            error: 'Unrestricted · ' + data.error,
+          }, origin) }
+        }
+      } catch {
+        console.warn(JSON.stringify({ event: 'chat_local_unavailable', reason: 'network_or_response_error' }))
       }
       return { ok: false, response: unrestrictedUnavailable() }
     }
