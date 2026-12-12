@@ -1,6 +1,6 @@
-import { OWNER_UID } from '../../src/assistantConfig'
+import { router } from 'expo-router'
 import { getMainNavTabsSettingKey, normalizeMainNavTabs } from '../../src/lib/navigation'
-import { getRows } from './store'
+import { deviceValue, getRows, setDeviceValue } from './store'
 
 export const tabLabels = {
   hoje: 'Hoje', treino: 'Treino', dieta: 'Dieta', corpo: 'Corpo', noticias: 'Notícias',
@@ -16,6 +16,23 @@ export function getNav(uid?: string) {
   return normalizeMainNavTabs(saved?.value, uid)
 }
 
-export function privateTab(tab: Tab, uid?: string) {
-  return (tab === 'gastos' || tab === 'faculdade' || tab === 'noticias') && uid !== OWNER_UID
+export function getStartTab(): 'hoje' | 'assistente' {
+  const preference = deviceValue<string>('startTab', 'hoje')
+  return preference === 'assistente' || preference === 'assistant' ? 'assistente' : 'hoje'
+}
+
+export function saveStartTab(tab: ReturnType<typeof getStartTab>) {
+  setDeviceValue('startTab', tab)
+}
+
+export function rootTab(tab?: string) {
+  return tab === 'hoje' || tab === 'assistente' || tab === 'config' ? tab : undefined
+}
+
+export function navigateTab(tab: Tab) {
+  if (tab === 'hoje' || tab === 'assistente' || tab === 'config') {
+    router.navigate({ pathname: '/', params: { tab } })
+  } else {
+    router.navigate({ pathname: '/module/[name]', params: { name: tab } })
+  }
 }

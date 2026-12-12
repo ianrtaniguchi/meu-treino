@@ -7,7 +7,7 @@ import { setPin, Unlock } from './security'
 import { exportBackup, pickBackup } from './backup'
 import { router } from 'expo-router'
 import { getAllowedMainNavTabs, getMainNavTabsSettingKey, type MainNavTab } from '../../src/lib/navigation'
-import { getNav, tabLabels } from './nav'
+import { getNav, getStartTab, saveStartTab, tabLabels } from './nav'
 
 export function Account() {
   const { ready, user, syncing, error, guestCount } = useAccount()
@@ -40,7 +40,7 @@ export function Account() {
     setDeviceValue('lockEnabled', false)
     setProtect(false)
   }} />
-  return <Page title="Configurações">
+  return <Page title="Configurações" width="settings">
     <Card>
       <Label size={21}>Conta e sincronização</Label>
       {!ready ? <Label muted>Carregando conta…</Label> : user ? <>
@@ -69,9 +69,9 @@ export function Account() {
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
         {(['Obsidian', 'Editorial', 'Quartzo'] as const).map(theme => <Action key={theme} label={theme} primary={theme === c.name} onPress={() => setTheme(theme)} />)}
       </View>
-      <Action label={deviceValue('startTab', 'assistant') === 'assistant' ? 'Abrir em Hoje' : 'Abrir no Assistente'}
+      <Action label={getStartTab() === 'assistente' ? 'Abrir em Hoje' : 'Abrir no Assistente'}
         onPress={() => {
-          setDeviceValue('startTab', deviceValue('startTab', 'assistant') === 'assistant' ? 'home' : 'assistant')
+          saveStartTab(getStartTab() === 'assistente' ? 'hoje' : 'assistente')
         }} />
     </Card>
     <Card>

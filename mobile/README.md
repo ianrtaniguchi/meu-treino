@@ -1,6 +1,8 @@
 # Meu Treino para iOS
 
-O app usa Expo Router, SQLite e o projeto Firebase já usado pelo Meu Treino. O bundle identifier é `dev.taniguchi.meutreino`. A tela inicial padrão é o Assistente.
+O app usa Expo Router, SQLite e o projeto Firebase já usado pelo Meu Treino. O bundle identifier é `dev.taniguchi.meutreino`. A tela inicial padrão é Hoje. O Assistente pode ser escolhido em Configurações.
+
+Os tokens de cores, medidas e movimento são gerados por `node mobile/scripts/generate-theme.mjs` a partir de `src/styles/tokens.css`. As fontes locais em `mobile/assets/fonts` são instâncias TTF latinas dos mesmos pacotes Fontsource usados no PWA. Newsreader usa a variante Standard. Veja as licenças OFL junto às fontes.
 
 ## Build e instalação
 

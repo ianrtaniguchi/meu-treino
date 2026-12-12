@@ -7,19 +7,17 @@ import { getRevision, getRows, setSetting, subscribeStore } from './store'
 import { workerRequest } from './nativeWorker'
 import { Action, Card, Label, Page } from './ui'
 
-export function News() {
-  useSyncExternalStore(subscribeStore, getRevision)
+export function useNews(enabled: boolean) {
   const [items, setItems] = useState<IfesNoticia[]>([])
   const [readState, setReadState] = useState('Carregando notícias…')
-  const [collector, setCollector] = useState('')
-  const setting = getRows<{ key: string; value: string[] }>('settings').find(row => row.key === 'ifesReadIds')
-  const ids = new Set(Array.isArray(setting?.value) ? setting.value : [])
   const request = useMemo(() => query(collection(firestore, 'ifesNoticias'), orderBy('publishedAt', 'desc'), limit(50)), [])
-  useEffect(() => onSnapshot(request, result => {
+  useEffect(() => {
+    if (!enabled) { setItems([]); return }
+    return onSnapshot(request, result => {
     setItems(result.docs.map(doc => ({ ...doc.data(), id: doc.id }) as IfesNoticia))
     setReadState(result.empty ? 'Nenhuma notícia disponível.' : '')
-  }, () => setReadState('O feed do IFES está indisponível.')), [request])
-  const mark = (list: string[]) => setSetting('ifesReadIds', [...new Set([...ids, ...list])])
+      }, () => setReadState('O feed do IFES está indisponível.'))
+  }, [enabled, request])
   async function refresh() {
     setReadState('Atualizando notícias…')
     try {
@@ -28,6 +26,16 @@ export function News() {
       setReadState(result.empty ? 'Nenhuma notícia disponível.' : '')
     } catch { setReadState('Não foi possível atualizar as notícias.') }
   }
+  return { items: enabled ? items : [], readState, refresh }
+}
+
+export function News() {
+  useSyncExternalStore(subscribeStore, getRevision)
+  const { items, readState, refresh } = useNews(true)
+  const [collector, setCollector] = useState('')
+  const setting = getRows<{ key: string; value: string[] }>('settings').find(row => row.key === 'ifesReadIds')
+  const ids = new Set(Array.isArray(setting?.value) ? setting.value : [])
+  const mark = (list: string[]) => setSetting('ifesReadIds', [...new Set([...ids, ...list])])
   return <Page title="Notícias do IFES">
     <Label muted>Campus Vitória · {items.filter(item => !ids.has(item.id)).length} não lidas</Label>
     <Action label="Atualizar feed" onPress={() => void refresh()} />

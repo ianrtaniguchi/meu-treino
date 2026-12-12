@@ -1,5 +1,5 @@
-import { Stack } from 'expo-router'
-import { useState, useSyncExternalStore } from 'react'
+import { useFocusEffect } from 'expo-router'
+import { useCallback, useState, useSyncExternalStore } from 'react'
 import { Alert } from 'react-native'
 import { OWNER_UID } from '../../src/assistantConfig'
 import { Action, Card, Label, Page } from './ui'
@@ -26,6 +26,7 @@ export function ModuleScreen({ name }: { name: string }) {
   const { ready, user } = useAccount()
   useSyncExternalStore(subscribeStore, getRevision)
   const [unlocked, setUnlocked] = useState(false)
+  useFocusEffect(useCallback(() => () => setUnlocked(false), [user?.uid]))
   if (!Object.prototype.hasOwnProperty.call(modules, name)) return <Page title="Meu Treino"><Label>Seção indisponível.</Label></Page>
   const { title, Screen } = modules[name as keyof typeof modules]
   const restricted = name === 'faculdade' || name === 'noticias' || name === 'gastos'
@@ -35,10 +36,7 @@ export function ModuleScreen({ name }: { name: string }) {
   if (name === 'gastos' && !unlocked) return deviceValue('lockEnabled', false)
     ? <Unlock title="Gastos" onUnlock={() => setUnlocked(true)} />
     : <Page title={title}><Label>Ative a proteção do app em Configurações para abrir Gastos.</Label></Page>
-  return <>
-    <Stack.Screen options={{ title }} />
-    <Screen />
-  </>
+  return <Screen />
 }
 
 function Snapshots() {
