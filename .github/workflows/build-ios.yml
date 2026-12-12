@@ -1,0 +1,75 @@
+name: Build iOS for SideStore
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [codex/meu-treino-ios]
+    paths:
+      - 'mobile/**'
+      - '.github/workflows/build-ios.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ipa:
+    runs-on: macos-26
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: mobile
+    env:
+      EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID: ${{ vars.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID }}
+      EXPO_PUBLIC_ASSISTANT_WORKER_URL: ${{ vars.EXPO_PUBLIC_ASSISTANT_WORKER_URL }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - run: npm ci --prefix ..
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npx expo prebuild --clean --platform ios --no-install
+      - run: pod install --project-directory=ios
+      - name: Build iPhone release
+        run: |
+          set -o pipefail
+          workspace="$(find ios -maxdepth 1 -name '*.xcworkspace' -print -quit)"
+          scheme="$(basename "$workspace" .xcworkspace)"
+          xcodebuild -workspace "$workspace" -scheme "$scheme" -configuration Release -sdk iphoneos \
+            -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/ios-build" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO COMPILER_INDEX_STORE_ENABLE=NO build \
+            > "$RUNNER_TEMP/xcodebuild.log" 2>&1 || { tail -n 180 "$RUNNER_TEMP/xcodebuild.log"; exit 1; }
+      - name: Verify and package IPA
+        run: |
+          app="$(find "$RUNNER_TEMP/ios-build/Build/Products/Release-iphoneos" -maxdepth 1 -name '*.app' -print -quit)"
+          test -n "$app"
+          test -s "$app/main.jsbundle"
+          binary="$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$app/Info.plist")"
+          lipo -verify_arch arm64 "$app/$binary"
+          test ! -e "$app/embedded.mobileprovision"
+          mkdir -p "$RUNNER_TEMP/package/Payload"
+          ditto "$app" "$RUNNER_TEMP/package/Payload/MeuTreino.app"
+          cd "$RUNNER_TEMP/package"
+          zip -qry Meu-Treino-iOS.ipa Payload
+          shasum -a 256 Meu-Treino-iOS.ipa > Meu-Treino-iOS.ipa.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Meu-Treino-iOS
+          path: |
+            ${{ runner.temp }}/package/Meu-Treino-iOS.ipa
+            ${{ runner.temp }}/package/Meu-Treino-iOS.ipa.sha256
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: xcodebuild-log
+          path: ${{ runner.temp }}/xcodebuild.log
+          if-no-files-found: ignore
