@@ -6,6 +6,7 @@ import { OWNER_UID } from '../../src/assistantConfig'
 import { Action, Card, Label, Page } from './ui'
 import { deviceValue, getRevision, subscribeStore } from './store'
 import { firestore, useAccount } from './firebase'
+import { Faculty } from './Faculty'
 import { Expenses } from './Expenses'
 import { Body } from './Body'
 import { Nutrition } from './Nutrition'
@@ -52,6 +53,10 @@ export function ModuleScreen({ name }: { name: string }) {
     <Workout />
   </>
 
+  if (name === 'faculdade') return <>
+    <Stack.Screen options={{ title }} />
+    <Faculty />
+  </>
   if (name === 'gastos') return <>
     <Stack.Screen options={{ title }} />
     <Expenses />
@@ -74,7 +79,6 @@ export function ModuleScreen({ name }: { name: string }) {
 
   return <Page title={title}>
     <Stack.Screen options={{ title }} />
-    {name === 'faculdade' && <Label muted>Sincronização do cache disponível pela conta. A interface de Faculdade ainda está em implementação.</Label>}
     {name === 'onibus' && <Label muted>Mapa, linhas e horários aguardam a integração nativa com o Worker.</Label>}
     {name === 'noticias' && <>
       <Action label="Atualizar notícias" onPress={() => void refreshNews()} />
