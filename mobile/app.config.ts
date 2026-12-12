@@ -19,6 +19,7 @@ export default {
   plugins: [
     'expo-router',
     'expo-secure-store',
+    ['expo-speech-recognition', { microphonePermission: 'Usar o microfone para conversar com a Iris.', speechRecognitionPermission: 'Reconhecer o que você diz à Iris.' }],
     ['expo-local-authentication', { faceIDPermission: 'Usar o Face ID para desbloquear o Meu Treino.' }],
     ['expo-audio', { microphonePermission: 'Gravar sua mensagem para o Assistente.', enableBackgroundPlayback: false, enableBackgroundRecording: false }],
     ['expo-image-picker', { photosPermission: 'Anexar uma foto ao Assistente.', cameraPermission: 'Tirar uma foto para o Assistente.' }],

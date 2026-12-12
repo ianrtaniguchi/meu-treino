@@ -1,14 +1,18 @@
 import { router } from 'expo-router'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Alert, FlatList, Image, Pressable, StyleSheet, View } from 'react-native'
+import { Alert, AppState, FlatList, Image, Pressable, StyleSheet, View } from 'react-native'
 import { Ionicons } from '@expo/vector-icons'
 import { AudioModule, RecordingPresets, setAudioModeAsync, useAudioPlayer, useAudioRecorder, useAudioRecorderState } from 'expo-audio'
 import { File, Paths } from 'expo-file-system'
 import * as ImagePicker from 'expo-image-picker'
 import { impactAsync, ImpactFeedbackStyle } from 'expo-haptics'
 import { applyConfirmedDraft, clearAssistantHistory, confirmCalendarCard, containsSensitiveFinancialMessage, DEFAULT_PERSONAS,
-  loadAssistantHistory, saveAssistantHistory, sendAssistantTurn, type AssistantDraft, type ChatTurnMessage,
+  fetchAssistantLocalModels, loadAssistantHistory, saveAssistantHistory, sendAssistantTurn, type AssistantDraft, type ChatTurnMessage,
 } from '../../src/lib/assistant'
+import { nativePhoto, nativeSuggestions } from './assistantData'
+import { analyzeVideo } from './video'
+import { useIrisRecognition } from './iris'
+import { irisWakeCommand, runIrisConversation } from '../../src/lib/irisConversation'
 import { OWNER_UID } from '../../src/assistantConfig'
 import { useAccount } from './firebase'
 import { workerRequest, workerUrl } from './nativeWorker'
@@ -46,6 +50,11 @@ function Conversation({ onAccount }: { onAccount: () => void }) {
   const [retry, setRetry] = useState('')
   const [photo, setPhoto] = useState<ImagePicker.ImagePickerAsset | null>(null)
   const [loaded, setLoaded] = useState(false)
+  const [suggestions, setSuggestions] = useState(starters)
+  const [localModel, setLocalModel] = useState<string | undefined>()
+  const [irisStatus, setIrisStatus] = useState('')
+  const irisSession = useRef<AbortController | null>(null)
+  const listenForIris = useIrisRecognition()
   const [playing, setPlaying] = useState<string | null>(null)
   const active = useRef(true)
   const busy = useRef(false)
@@ -69,12 +78,31 @@ function Conversation({ onAccount }: { onAccount: () => void }) {
     return () => {
       keep = false
       active.current = false
+      irisSession.current?.abort()
       if (playingFile.current?.exists) playingFile.current.delete()
     }
   }, [user?.uid])
 
+  useEffect(() => {
+    let active = true
+    if (user) void nativeSuggestions(user.uid).then(next => {
+      if (active && next.length) setSuggestions(next)
+    }).catch(() => undefined)
+    const lifecycle = AppState.addEventListener('change', state => {
+      if (state === 'background') irisSession.current?.abort()
+    })
+    return () => { active = false; lifecycle.remove() }
+  }, [user])
+
   const scrollToEnd = useCallback(() => list.current?.scrollToEnd({ animated: true }), [])
   const sameAccount = () => active.current && getScope() === scope
+
+  const scopedFetch: typeof fetch = async (input, init) => {
+    if (!sameAccount()) throw new Error('A sessão mudou. Entre novamente para conversar.')
+    const response = await nativeChatFetch(input, init)
+    if (!sameAccount()) throw new Error('A sessão mudou. Entre novamente para conversar.')
+    return response
+  }
 
   async function persist(next: ChatTurnMessage[]) {
     if (!sameAccount()) return
@@ -86,7 +114,7 @@ function Conversation({ onAccount }: { onAccount: () => void }) {
     if (sameAccount()) setError(reason instanceof Error ? reason.message : String(reason))
   }
 
-  async function speak(message: ChatTurnMessage) {
+  async function speak(message: { id: string; content: string }, voice = selected.fish_voice_id) {
     if (playing === message.id) {
       player.pause()
       setPlaying(null)
@@ -96,7 +124,7 @@ function Conversation({ onAccount }: { onAccount: () => void }) {
     if (!token) throw new Error('Entre na sua conta para usar a voz do Assistente.')
     const response = await fetch(workerUrl + '/tts', {
       method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text: message.content.slice(0, 2500), voiceId: selected.fish_voice_id }),
+      body: JSON.stringify({ text: message.content.slice(0, 2500), voiceId: voice }),
     })
     if (!response.ok) throw new Error('A voz do Assistente está indisponível (' + response.status + ').')
     const bytes = new Uint8Array(await response.arrayBuffer())
@@ -106,6 +134,7 @@ function Conversation({ onAccount }: { onAccount: () => void }) {
     player.pause()
     const before = playingFile.current
     playingFile.current = audio
+    await setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true })
     player.replace(audio.uri)
     player.play()
     if (before?.exists) before.delete()
@@ -115,7 +144,8 @@ function Conversation({ onAccount }: { onAccount: () => void }) {
   async function send(value: string) {
     const text = value.trim()
     const attachment = photo
-    if (busy.current || !loaded || (!text && !attachment)) return
+    if (attachment && localModel) { setError('Selecione o modo Nuvem para analisar uma foto.'); return }
+    if (busy.current || irisSession.current || recording.isRecording || !loaded || (!text && !attachment)) return
     if (!user) { onAccount(); return }
     if (containsSensitiveFinancialMessage(text)) { setError('Não envie números de cartão, banco ou conta ao Assistente.'); return }
     if (attachment && text.length > 500) { setError('Envie até 500 caracteres junto da foto.'); return }
@@ -125,29 +155,26 @@ function Conversation({ onAccount }: { onAccount: () => void }) {
     setRetry('')
     setInput('')
     const prior = messages
-    const question: ChatTurnMessage = { id: uid(), role: 'user', content: text || 'Analise esta foto.', createdAt: Date.now() }
+    const question: ChatTurnMessage = { id: uid(), role: 'user', content: text || 'Analise esta foto.', unrestricted: Boolean(localModel), createdAt: Date.now() }
     setMessages([...prior, question])
     try {
       let reply: ChatTurnMessage
       if (attachment) {
-        const image = new File(attachment.uri)
-        if (image.size > 3_500_000) throw new Error('Escolha uma foto menor que 3,5 MB.')
-        const encoding = image.type === 'image/png' ? 'png' : 'jpeg'
-        const result = await workerRequest<{ reply?: string; content?: string; resposta?: string; drafts?: AssistantDraft[]; draft?: AssistantDraft }>(
-          '/analyze-assistant-photo', { image: 'data:image/' + encoding + ';base64,' + await image.base64(), text },
-        )
-        reply = { id: uid(), role: 'assistant', content: result.reply ?? result.content ?? result.resposta ?? 'Análise concluída.',
-          drafts: result.drafts ?? (result.draft ? [result.draft] : undefined), createdAt: Date.now() }
+        const analysis = attachment.type === 'video'
+          ? { content: await analyzeVideo(attachment.uri, text), dataSent: ['4 frames do vídeo'] }
+          : await nativePhoto(attachment, text, user.uid === OWNER_UID)
+        reply = { id: uid(), role: 'assistant', ...analysis, createdAt: Date.now() }
         setPhoto(null)
       } else {
         reply = await sendAssistantTurn(text, prior, {
           userUid: user.uid, workerUrl, personaId: persona, temperature: selected.temperatura,
-          fetcher: nativeChatFetch, getToken: () => user.getIdToken(), onStatus: setStatus,
+          unrestricted: Boolean(localModel), localModel,
+          fetcher: scopedFetch, getToken: () => user.getIdToken(), onStatus: setStatus,
         })
       }
       await persist([...prior, question, reply])
       await impactAsync(ImpactFeedbackStyle.Light)
-      if (deviceValue('autoTts', false)) await speak(reply).catch(fail)
+      if (!localModel && deviceValue('autoTts', false)) await speak(reply).catch(fail)
     } catch (reason) {
       if (sameAccount()) {
         setMessages(prior)
@@ -160,12 +187,92 @@ function Conversation({ onAccount }: { onAccount: () => void }) {
     }
   }
 
-  async function choosePhoto(camera: boolean) {
+  async function startIris(waitForName: boolean) {
+    if (irisSession.current) { irisSession.current.abort(); return }
+    if (!user || busy.current || localModel || recording.isRecording) return
+    const controller = new AbortController()
+    irisSession.current = controller
+    setError('')
+    setIrisStatus(waitForName ? 'Aguardando “Iris”…' : 'Iris está ouvindo…')
+    player.pause()
+    setPlaying(null)
+    try {
+      let first = ''
+      if (waitForName) {
+        let recognized: string | null = null
+        while (!controller.signal.aborted) {
+          const heard = await listenForIris(controller.signal)
+          if (!heard) return
+          recognized = irisWakeCommand(heard)
+          if (recognized !== null) break
+        }
+        first = recognized ?? ''
+      }
+      await runIrisConversation(controller.signal, {
+        listen: () => {
+          setIrisStatus('Iris está ouvindo…')
+          return listenForIris(controller.signal)
+        },
+        reply: async text => {
+          if (!sameAccount()) return null
+          setIrisStatus('Iris está pensando…')
+          const previous = await loadAssistantHistory(user.uid)
+          const iris = DEFAULT_PERSONAS.find(item => item.id === 'iris')
+          const reply = await sendAssistantTurn(text, previous, {
+            userUid: user.uid, workerUrl, personaId: 'iris', temperature: iris?.temperatura,
+            fetcher: scopedFetch, getToken: () => user.getIdToken(),
+          })
+          if (!sameAccount() || controller.signal.aborted) return null
+          await persist([...previous, { id: uid(), role: 'user', content: text, createdAt: Date.now() }, reply])
+          return reply
+        },
+        speak: async reply => {
+          setIrisStatus('Iris está respondendo…')
+          await speak(reply, DEFAULT_PERSONAS.find(item => item.id === 'iris')?.fish_voice_id)
+          await new Promise<void>(resolve => {
+            const subscription = player.addListener('playbackStatusUpdate', current => {
+              if (current.didJustFinish) finish()
+            })
+            const timer = setTimeout(finish, 150_000)
+            controller.signal.addEventListener('abort', finish, { once: true })
+            function finish() {
+              subscription.remove()
+              clearTimeout(timer)
+              controller.signal.removeEventListener('abort', finish)
+              resolve()
+            }
+          })
+          setPlaying(null)
+        },
+      }, first)
+    } catch (reason) {
+      if (!controller.signal.aborted) fail(reason)
+    } finally {
+      irisSession.current = null
+      player.pause()
+      setIrisStatus('')
+    }
+  }
+
+  async function chooseModel() {
+    if (busy.current || irisSession.current) return
+    try {
+      const models = await fetchAssistantLocalModels({ workerUrl })
+      if (!models.length) throw new Error('Nenhum modelo encontrado no LM Studio.')
+      Alert.alert('Modelo de conversa', undefined, [
+        { text: 'Cancelar', style: 'cancel' },
+        { text: 'Nuvem · Groq', onPress: () => setLocalModel(undefined) },
+        ...models.map(model => ({ text: model.name, onPress: () => setLocalModel(model.key) })),
+      ])
+    } catch (reason) { fail(reason) }
+  }
+
+  async function choosePhoto(camera: boolean, video = false) {
     try {
       if (camera && !(await ImagePicker.requestCameraPermissionsAsync()).granted) {
         throw new Error('Permita o acesso à câmera nos Ajustes do iPhone.')
       }
-      const options: ImagePicker.ImagePickerOptions = { mediaTypes: ['images'], quality: 0.55 }
+      const options: ImagePicker.ImagePickerOptions = { mediaTypes: [video ? 'videos' : 'images'], quality: 0.55, videoMaxDuration: 30 }
       const result = await (camera ? ImagePicker.launchCameraAsync(options) : ImagePicker.launchImageLibraryAsync(options))
       if (!result.canceled) setPhoto(result.assets[0])
     } catch (reason) { fail(reason) }
@@ -214,13 +321,15 @@ function Conversation({ onAccount }: { onAccount: () => void }) {
     <View style={styles.heading}>
       <View style={{ flex: 1 }}>
         <Label size={30}>Assistente</Label>
-        <Label muted size={14}>{selected.nome}</Label>
+        <Label muted size={14}>{selected.nome}{localModel ? ' · LM Studio' : ''}</Label>
       </View>
       <Icon name="person-circle-outline" label="Escolher persona" onPress={() => router.push('/personas')} />
       <Icon name={deviceValue('autoTts', false) ? 'volume-high-outline' : 'volume-mute-outline'} label="Alternar voz automática"
         onPress={() => setDeviceValue('autoTts', !deviceValue('autoTts', false))} />
       <Icon name="ellipsis-horizontal" label="Opções da conversa" onPress={() => Alert.alert('Conversa', undefined, [
         { text: 'Cancelar', style: 'cancel' },
+        { text: 'Modelo de conversa', onPress: () => void chooseModel() },
+        ...(user?.uid === OWNER_UID ? [{ text: 'Publicações · Zernio', onPress: () => router.push('/publicacoes') }] : []),
         { text: 'Limpar histórico', style: 'destructive', onPress: () => {
           if (!busy.current) void clearAssistantHistory(user?.uid).then(() => setMessages([])).catch(fail)
         } },
@@ -231,12 +340,12 @@ function Conversation({ onAccount }: { onAccount: () => void }) {
       ListEmptyComponent={<View style={styles.empty}>
         <Image source={logo} style={{ width: 86, height: 86 }} resizeMode="contain" accessibilityIgnoresInvertColors />
         <Label size={24}>{ready && loaded ? 'Como posso ajudar?' : 'Abrindo a conversa…'}</Label>
-        {user ? starters.map(item => <Action key={item} label={item} onPress={() => void send(item)} />) :
+        {user ? suggestions.map(item => <Action key={item} label={item} onPress={() => void send(item)} />) :
           ready && <Action primary label="Entrar para conversar" onPress={onAccount} />}
       </View>}
       renderItem={({ item }) => <View style={{ gap: 8, alignSelf: item.role === 'user' ? 'flex-end' : 'stretch', maxWidth: '100%' }}>
         <Card><Label>{item.content}</Label></Card>
-        {item.role === 'assistant' && <Icon name={playing === item.id ? 'pause-outline' : 'volume-medium-outline'}
+        {item.role === 'assistant' && !item.unrestricted && <Icon name={playing === item.id ? 'pause-outline' : 'volume-medium-outline'}
           label={playing === item.id ? 'Pausar voz' : 'Ouvir resposta'} onPress={() => void speak(item).catch(fail)} />}
         {item.drafts?.filter(draft => draft.kind !== 'expense' || user?.uid === OWNER_UID).map(draft => <Card key={draft.id}>
           <Label>{draft.kind === 'meal' ? draft.items.map(food => food.name).join(', ') :
@@ -256,26 +365,32 @@ function Conversation({ onAccount }: { onAccount: () => void }) {
           }} />}
         </Card>)}
       </View>} />
+    {user && !localModel && <View style={{ flexDirection: 'row', gap: 8, paddingHorizontal: 10 }}>
+      <Action label={irisStatus ? 'Encerrar Iris' : 'Conversar com Iris'} onPress={() => void startIris(false)} disabled={!!status || !!photo || recordingState.isRecording} />
+      {!irisStatus && <Action label="Aguardar “Iris”" onPress={() => void startIris(true)} disabled={!!status || !!photo || recordingState.isRecording} />}
+    </View>}
+    {irisStatus ? <Label muted>{irisStatus}</Label> : null}
     {(status || error) ? <View style={{ paddingHorizontal: 14, gap: 6 }} accessibilityLiveRegion="polite">
       <Label muted>{status || error}</Label>
       {retry && !status && <Action label="Tentar novamente" onPress={() => void send(retry)} />}
     </View> : null}
     {photo && <View style={[styles.composer, { alignItems: 'center' }]}>
-      <Image source={{ uri: photo.uri }} style={{ width: 48, height: 48, borderRadius: 8 }} />
-      <Label>Foto pronta para enviar</Label>
+      {photo.type !== 'video' && <Image source={{ uri: photo.uri }} style={{ width: 48, height: 48, borderRadius: 8 }} />}
+      <Label>{photo.type === 'video' ? 'Vídeo pronto para enviar' : 'Foto pronta para enviar'}</Label>
       <Icon name="close" label="Remover foto" onPress={() => setPhoto(null)} />
     </View>}
     <View style={styles.composer}>
-      <Icon name="add-circle-outline" label="Adicionar foto" onPress={() => Alert.alert('Adicionar foto', undefined, [
+      <Icon name="add-circle-outline" label="Adicionar anexo" disabled={!!irisStatus || Boolean(localModel)} onPress={() => Alert.alert('Adicionar anexo', undefined, [
         { text: 'Cancelar', style: 'cancel' },
         { text: 'Galeria', onPress: () => void choosePhoto(false) },
         { text: 'Câmera', onPress: () => void choosePhoto(true) },
+        { text: 'Vídeo da galeria', onPress: () => void choosePhoto(false, true) },
       ])} />
       <Field accessibilityLabel="Mensagem" placeholder="Pergunte ao Assistente" multiline value={input}
         maxLength={photo ? 500 : 6000} onChangeText={setInput} style={{ flex: 1, maxHeight: 130 }} />
       <Icon name={recordingState.isRecording ? 'stop-circle-outline' : 'mic-outline'}
-        label={recordingState.isRecording ? 'Parar gravação' : 'Gravar mensagem'} onPress={() => void toggleRecording()} />
-      <Icon name="arrow-up-circle" label="Enviar mensagem" disabled={(!input.trim() && !photo) || !!status}
+        label={recordingState.isRecording ? 'Parar gravação' : 'Gravar mensagem'} disabled={!!irisStatus || Boolean(localModel)} onPress={() => void toggleRecording()} />
+      <Icon name="arrow-up-circle" label="Enviar mensagem" disabled={(!input.trim() && !photo) || !!status || !!irisStatus || recordingState.isRecording}
         onPress={() => void send(input)} />
     </View>
   </View>

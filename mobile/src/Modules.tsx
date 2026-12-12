@@ -1,13 +1,15 @@
 import { router, Stack } from 'expo-router'
 import { useState, useSyncExternalStore } from 'react'
-import { Alert, Linking, View } from 'react-native'
+import { Alert, Linking } from 'react-native'
 import { collection, getDocs, limit, orderBy, query } from 'firebase/firestore'
 import { OWNER_UID } from '../../src/assistantConfig'
-import { dayTotals, today } from '../../src/data/stats'
-import type { BodyEntry, Expense, Meal, Session } from '../../src/data/types'
-import { Action, Card, Field, Label, Page, useTheme } from './ui'
-import { deviceValue, getRevision, getRows, putRow, subscribeStore, uid } from './store'
+import { Action, Card, Label, Page } from './ui'
+import { deviceValue, getRevision, subscribeStore } from './store'
 import { firestore, useAccount } from './firebase'
+import { Expenses } from './Expenses'
+import { Body } from './Body'
+import { Nutrition } from './Nutrition'
+import { Workout } from './Workout'
 import { Unlock } from './security'
 import { mergeBackup, saveSnapshot, snapshots } from './backup'
 
@@ -32,10 +34,8 @@ export function ModuleScreen({ name }: { name: string }) {
   const { ready, user } = useAccount()
   useSyncExternalStore(subscribeStore, getRevision)
   const [unlocked, setUnlocked] = useState(false)
-  const [weight, setWeight] = useState('')
   const [news, setNews] = useState<{ id: string; title: string; url: string }[]>([])
   const [newsState, setNewsState] = useState('')
-  const c = useTheme()
   if (!(name in links)) return <Page title="Meu Treino"><Label>Seção indisponível.</Label></Page>
   const moduleName = name as ModuleName
   const title = links[moduleName]
@@ -46,6 +46,20 @@ export function ModuleScreen({ name }: { name: string }) {
   if (name === 'gastos' && !unlocked) return deviceValue('lockEnabled', false)
     ? <Unlock title="Gastos" onUnlock={() => setUnlocked(true)} />
     : <Page title={title}><Label>Ative a proteção do app em Configurações para abrir Gastos.</Label></Page>
+
+  if (name === 'treino') return <>
+    <Stack.Screen options={{ title }} />
+    <Workout />
+  </>
+
+  if (name === 'gastos') return <>
+    <Stack.Screen options={{ title }} />
+    <Expenses />
+  </>
+  if (name === 'dieta' || name === 'corpo') return <>
+    <Stack.Screen options={{ title }} />
+    {name === 'dieta' ? <Nutrition /> : <Body />}
+  </>
 
   async function refreshNews() {
     setNewsState('Carregando…')
@@ -60,47 +74,6 @@ export function ModuleScreen({ name }: { name: string }) {
 
   return <Page title={title}>
     <Stack.Screen options={{ title }} />
-    {name === 'treino' && (() => {
-      const sessions = getRows<Session>('sessions')
-      const trained = new Set(sessions.map(item => item.date))
-      const dates = Array.from({ length: 84 }, (_, index) => {
-        const date = new Date()
-        date.setDate(date.getDate() - 83 + index)
-        return today(date)
-      })
-      return <>
-        <Card><Label>Últimas 12 semanas</Label>
-          <View accessibilityLabel={trained.size + ' dias com treinos registrados'} style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 4 }}>
-            {dates.map(date => <View key={date} style={{ width: 13, height: 13, borderRadius: 3, backgroundColor: trained.has(date) ? c.accent : c.border }} />)}
-          </View>
-        </Card>
-        <Label size={20}>Sessões recentes</Label>
-        {sessions.sort((a, b) => b.date.localeCompare(a.date)).slice(0, 10).map(item =>
-          <Card key={item.id}><Label>{item.date}</Label><Label muted>{item.entries.length} exercícios</Label></Card>)}
-      </>
-    })()}
-    {name === 'dieta' && (() => {
-      const meals = getRows<Meal>('meals').filter(item => item.date === today())
-      const totals = dayTotals(meals)
-      return <>
-        <Card><Label>{Math.round(totals.kcal)} kcal hoje</Label><Label muted>Proteína {Math.round(totals.p)} g · Carboidrato {Math.round(totals.c)} g · Gordura {Math.round(totals.g)} g</Label></Card>
-        {meals.flatMap(meal => meal.items.map((item, index) => <Card key={meal.id + index}><Label>{item.name}</Label><Label muted>{item.qty} · {item.kcal} kcal</Label></Card>))}
-      </>
-    })()}
-    {name === 'corpo' && <>
-      <Card><Field accessibilityLabel="Peso em quilos" placeholder="Peso (kg)" value={weight} onChangeText={setWeight} keyboardType="decimal-pad" />
-        <Action label="Registrar peso" disabled={!(Number(weight.replace(',', '.')) > 0)} onPress={() => {
-          const date = today()
-          const previous = getRows<BodyEntry>('body').find(entry => entry.date === date)
-          putRow('body', { ...previous, id: previous?.id ?? uid(), date, weight: Number(weight.replace(',', '.')), measures: previous?.measures ?? {} })
-          setWeight('')
-        }} />
-      </Card>
-      {getRows<BodyEntry>('body').sort((a, b) => b.date.localeCompare(a.date)).map(entry =>
-        <Card key={entry.id}><Label>{entry.date}</Label><Label muted>{entry.weight ?? '—'} kg</Label></Card>)}
-    </>}
-    {name === 'gastos' && getRows<Expense>('expenses').sort((a,b) => b.date.localeCompare(a.date)).map(entry =>
-      <Card key={entry.id}><Label>{entry.category}</Label><Label muted>{entry.date} · {(entry.amountCents / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}</Label></Card>)}
     {name === 'faculdade' && <Label muted>Sincronização do cache disponível pela conta. A interface de Faculdade ainda está em implementação.</Label>}
     {name === 'onibus' && <Label muted>Mapa, linhas e horários aguardam a integração nativa com o Worker.</Label>}
     {name === 'noticias' && <>
@@ -114,8 +87,8 @@ export function ModuleScreen({ name }: { name: string }) {
       <Action label="Criar snapshot" onPress={() => saveSnapshot()} />
       {snapshots().map(item => <Card key={item.id}>
         <Label>{item.label} · {new Date(item.backup.exportedAt).toLocaleString('pt-BR')}</Label>
-        <Action label="Mesclar snapshot" onPress={() => Alert.alert('Mesclar snapshot?', undefined, [
-          { text: 'Cancelar', style: 'cancel' }, { text: 'Mesclar', onPress: () => mergeBackup(item.backup) },
+        <Action label="Restaurar snapshot" onPress={() => Alert.alert('Restaurar snapshot?', undefined, [
+          { text: 'Cancelar', style: 'cancel' }, { text: 'Restaurar', style: 'destructive', onPress: () => mergeBackup(item.backup, true) },
         ])} />
       </Card>)}
     </>}

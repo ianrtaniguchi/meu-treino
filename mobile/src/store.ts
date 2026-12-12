@@ -1,6 +1,7 @@
 import { openDatabaseSync } from 'expo-sqlite'
 import { randomUUID } from 'expo-crypto'
-import type { BodyEntry, CloudRecord, Exercise, Expense, ExpenseLimit, Food, Meal, RecurringExpense, Routine, Session, Setting, TableName, BusStopFavorite } from '../../src/data/types'
+import { TABLE_NAMES } from '../../src/data/types'
+import type { Backup, BodyEntry, CloudRecord, Exercise, Expense, ExpenseLimit, Food, Meal, RecurringExpense, Routine, Session, Setting, TableName, BusStopFavorite } from '../../src/data/types'
 import { canSync, chooseRecord, toRecord, type Row } from './records'
 
 const sqlite = openDatabaseSync('meu-treino.sqlite')
@@ -67,6 +68,37 @@ export function putRow(table: TableName, value: object, preserveTime = false) {
   changed()
 }
 
+export const DB_VERSION = 6
+export const pkOf = (table: TableName) => table === 'settings' ? 'key' : 'id'
+export const recordDocId = (table: TableName, pk: string) => table + ':' + pk
+export const isSyncableSettingKey = (key: string) => canSync(toRecord('settings', { key }))
+export const migrateSessionV2 = (row: Session) => ({ ...row, notes: row.notes ?? '', entries: row.entries ?? [] })
+export const migrateBodyV2 = (row: BodyEntry) => ({ ...row, measures: row.measures ?? {} })
+export const migrateRecordV3 = (row: Row, now = Date.now()) => ({
+  ...row, updatedAt: typeof row.updatedAt === 'number' ? row.updatedAt : now,
+  deleted: typeof row.deleted === 'boolean' ? row.deleted : false,
+})
+
+export function importRows(backup: Backup, replace: boolean, exclude: (key: string) => boolean) {
+  const owner = scope
+  sqlite.withTransactionSync(() => {
+    if (replace) {
+      sqlite.runSync("DELETE FROM records WHERE scope = ? AND name != 'settings'", [owner])
+      for (const record of recordsFor(owner, { table: 'settings' })) {
+        if (!exclude(record.pk)) sqlite.runSync('DELETE FROM records WHERE scope = ? AND id = ?', [owner, record.id])
+      }
+    }
+    for (const table of TABLE_NAMES) {
+      for (const row of backup.tables[table]) {
+        if (table === 'settings' && exclude(row.key)) continue
+        const record = toRecord(table, row)
+        if (replace || !read(owner, record.id)) save(owner, record, canSync(record))
+      }
+    }
+  })
+  changed()
+}
+
 export function getRows<T>(table: TableName, includeDeleted = false) {
   return recordsFor(scope, { table }).filter(r => includeDeleted || !r.deleted).map(r => r.payload as T)
 }
@@ -121,12 +153,17 @@ function table<T extends object>(name: TableName) {
     where: (field: keyof T) => ({
       equals: (value: string) => ({
         toArray: async () => getRows<T>(name, true).filter(row => row[field] === value),
+        count: async () => getRows<T>(name).filter(row => row[field] === value).length,
       }),
       between: (start: string, end: string, includeStart: boolean, includeEnd: boolean) => ({
         toArray: async () => getRows<T>(name, true).filter(row => {
           const value = String(row[field])
           return (includeStart ? value >= start : value > start) && (includeEnd ? value <= end : value < end)
         }),
+        count: async () => getRows<T>(name).filter(row => {
+          const value = String(row[field])
+          return (includeStart ? value >= start : value > start) && (includeEnd ? value <= end : value < end)
+        }).length,
       }),
     }),
   }
