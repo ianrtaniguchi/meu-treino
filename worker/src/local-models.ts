@@ -36,6 +36,22 @@ class LocalModelError extends Error {
   }
 }
 
+function upstreamFailure(path: string, response: Response) {
+  const status = response.status
+  const detail = `HTTP ${status} em ${path}`
+  if (status === 401 || status === 403) {
+    return new LocalModelError(`Falha de autenticação ou permissão entre o Worker e a origem (${detail}). Confira o Cloudflare Access e a autenticação do LM Studio.`, 502)
+  }
+  if (status >= 300 && status < 400) {
+    const login = /\/cdn-cgi\/access\/login(?:\/|\?|$)|\.cloudflareaccess\.com\//i.test(response.headers.get('Location') ?? '')
+    return new LocalModelError(`${login ? 'O Cloudflare Access redirecionou para o login' : 'A origem redirecionou a requisição'} (${detail}).`, 502)
+  }
+  if (status === 404 || status === 405) return new LocalModelError(`Endpoint ou recurso do LM Studio indisponível (${detail}).`, 502)
+  if ([408, 504, 522, 524].includes(status)) return new LocalModelError(`Tempo limite na comunicação com a origem (${detail}).`, 504)
+  if ([502, 503, 521, 523, 530].includes(status)) return new LocalModelError(`A origem do túnel está indisponível (${detail}).`)
+  return new LocalModelError(`${path.includes('/chat') ? 'Falha de inferência' : 'Operação recusada'} no LM Studio (${detail}).`, 502)
+}
+
 export class LocalModels {
   private pending = Promise.resolve()
 
@@ -51,11 +67,16 @@ export class LocalModels {
     return result
   }
 
-  private async request(path: string, body?: unknown, timeout = 5000) {
-    const { CF_ACCESS_CLIENT_ID: id, CF_ACCESS_CLIENT_SECRET: secret } = this.env
+  private async request<T>(path: string, read: (response: Response) => Promise<T>, body?: unknown, timeout = 5000) {
+    const id = this.env.CF_ACCESS_CLIENT_ID?.trim()
+    const secret = this.env.CF_ACCESS_CLIENT_SECRET?.trim()
     if (!id || !secret) throw new LocalModelError('Credenciais do túnel local ausentes.')
+    const started = Date.now()
+    const signal = AbortSignal.timeout(timeout)
+    let status: number | undefined
     try {
-      const response = await this.fetcher('https://llm.taniguchi.dev' + path, {
+      const fetcher = this.fetcher
+      const response = await fetcher('https://llm.taniguchi.dev' + path, {
         method: body === undefined ? 'GET' : 'POST',
         headers: {
           'CF-Access-Client-Id': id,
@@ -63,36 +84,41 @@ export class LocalModels {
           'Content-Type': 'application/json',
         },
         body: body === undefined ? undefined : JSON.stringify(body),
-        signal: AbortSignal.timeout(timeout),
+        signal,
         redirect: 'manual',
       })
-      if (response.ok) return response
-      await response.body?.cancel()
-      console.warn(JSON.stringify({ event: 'local_model_http_error', path, status: response.status }))
-      throw new LocalModelError('O túnel ou o LM Studio recusou a operação.')
+      status = response.status
+      if (!response.ok) {
+        await response.body?.cancel().catch(() => undefined)
+        throw upstreamFailure(path, response)
+      }
+      const result = await read(response)
+      console.info(JSON.stringify({ event: 'local_model_response', path, status, elapsed_ms: Date.now() - started }))
+      return result
     } catch (error) {
+      const reason = error instanceof Error ? error.name : 'unknown'
+      console.warn(JSON.stringify({ event: 'local_model_request_error', path, status, reason, elapsed_ms: Date.now() - started }))
       if (error instanceof LocalModelError) throw error
-      console.warn(JSON.stringify({ event: 'local_model_request_error', path, reason: error instanceof Error ? error.name : 'unknown' }))
-      throw new LocalModelError('O LM Studio não respondeu. Confira se o PC e o túnel estão ligados.')
+      if (signal.aborted || reason === 'TimeoutError') throw new LocalModelError(`Tempo limite de ${timeout / 1000} s ao consultar ${path}.`, 504)
+      if (error instanceof SyntaxError) throw new LocalModelError(`Resposta inválida do LM Studio em ${path} (HTTP ${status}).`, 502)
+      throw new LocalModelError(`Falha de conexão com llm.taniguchi.dev em ${path}${status ? ' durante a leitura da resposta' : ' antes da resposta HTTP'}.`)
     }
   }
 
   private async models(): Promise<LocalModel[]> {
-    const response = await this.request('/api/v1/models')
-    const data = await response.json() as { models?: LocalModel[] }
-    if (!Array.isArray(data.models)) throw new LocalModelError('Catálogo inválido do LM Studio.')
+    const data = await this.request('/api/v1/models', response => response.json() as Promise<{ models?: LocalModel[] }>)
+    if (!Array.isArray(data?.models)) throw new LocalModelError('Catálogo inválido do LM Studio.', 502)
     return data.models.filter((model) => model.type === 'llm' && typeof model.key === 'string' &&
       Array.isArray(model.loaded_instances))
   }
 
   private async unload(instance: string) {
-    const response = await this.request('/api/v1/models/unload', { instance_id: instance }, 30000)
-    await response.text()
+    await this.request('/api/v1/models/unload', response => response.text(), { instance_id: instance }, 30000)
   }
 
   private async warmUp(model: LocalModel, emit: (event: LoadEvent) => void) {
     emit({ progress: 0 })
-    const response = await this.request('/api/v1/chat', {
+    await this.request('/api/v1/chat', response => this.readProgress(response, emit), {
       model: model.key,
       input: 'Responda apenas OK.',
       stream: true,
@@ -100,6 +126,9 @@ export class LocalModels {
       max_output_tokens: 8,
       context_length: Math.min(model.max_context_length || 4096, 4096),
     }, 90000)
+  }
+
+  private async readProgress(response: Response, emit: (event: LoadEvent) => void) {
     if (!response.body) throw new LocalModelError('O LM Studio não retornou o progresso.')
     const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
     let buffer = ''
@@ -192,8 +221,8 @@ export class LocalModels {
       const { key, fields } = await request.json() as { key?: string; fields?: object }
       if (path === '/chat') {
         return await this.exclusive(() => this.useModel(key, () => {}, async (instance) => {
-          const response = await this.request('/v1/chat/completions', { ...fields, model: instance }, 60000)
-          return Response.json(await response.json())
+          const data = await this.request('/v1/chat/completions', response => response.json(), { ...fields, model: instance }, 60000)
+          return Response.json(data)
         }))
       }
       if (path !== '/load' || !key) return errorResponse(new LocalModelError('Selecione um modelo.', 400))

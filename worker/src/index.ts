@@ -3638,13 +3638,13 @@ export async function handleRequest(
     })
   }
 
-  const unrestrictedUnavailable = () => jsonResponse(503, {
+  const unrestrictedUnavailable = (message: string, status = 503) => jsonResponse(status, {
     code: 'unrestricted_unavailable',
-    error: 'O modo Unrestricted está offline ou indisponível no momento. Confira se o PC, o servidor LLM e o túnel estão ligados e tente novamente. Sua mensagem não foi enviada ao Groq.',
+    error: 'Unrestricted · ' + message,
   }, origin)
   const unrestricted = validatedFields.unrestricted === true
   if (unrestricted && !localModels) {
-    return unrestrictedUnavailable()
+    return unrestrictedUnavailable('O Worker está sem o binding LOCAL_MODELS.')
   }
 
   // O modo local não depende de credenciais nem faz chamadas ao Groq.
@@ -3735,15 +3735,16 @@ export async function handleRequest(
         console.warn(JSON.stringify({ event: 'chat_local_unavailable', status: localRes.status,
           reason: localRes.ok ? 'invalid_or_truncated_response' : 'model_request_failed' }))
         if (!localRes.ok && typeof data.error === 'string') {
-          return { ok: false, response: jsonResponse(localRes.status, {
-            code: 'unrestricted_unavailable',
-            error: 'Unrestricted · ' + data.error,
-          }, origin) }
+          return { ok: false, response: unrestrictedUnavailable(data.error, localRes.status) }
         }
+        const truncated = Array.isArray(data.choices) && data.choices[0]?.finish_reason === 'length'
+        return { ok: false, response: unrestrictedUnavailable(truncated
+          ? 'A inferência atingiu o limite de tokens antes de concluir a resposta.'
+          : 'O LM Studio retornou uma resposta de inferência inválida.', 502) }
       } catch {
         console.warn(JSON.stringify({ event: 'chat_local_unavailable', reason: 'network_or_response_error' }))
       }
-      return { ok: false, response: unrestrictedUnavailable() }
+      return { ok: false, response: unrestrictedUnavailable('Falha de comunicação entre o Worker e o gerenciador de modelos locais.') }
     }
 
     if (!groqApiKey) {

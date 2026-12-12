@@ -1136,7 +1136,7 @@ describe('Cloudflare Worker Proxy (/chat)', () => {
     expect(data1.choices[0].message.reasoning).toBeUndefined()
   })
 
-  it.each(['success', 'no-cloud-key', 'http-error', 'network-error', 'timeout', 'invalid-json', 'missing-id', 'missing-secret', 'cloud-default', 'cloud-false', 'invalid-flag'])(
+  it.each(['success', 'no-cloud-key', 'http-error', 'network-error', 'timeout', 'invalid-json', 'access', 'redirect', 'missing-endpoint', 'inference', 'missing-id', 'missing-secret', 'cloud-default', 'cloud-false', 'invalid-flag'])(
     'Unrestricted usa somente local; padrão usa somente Groq: %s', async (scenario) => {
       const env: Env = {
         ...makeBaseEnv(),
@@ -1157,8 +1157,10 @@ describe('Cloudflare Worker Proxy (/chat)', () => {
         },
       })
       const timeoutSpy = vi.spyOn(AbortSignal, 'timeout')
-      const fetcher: typeof fetch = async (input, init) => {
+      const fetcher: typeof fetch = async function (this: unknown, input, init) {
         if (String(input).endsWith('/api/v1/models')) {
+          expect(this).toBeUndefined()
+          expect(String(input)).toBe('https://llm.taniguchi.dev/api/v1/models')
           return Response.json({ models: [{ type: 'llm', key: 'installed-model', loaded_instances: [{ id: 'active-instance' }] }] })
         }
         if (String(input) !== 'https://llm.taniguchi.dev/v1/chat/completions') {
@@ -1169,6 +1171,10 @@ describe('Cloudflare Worker Proxy (/chat)', () => {
         if (scenario === 'network-error') throw new TypeError('offline')
         if (scenario === 'timeout') throw new DOMException('timed out', 'TimeoutError')
         if (scenario === 'http-error') return new Response('unavailable', { status: 503 })
+        if (scenario === 'access') return new Response('sensitive body', { status: 403 })
+        if (scenario === 'redirect') return Response.redirect('https://test.cloudflareaccess.com/cdn-cgi/access/login?token=sensitive', 302)
+        if (scenario === 'missing-endpoint') return new Response(null, { status: 404 })
+        if (scenario === 'inference') return new Response(null, { status: 500 })
         if (scenario === 'invalid-json') return new Response('<html>Access login</html>')
         return Response.json({ choices: [{ message: { role: 'assistant', content: 'local', reasoning: 'private' } }] })
       }
@@ -1189,15 +1195,23 @@ describe('Cloudflare Worker Proxy (/chat)', () => {
         }), env, { fetcher, nowMs })
         const localSuccess = scenario === 'success' || scenario === 'no-cloud-key'
         const cloud = scenario.startsWith('cloud-')
-        expect(response.status).toBe(scenario === 'invalid-flag' ? 400 : localSuccess || cloud ? 200 : 503)
+        const failures: Record<string, [number, string]> = {
+          'invalid-json': [502, 'Resposta inválida'], access: [502, 'autenticação'],
+          redirect: [502, 'redirecionou para o login'], 'missing-endpoint': [502, 'Endpoint'],
+          inference: [502, 'Falha de inferência'], timeout: [504, 'Tempo limite'],
+          'network-error': [503, 'antes da resposta HTTP'], 'http-error': [503, 'HTTP 503'],
+        }
+        expect(response.status).toBe(scenario === 'invalid-flag' ? 400 : localSuccess || cloud ? 200 : failures[scenario]?.[0] ?? 503)
         const data = await response.json()
         if (localSuccess || cloud) {
           expect(data).toMatchObject({ choices: [{ message: { content: localSuccess ? 'local' : 'cloud' } }] })
         } else if (scenario !== 'invalid-flag') {
           expect(data).toMatchObject({ code: 'unrestricted_unavailable' })
           expect(data.error).toContain('Unrestricted')
+          if (failures[scenario]) expect(data.error).toContain(failures[scenario][1])
+          expect(data.error).not.toContain('sensitive')
         }
-        expect(calls).toEqual(cloud ? ['cloud'] : scenario.startsWith('missing-') || scenario === 'invalid-flag' ? [] : ['local'])
+        expect(calls).toEqual(cloud ? ['cloud'] : ['missing-id', 'missing-secret', 'invalid-flag'].includes(scenario) ? [] : ['local'])
         if (calls.includes('local')) {
           const headers = new Headers(localInit?.headers)
           expect(headers.get('CF-Access-Client-Id')).toBe('local-client-id')
