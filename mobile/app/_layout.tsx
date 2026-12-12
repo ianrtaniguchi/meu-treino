@@ -1,4 +1,8 @@
 import { Stack } from 'expo-router'
+import { useEffect } from 'react'
+import { AppState } from 'react-native'
+import { useAccount } from '../src/firebase'
+import { autoSnapshot } from '../src/backup'
 import { StatusBar } from 'expo-status-bar'
 import { SafeAreaProvider } from 'react-native-safe-area-context'
 import { useTheme } from '../src/ui'
@@ -7,6 +11,13 @@ import { SecurityGate } from '../src/security'
 
 export default function Layout() {
   const c = useTheme()
+  const { user, ready, syncing } = useAccount()
+  useEffect(() => {
+    if (!ready || syncing) return
+    autoSnapshot()
+    const app = AppState.addEventListener('change', next => { if (next === 'active') autoSnapshot() })
+    return () => app.remove()
+  }, [ready, syncing, user?.uid])
   return <SafeAreaProvider>
     <StatusBar style={c.light ? 'dark' : 'light'} />
     <CatalogSeed />

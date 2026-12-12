@@ -21,6 +21,7 @@ export function Account() {
   const [busy, setBusy] = useState(false)
   const [feedback, setFeedback] = useState('')
   const c = useTheme()
+  const liveTransit = getRows<{ key: string; value: boolean }>('settings').find(row => row.key === 'geocontrolLiveEnabled')?.value ?? true
   async function act(work: () => Promise<unknown>, success = '') {
     if (busy) return
     setFeedback('')
@@ -114,6 +115,11 @@ export function Account() {
       <Action label="Exportar JSON" onPress={() => void act(exportBackup)} />
       <Action label="Importar JSON" onPress={() => void act(pickBackup)} />
       <Action label="Snapshots" onPress={() => router.push('/module/snapshots')} />
+    </Card>
+    <Card>
+      <Label size={21}>Ônibus</Label>
+      <Action label={liveTransit ? 'Previsão ao vivo ligada' : 'Previsão ao vivo desligada'}
+        onPress={() => void setSetting('geocontrolLiveEnabled', !liveTransit)} />
     </Card>
     <Card>
       <Label size={21}>Treino</Label>

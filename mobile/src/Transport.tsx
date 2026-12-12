@@ -22,10 +22,12 @@ import { deviceValue, getRevision, getRows, getScope, putRow, setDeviceValue, su
 import { Action, Card, Field, Label, Page } from './ui'
 
 const initial = { latitude: -20.3155, longitude: -40.3128 }
-const dataset = parseBusStopsAsset(require('../../public/data/bus-stops.json'))
-const corridors = require('../../public/data/ceturb-corridors.json')
-const stops: BusStop[] = dataset.stops.map(([id, lat, lon, municipality, name, ref, operator, shelter, direction, routeRefs, street]) =>
-  ({ id, lat, lon, municipality, name, ref, operator, shelter, direction, routeRefs, street }))
+function loadDataset() {
+  const dataset = parseBusStopsAsset(require('../../public/data/bus-stops.json'))
+  const stops: BusStop[] = dataset.stops.map(([id, lat, lon, municipality, name, ref, operator, shelter, direction, routeRefs, street]) =>
+    ({ id, lat, lon, municipality, name, ref, operator, shelter, direction, routeRefs, street }))
+  return { dataset, stops }
+}
 
 const signedFetch: typeof fetch = async (input, init) => {
   if (typeof input === 'string' && input.startsWith(workerUrl + '/')) {
@@ -45,6 +47,8 @@ type Mode = 'Mapa' | 'Linhas' | 'Rota' | 'Tarifas'
 export function Transport() {
   useSyncExternalStore(subscribeStore, getRevision)
   const { user } = useAccount()
+  const [{ dataset, stops }] = useState(loadDataset)
+  const geoEnabled = getRows<{ key: string; value: boolean }>('settings').find(value => value.key === 'geocontrolLiveEnabled')?.value ?? true
   const [mode, setMode] = useState<Mode>('Mapa')
   const [center, setCenter] = useState(initial)
   const [search, setSearch] = useState('')
@@ -72,12 +76,12 @@ export function Transport() {
   const favorites = getRows<BusStopFavorite>('busStopFavorites')
   const nearby = useMemo(() => stops
     .map(row => ({ row, distance: haversineDistanceMeters(row.lat, row.lon, center.latitude, center.longitude) }))
-    .sort((a,b) => a.distance - b.distance).slice(0, 30).map(item => item.row), [center])
+    .sort((a,b) => a.distance - b.distance).slice(0, 30).map(item => item.row), [center, stops])
   const matches = search.trim() ? searchBusStops(stops, search, favorites, undefined, 24) : nearby
 
   useEffect(() => {
     let active = true
-    void ensureCeturbCorridorsLoaded(async () => new Response(JSON.stringify(corridors)))
+    void ensureCeturbCorridorsLoaded(async () => new Response(JSON.stringify(require('../../public/data/ceturb-corridors.json'))))
     void fetchLines(options).then(rows => {
       if (active && rows.length) { setLines(rows); setDeviceValue('busLinesCache', rows) }
     }).catch(() => undefined)
@@ -156,7 +160,7 @@ export function Transport() {
           }} />
       </View>
       <Label muted size={13}>{dataset.attribution} · {dataset.license}</Label>
-      {user && <Action label="Atualizar veículos no mapa" disabled={busy} onPress={() => void perform(async () => {
+      {user && geoEnabled && <Action label="Atualizar veículos no mapa" disabled={busy} onPress={() => void perform(async () => {
         setVehicles(parseGeocontrolVehiclePositions(await obterUltimaPosicaoDoVeiculo([], options)))
       })} />}
       {stop && <Card>
@@ -167,7 +171,7 @@ export function Transport() {
           id: encodeURIComponent(stop.id), stopId: stop.id, nickname: nickname.trim(),
         })} />
         {localStop && <Action label="Remover favorito" onPress={() => putRow('busStopFavorites', { ...localStop, deleted: true })} />}
-        {user && <Action label="Consultar ponto e horários" disabled={busy} onPress={() => void perform(async () => {
+        {user && geoEnabled && <Action label="Consultar ponto e horários" disabled={busy} onPress={() => void perform(async () => {
           const match = selectBestGeocontrolStopMatch(stop, extractGeocontrolStops(await pesquisarPontosDeParada(stop.ref || stopName(stop), options)))
           if (!match) throw new Error('Sem ponto correspondente na Geocontrol.')
           const response = await listarPontosDeParada([match.id], options)
