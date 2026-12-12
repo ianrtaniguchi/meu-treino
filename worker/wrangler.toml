@@ -4,6 +4,7 @@ compatibility_date = "2024-11-01"
 
 [vars]
 NATIVE_ASSISTANT_ENABLED = "true"
+NATIVE_TRANSPORT_ENABLED = "true"
 # Tempo em segundos antes de descarregar o modelo conversacional ocioso.
 LOCAL_MODEL_IDLE_SECONDS = "300"
 # Modelo principal do Groq e modelo de fallback (console.groq.com/docs/models)

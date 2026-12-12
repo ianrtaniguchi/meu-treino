@@ -145,6 +145,26 @@ describe('Cloudflare Worker Proxy (/chat)', () => {
     expect((await request('/ceturb/lines', allowed)).status).toBe(403)
   })
 
+  it('preserva o acesso web a Ônibus e exige Firebase para o transporte nativo', async () => {
+    const env = { ...makeBaseEnv(), NATIVE_TRANSPORT_ENABLED: 'true' }
+    const fetcher = createMockFetcher()
+    const token = await signTestJwt({
+      iss: `https://securetoken.google.com/${PROJECT_ID}`, aud: PROJECT_ID, sub: 'visitante-autenticado',
+      iat: nowSec - 60, exp: nowSec + 3600,
+    })
+    const address = 'https://worker.example.com/ceturb/lines'
+    const run = (headers: HeadersInit) => handleRequest(new Request(address, { headers }), env, { fetcher, nowMs })
+    expect((await run({})).status).toBe(401)
+    expect((await run({ Authorization: 'Bearer inválido' })).status).toBe(401)
+    expect((await run({ Origin: 'https://unlisted.example', Authorization: 'Bearer ' + token })).status).toBe(403)
+    const native = await run({ Authorization: 'Bearer ' + token })
+    const web = await run({ Origin: ALLOWED_ORIGIN })
+    expect(native.status).toBe(web.status)
+    expect([401, 403]).not.toContain(native.status)
+    expect(native.headers.get('Access-Control-Allow-Origin')).toBeNull()
+    expect(web.headers.get('Access-Control-Allow-Origin')).toBe(ALLOWED_ORIGIN)
+  })
+
   describe('Zernio', () => {
     const accountId = '66b2e19d8c3f5a7e9d0b1c2d'
     const postId = '65f1c0a9e2b5af0012ab34cd'
