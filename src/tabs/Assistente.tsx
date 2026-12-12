@@ -365,6 +365,7 @@ export default function Assistente() {
   const [speakingStatus, setSpeakingStatus] = useState<'idle' | 'loading' | 'playing'>('idle')
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null)
   const [showScrollDown, setShowScrollDown] = useState(false)
+  const [compactTitle, setCompactTitle] = useState(false)
 
   const inFlightRef = useRef<boolean>(false)
   const recorderRef = useRef<ActiveAudioRecorder | null>(null)
@@ -402,6 +403,7 @@ export default function Assistente() {
   const handleMessagesScroll = () => {
     const el = messagesContainerRef.current
     if (!el) return
+    setCompactTitle((compact) => el.scrollTop > (compact ? 16 : 64))
     const near = computeIsNearBottom({
       scrollHeight: el.scrollHeight,
       scrollTop: el.scrollTop,
@@ -1262,6 +1264,7 @@ export default function Assistente() {
     <>
       <PromptTitle
         path="~/assistente"
+        size={compactTitle ? 'compact' : 'large'}
         rightSlot={
           <div className="assistant-header-actions">
             {isOwner && (

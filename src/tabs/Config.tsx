@@ -22,7 +22,9 @@ import {
   DEFAULT_MAIN_NAV_TABS,
   getAllowedMainNavTabs,
   getMainNavTabsSettingKey,
+  getStartTab,
   normalizeMainNavTabs,
+  saveStartTab,
   type MainNavTab,
 } from '../lib/navigation'
 import {
@@ -90,6 +92,7 @@ export default function Config({ onBackToGastos }: { onBackToGastos?: () => void
     heading?.scrollIntoView({ block: 'start' })
   }, [focusSecurity])
   const [theme, setTheme] = useTheme()
+  const [startTab, setStartTab] = useState(getStartTab)
 
   const activateTheme = (index: number) => {
     const option = THEME_OPTIONS[index]
@@ -624,6 +627,20 @@ export default function Config({ onBackToGastos }: { onBackToGastos?: () => void
 
       <h2>atalhos da navegação</h2>
       <div className="card stack">
+        <label className="stack">
+          <span>Tela inicial neste dispositivo</span>
+          <select
+            value={startTab}
+            onChange={(event) => {
+              const next = event.target.value === 'assistente' ? 'assistente' : 'hoje'
+              if (saveStartTab(next)) setStartTab(next)
+              else toast('Não foi possível salvar a tela inicial.')
+            }}
+          >
+            <option value="hoje">Hoje</option>
+            <option value="assistente">Assistente</option>
+          </select>
+        </label>
         <div className="muted small">
           Escolha quatro abas. A esfera central do Assistente permanece fixa.
         </div>

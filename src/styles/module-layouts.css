@@ -30,7 +30,7 @@ details > summary:focus-visible { outline: var(--focus-ring); outline-offset: 2p
 /* Hoje and fitness */
 section.today-greeting {
   margin-bottom: var(--space-md);
-  padding: var(--page-gutter);
+  padding: var(--space-3);
   background: var(--surface2);
 }
 .today-greeting h2 {
@@ -42,15 +42,49 @@ section.today-greeting {
 }
 .today-greeting p { margin: var(--space-xs) 0 0; }
 .today-modules, .training-overview { display: grid; gap: var(--space-sm); }
+.today-modules { align-items: start; }
+.today-modules > .today-module {
+  min-width: 0;
+  margin: 0;
+}
 .today-modules > button.today-module {
   display: flex;
   flex-direction: column;
   align-items: stretch;
   justify-content: start;
-  margin: 0;
-  padding: var(--space-md);
+  padding: var(--space-2) var(--space-3);
 }
 .module-content { display: grid; gap: var(--space-xs); width: 100%; }
+.today-nutrition { flex-wrap: wrap; }
+.today-modules > details.today-module {
+  padding: 0;
+}
+.today-module > summary {
+  display: block;
+  padding: var(--space-2) var(--space-3);
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  font: inherit;
+}
+.today-module[open] > summary { margin-block-end: 0; }
+.today-module > summary::after,
+.today-module[open] > summary::after { content: none; }
+.today-module summary .today-card-link {
+  transition: transform var(--motion-standard) var(--motion-ease);
+}
+.today-module[open] summary .today-card-link { transform: rotate(90deg); }
+.today-card-details {
+  display: grid;
+  gap: var(--space-2);
+  margin-inline: var(--space-3);
+  padding-block: var(--space-2) var(--space-3);
+  border-top: 1px solid var(--border);
+}
+.today-card-details > button {
+  justify-self: start;
+  min-height: var(--touch-target);
+}
 .today-card-heading {
   display: flex;
   align-items: center;

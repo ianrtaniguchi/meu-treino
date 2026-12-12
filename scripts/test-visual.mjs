@@ -10,6 +10,7 @@ const base = 'http://127.0.0.1:' + devPort
 const preview = 'http://127.0.0.1:4180'
 const output = resolve(process.env.VISUAL_OUTPUT ?? 'visual-results')
 const reference = process.env.VISUAL_REFERENCE
+const fixtureTime = new Date('2026-12-11T21:00:00-03:00')
 const widths = [[320, 740], [375, 812], [390, 844], [414, 896], [430, 932], [768, 1024], [1440, 900]]
 const routes = ['hoje', 'treino', 'dieta', 'corpo', 'assistente', 'onibus', 'config', 'noticias', 'faculdade', 'gastos']
 const owner = (await readFile(new URL('../src/assistantConfig.ts', import.meta.url), 'utf8')).match(/OWNER_UID = "([^"]+)"/)[1]
@@ -57,8 +58,8 @@ async function setup(browser, { width, height, standalone = false, identity = 'o
     timezoneId: 'America/Bahia',
     serviceWorkers: 'block',
   })
-  await context.addInitScript(({ standalone }) => {
-    localStorage.setItem('meu_treino_last_splash_at', String(Date.now()))
+  await context.addInitScript(({ standalone, splashTime }) => {
+    localStorage.setItem('meu_treino_last_splash_at', String(splashTime))
     if (standalone) Object.defineProperty(navigator, 'standalone', { value: true })
     const viewport = new EventTarget()
     Object.assign(viewport, { height: innerHeight, offsetTop: 0, scale: 1 })
@@ -80,7 +81,7 @@ async function setup(browser, { width, height, standalone = false, identity = 'o
       Object.assign(viewport, { height: height ?? innerHeight, offsetTop: top })
       viewport.dispatchEvent(new Event('resize'))
     }
-  }, { standalone })
+  }, { standalone, splashTime: fixtureTime.getTime() })
   let backend = 'ready'
   let releaseLocal
   let releaseChat
@@ -88,7 +89,7 @@ async function setup(browser, { width, height, standalone = false, identity = 'o
   const response = new Promise(resolve => { releaseChat = resolve })
   const page = await context.newPage()
   page.setDefaultTimeout(10_000)
-  await page.clock.setFixedTime(new Date('2026-12-11T21:00:00-03:00'))
+  await page.clock.setFixedTime(fixtureTime)
   const errors = []
   page.on('pageerror', error => errors.push(error.message))
   await page.route('**/*', async route => {
@@ -134,6 +135,7 @@ async function setup(browser, { width, height, standalone = false, identity = 'o
       await page.addStyleTag({ content: ':root { --sat: 47px; --sab: 34px; --sal: 0px; --sar: 0px; }' })
     }
     await page.locator('.tabbar').waitFor()
+    await page.locator('.splash-overlay').waitFor({ state: 'hidden' })
     await page.evaluate(() => document.fonts.ready)
     assert.deepEqual(errors, [], `${tab}: exceções no navegador`)
   }
@@ -182,7 +184,10 @@ async function verifyGeometry(page, label, keyboard = false) {
         inside(button, rect(nav), 'botão fora da navegação')
         if (rect(button).height < 44 || rect(button).width < 44) failures.push('alvo da navegação menor que 44 px')
         const label = button.querySelector('.tabbar-label')
-        if (label) {
+        const visibleLabel = label && Number(getComputedStyle(label).opacity) > 0
+        const expectsLabel = button.hasAttribute('aria-current') && !button.classList.contains('ai-center')
+        if (Boolean(visibleLabel) !== expectsLabel) failures.push('visibilidade do rótulo da aba incorreta')
+        if (visibleLabel) {
           const text = document.createRange()
           text.selectNodeContents(label)
           const textBounds = text.getBoundingClientRect()
@@ -267,9 +272,14 @@ async function conversation(browser, engine) {
       const log = document.querySelector('[role="log"]')
       return log.scrollHeight - log.clientHeight - log.scrollTop < 2
     })
-    const initialHeader = await page.locator('.prompt-header-bar').boundingBox()
+    const header = page.locator('.prompt-header-bar')
+    await header.and(page.locator('[data-title-size="compact"]')).waitFor()
+    const compactHeader = await header.boundingBox()
     await log.evaluate(el => { el.scrollTop = 0 })
-    assert.deepEqual(await page.locator('.prompt-header-bar').boundingBox(), initialHeader)
+    await header.and(page.locator('[data-title-size="large"]')).waitFor()
+    const largeHeader = await header.boundingBox()
+    assert.equal(largeHeader.y, compactHeader.y, 'cabeçalho deve permanecer no topo')
+    assert.ok(largeHeader.height > compactHeader.height, 'cabeçalho deve encolher durante a rolagem')
     await page.getByRole('button', { name: 'Rolar para a última mensagem' }).click()
     test.setBackend('unavailable')
     await input.fill('Teste de indisponibilidade')
@@ -332,6 +342,33 @@ async function themeRoutes(browser, engine) {
     }
   } finally {
     await test.context.close()
+  }
+}
+
+async function homeNavigation(browser, engine) {
+  const { page, context, open } = await setup(browser, { width: 390, height: 844, standalone: true })
+  try {
+    await open('hoje')
+    const bottomGap = await page.locator('.tabbar').evaluate(nav => innerHeight - nav.getBoundingClientRect().bottom)
+    assert.ok(Math.abs(bottomGap - 34) < 1, 'a cápsula deve respeitar o inset inferior simulado')
+    const main = page.locator('main')
+    const faculty = page.locator('details.today-module').filter({ hasText: 'Faculdade' })
+    await faculty.locator('summary').click()
+    await faculty.getByRole('button', { name: 'Abrir Faculdade' }).waitFor()
+    await main.evaluate(element => { element.scrollTop = element.scrollHeight })
+    await page.locator('.prompt-header-bar[data-title-size="compact"]').waitFor()
+    await verifyGeometry(page, engine + ' Hoje com card expandido e título compacto')
+    await faculty.getByRole('button', { name: 'Abrir Faculdade' }).click()
+    await page.getByRole('heading', { name: 'Faculdade', exact: true }).waitFor()
+
+    await open('config')
+    await page.getByRole('combobox', { name: 'Tela inicial neste dispositivo' }).selectOption('assistente')
+    await page.goto(base + '/')
+    await page.getByRole('heading', { name: 'Assistente', exact: true }).waitFor()
+    await open('hoje')
+    await page.getByRole('heading', { name: 'Hoje', exact: true }).waitFor()
+  } finally {
+    await context.close()
   }
 }
 
@@ -406,6 +443,8 @@ try {
     if (process.env.VISUAL_BROWSER && process.env.VISUAL_BROWSER !== engine) continue
     const browser = await browserType.launch()
     try {
+      await homeNavigation(browser, engine)
+      await conversation(browser, engine)
       for (const [width, height] of widths) {
         const test = await setup(browser, { width, height })
         try {
@@ -424,7 +463,6 @@ try {
         }
         console.log(`${engine} ${width}px: ${routes.length} rotas`)
       }
-      await conversation(browser, engine)
       await themeRoutes(browser, engine)
       await lockedExpenses(browser, engine)
       for (const identity of ['guest', 'visitor']) {

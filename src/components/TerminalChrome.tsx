@@ -169,10 +169,12 @@ export function PromptTitle({
   path,
   title,
   rightSlot,
+  size,
 }: {
   path: string
   title?: string
   rightSlot?: ReactNode
+  size?: 'large' | 'compact'
 }) {
   const { fitnessSection, onSelectFitnessSection } = useContext(ChromeNavContext)
   const resolvedTitle = title ?? PATH_TITLES[path] ?? path.replace(/^~\//, '')
@@ -183,7 +185,7 @@ export function PromptTitle({
     fitnessSection ?? (path === '~/dieta' ? 'dieta' : path === '~/corpo' ? 'corpo' : 'treino')
 
   return (
-    <header className="prompt-header-bar">
+    <header className="prompt-header-bar" data-title-size={size}>
       <div className="prompt-header-top">
         <div className="prompt-heading-group">
           <h1 className="prompt-title">{resolvedTitle}</h1>

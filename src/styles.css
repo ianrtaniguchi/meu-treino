@@ -64,6 +64,10 @@ button, input, select, textarea { font-family: var(--sans); font-variant-numeric
 }
 .scroll[data-tab="onibus"] { --page-max: var(--content-workspace); }
 .scroll[data-tab="config"] { --page-max: var(--content-settings); }
+.app > .scroll:not(.scroll-assistant) {
+  padding-block-end: var(--space-4);
+  scroll-padding-block-end: var(--space-4);
+}
 .tab-view-enter {
   animation: tab-fade-in var(--motion-fast) ease-out;
 }
@@ -82,7 +86,7 @@ button, input, select, textarea { font-family: var(--sans); font-variant-numeric
   overflow: visible;
   width: min(calc(100% - 2 * var(--space-sm) - var(--sal) - var(--sar)), 440px);
   height: var(--tabbar-h);
-  margin: var(--space-1) var(--sar) calc(var(--nav-inset) + var(--sab)) var(--sal);
+  margin: var(--space-1) var(--sar) max(var(--nav-inset), var(--sab)) var(--sal);
   padding: 5px;
   border-radius: var(--radius-pill);
   background: var(--tabbar-bg);
@@ -136,7 +140,6 @@ button, input, select, textarea { font-family: var(--sans); font-variant-numeric
   border: 0;
   color: var(--tabbar-icon-idle);
   display: grid;
-  grid-template-rows: 28px auto;
   align-content: center;
   align-items: center;
   justify-items: center;
@@ -181,20 +184,32 @@ button, input, select, textarea { font-family: var(--sans); font-variant-numeric
   justify-content: center;
   width: 28px;
   height: 28px;
-  flex: 0 0 28px;
+  transition: transform var(--motion-standard) var(--motion-ease);
+}
+.tabbar button.on:not(.ai-center) .tabbar-icon-wrap {
+  transform: translateY(-5px);
 }
 .tabbar-label {
+  position: absolute;
+  inset-inline: 0;
+  bottom: 1px;
   max-width: 100%;
-  color: var(--text-secondary);
+  color: var(--accent-text);
   font-size: clamp(10px, 2.8vw, 11px);
+  font-weight: 600;
   line-height: 1.15;
   text-align: center;
   white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(2px);
+  transition: opacity var(--motion-fast) var(--motion-ease),
+    transform var(--motion-standard) var(--motion-ease);
 }
 
 .tabbar button.on .tabbar-label {
-  color: var(--text);
-  font-weight: 600;
+  opacity: 1;
+  transform: translateY(0);
 }
 /* Esfera central do Assistente: toda a geometria e o Liquid Glass derivam exclusivamente de --orb-size */
 .tabbar button.ai-center {
@@ -383,6 +398,26 @@ h3 {
   line-height: 1.12;
   margin: 0;
   color: var(--text);
+}
+.prompt-header-bar[data-title-size] {
+  transition: padding-block var(--motion-standard) var(--motion-ease);
+}
+.prompt-header-bar[data-title-size] .prompt-title {
+  transition: font-size var(--motion-standard) var(--motion-ease);
+}
+.prompt-header-bar[data-title-size="large"] {
+  padding-block: var(--space-3);
+}
+.prompt-header-bar[data-title-size="large"] .prompt-title {
+  font-size: clamp(29px, 8vw, 36px);
+}
+.prompt-header-bar[data-title-size="compact"],
+html[data-keyboard="open"] .tab-view-assistant > .prompt-header-bar {
+  padding-block: var(--space-1);
+}
+.prompt-header-bar[data-title-size="compact"] .prompt-title,
+html[data-keyboard="open"] .tab-view-assistant .prompt-title {
+  font-size: 23px;
 }
 .prompt-header-actions {
   display: inline-flex;
@@ -1812,10 +1847,11 @@ button.bus-glass-fab.primary:hover:not(:disabled) { border-color: var(--accent);
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-1);
+  gap: 0;
 }
 .scroll-assistant .prompt-header-top {
   flex-wrap: wrap;
+  column-gap: var(--space-1);
   row-gap: 4px;
 }
 .scroll-assistant .prompt-header-actions {
@@ -2293,7 +2329,7 @@ html[data-theme] .assistant-composer-wrap > input.assistant-file-input[hidden] {
   display: flex;
   gap: var(--space-1);
   overflow-x: auto;
-  padding-block: var(--space-1);
+  padding-block: 0 var(--space-1);
   scroll-snap-type: x mandatory;
   scrollbar-width: thin;
 }

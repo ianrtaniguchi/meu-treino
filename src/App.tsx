@@ -8,7 +8,7 @@ import { ensureSeed } from './data/seed'
 import { getFirebaseAuth, initSyncManager, subscribeLoginSuccess } from './data/sync'
 import { firebaseConfig } from './firebaseConfig'
 import { useSetting, useSyncStatus } from './hooks'
-import { DEFAULT_MAIN_NAV_TABS, getMainNavTabsSettingKey, getTabAccess, normalizeMainNavTabs } from './lib/navigation'
+import { DEFAULT_MAIN_NAV_TABS, getMainNavTabsSettingKey, getStartTab, getTabAccess, normalizeMainNavTabs } from './lib/navigation'
 import {
   DEFAULT_LOCK_TIMEOUT_MINUTES,
   getLockConfig,
@@ -139,7 +139,7 @@ export default function App() {
         return param as Tab
       }
     }
-    return 'hoje'
+    return getStartTab()
   })
   const [fitnessSection, setFitnessSection] = useState<FitnessSection>(() =>
     getSavedFitnessSection(),
@@ -164,6 +164,7 @@ export default function App() {
   const [firstLoginVisible, setFirstLoginVisible] = useState(false)
   const navRef = useRef<HTMLElement | null>(null)
   const mainRef = useRef<HTMLElement | null>(null)
+  const [homeTitleCompact, setHomeTitleCompact] = useState(false)
   const pointerDownRef = useRef<boolean>(false)
 
   const [noticiasItems, setNoticiasItems] = useState<IfesNoticia[]>([])
@@ -226,6 +227,7 @@ export default function App() {
 
   useLayoutEffect(() => {
     if (mainRef.current) mainRef.current.scrollTop = 0
+    setHomeTitleCompact(false)
   }, [tab, fitnessSection])
 
   useEffect(() => observeAppKeyboard(), [])
@@ -653,6 +655,10 @@ export default function App() {
         <main
           ref={mainRef}
           className={`scroll${tab === 'assistente' ? ' scroll-assistant' : ''}`}
+          onScroll={tab === 'hoje' ? (event) => {
+            const { scrollTop } = event.currentTarget
+            setHomeTitleCompact((compact) => scrollTop > (compact ? 16 : 64))
+          } : undefined}
           style={isCurrentlyLocked ? { visibility: 'hidden', pointerEvents: 'none' } : undefined}
           aria-hidden={isCurrentlyLocked}
           data-tab={displayedTab}
@@ -669,6 +675,7 @@ export default function App() {
             {tab === 'hoje' && (
               <Hoje
                 onNavigateTab={selectTab}
+                compactTitle={homeTitleCompact}
                 noticiasItems={noticiasItems}
                 gastosSummaryUnlocked={gastosSummaryUnlocked}
               />
@@ -771,7 +778,7 @@ export default function App() {
                     </span>
                   )}
                 </span>
-                <span className="tabbar-label" aria-hidden="true">{TAB_SHORT_LABELS[k] ?? label}</span>
+                {!isAi && <span className="tabbar-label" aria-hidden="true">{TAB_SHORT_LABELS[k] ?? label}</span>}
               </button>
             )
           })}

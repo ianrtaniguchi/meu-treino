@@ -119,12 +119,14 @@ export function useTodayModulesConfig(): {
 }
 export default function Hoje({
   onNavigateTab,
+  compactTitle = false,
   noticiasItems = [],
   gastosSummaryUnlocked = false,
 }: {
   onNavigateTab?: (tab: 'treino' | 'dieta' | 'corpo' | 'noticias' | 'onibus' | 'assistente' | 'faculdade' | 'gastos' | 'config') => void
   noticiasItems?: IfesNoticia[]
   gastosSummaryUnlocked?: boolean
+  compactTitle?: boolean
 }) {
   const syncStatus = useSyncStatus()
   const profileName = useSetting<string>('profileName', '')
@@ -226,6 +228,7 @@ export default function Hoje({
     <>
       <PromptTitle
         path="~/hoje"
+        size={compactTitle ? 'compact' : 'large'}
         rightSlot={
           <IconButton
             icon="config"
@@ -251,32 +254,30 @@ export default function Hoje({
       ) : (
         <div className="today-modules">
           {activeModules.map((mod) => {
-            return (
-              <button
-                type="button"
-                key={mod.id}
-                className="card tap card-action today-module"
-                onClick={() => {
-                  if (onNavigateTab) onNavigateTab(mod.targetTab)
-                }}
-              >
-                <span className="today-card-heading">
-                  <span className="today-card-title">
-                    <span className="module-icon">
-                      <Icon name={mod.icon} />
-                    </span>
-                    <b>{mod.title}</b>
+            const canExpand = mod.id === 'faculdade'
+              || (mod.id === 'noticias' && Boolean(latestNews))
+              || (mod.id === 'gastos' && gastosSummaryUnlocked && Boolean(expenseSummary))
+            const openModule = () => onNavigateTab?.(mod.targetTab)
+            const heading = (
+              <span className="today-card-heading">
+                <span className="today-card-title">
+                  <span className="module-icon">
+                    <Icon name={mod.icon} />
                   </span>
-                  <span className="today-card-link" aria-hidden="true"><Icon name="chevronRight" /></span>
+                  <b>{mod.title}</b>
                 </span>
-
+                <span className="today-card-link" aria-hidden="true"><Icon name="chevronRight" /></span>
+              </span>
+            )
+            const content = (
+              <>
                 {mod.id === 'treino' && (
                   <span className="module-content">
                     <span style={{ display: 'block' }}>
                       {hasTrained ? (
                         <span className="green">✓ Treinou hoje: {sessionNames}</span>
                       ) : (
-                        <span className="muted">Nenhum treino registrado hoje. Toque para iniciar.</span>
+                        <span className="muted">Nenhum treino registrado hoje.</span>
                       )}
                     </span>
                   </span>
@@ -284,7 +285,7 @@ export default function Hoje({
 
                 {mod.id === 'dieta' && (
                   <span className="module-content">
-                    <span className="row between small">
+                    <span className="row between small today-nutrition">
                       <span>Calorias: <b>{fmtNum(totals.kcal)}</b> / {goals.kcal} kcal</span>
                       <span>Prot: <b>{fmtNum(totals.p)}g</b> / {goals.p}g</span>
                     </span>
@@ -295,9 +296,9 @@ export default function Hoje({
                   <span className="module-content">
                     <span className="small muted" style={{ display: 'block' }}>
                       {favoriteBusLine ? (
-                        <span>Linha favorita fixada: <b>{favoriteBusLine}</b>. Toque para ver horários.</span>
+                        <span>Linha favorita <b>{favoriteBusLine}</b></span>
                       ) : (
-                        <span>Nenhuma linha de ônibus fixada nos favoritos. Toque para buscar horários.</span>
+                        <span>Nenhuma linha favorita.</span>
                       )}
                     </span>
                   </span>
@@ -306,12 +307,7 @@ export default function Hoje({
                 {mod.id === 'noticias' && (
                   <span className="module-content">
                     {latestNews ? (
-                      <span style={{ display: 'block' }}>
-                        <span style={{ display: 'block', fontWeight: 500, fontSize: 13.5 }}>{latestNews.title}</span>
-                        <span className="muted small" style={{ display: 'block', marginTop: 2 }}>
-                          {unreadNewsCount > 0 ? `${unreadNewsCount} notícias não lidas` : 'Todas as notícias lidas'}
-                        </span>
-                      </span>
+                      <span className="small">{latestNews.title}</span>
                     ) : (
                       <span className="muted small" style={{ display: 'block' }}>Nenhuma notícia recente do IFES Campus Vitória.</span>
                     )}
@@ -321,14 +317,14 @@ export default function Hoje({
                 {mod.id === 'agenda' && (
                   <span className="module-content">
                     <span className="muted small" style={{ display: 'block' }}>
-                      {isOwner ? 'Agenda do Google Calendar conectada (proprietário).' : 'Recurso restrito ao proprietário.'}
+                      {isOwner ? 'Google Calendar conectado.' : 'Recurso restrito ao proprietário.'}
                     </span>
                   </span>
                 )}
 
                 {mod.id === 'push' && (
                   <span className="module-content">
-                    <span className="muted small" style={{ display: 'block' }}>Toque para verificar lembretes push e notificações agendadas.</span>
+                    <span className="muted small">Lembretes e notificações agendadas.</span>
                   </span>
                 )}
 
@@ -378,9 +374,6 @@ export default function Hoje({
                   <span className="module-content small">
                     {gastosSummaryUnlocked && expenseSummary ? (
                       <>
-                        <span style={{ display: 'block' }}>
-                          Total do mês: <b>{formatCents(expenseSummary.summary.totalCents)}</b>
-                        </span>
                         <span className="muted" style={{ display: 'block' }}>
                           Categoria mais pesada:{' '}
                           {expenseSummary.summary.byCategory[0]
@@ -399,6 +392,44 @@ export default function Hoje({
                     )}
                   </span>
                 )}
+              </>
+            )
+            if (canExpand) {
+              return (
+                <details key={mod.id} className="card today-module">
+                  <summary>
+                    {heading}
+                    {mod.id === 'faculdade' && (
+                      <span className="small muted">
+                        {qacademicoAlerts.length > 0
+                          ? <span className="red">Alerta de faltas</span>
+                          : qacademicoCache.todayClasses.length > 0
+                            ? `${qacademicoCache.todayClasses.length} ${qacademicoCache.todayClasses.length === 1 ? 'aula' : 'aulas'} hoje`
+                            : nextFacultyClass?.course.name ?? 'Horários, prazos e notas'}
+                      </span>
+                    )}
+                    {mod.id === 'noticias' && (
+                      <span className="small muted">
+                        {unreadNewsCount === 1 ? '1 notícia não lida' : unreadNewsCount > 1
+                          ? `${unreadNewsCount} notícias não lidas`
+                          : 'Todas as notícias lidas'}
+                      </span>
+                    )}
+                    {mod.id === 'gastos' && expenseSummary && (
+                      <span className="small muted">Total do mês <b>{formatCents(expenseSummary.summary.totalCents)}</b></span>
+                    )}
+                  </summary>
+                  <div className="today-card-details">
+                    {content}
+                    <button type="button" className="small" onClick={openModule}>Abrir {mod.title}</button>
+                  </div>
+                </details>
+              )
+            }
+            return (
+              <button type="button" key={mod.id} className="card tap card-action today-module" onClick={openModule}>
+                {heading}
+                {content}
               </button>
             )
           })}
