@@ -19,6 +19,8 @@ export default {
   plugins: [
     'expo-router',
     'expo-secure-store',
+    ['expo-notifications', { enableRemoteNotifications: false, enableBackgroundRemoteNotifications: false }],
+    ['expo-splash-screen', { image: '../assets/branding/logo-transparent.png', imageWidth: 128, backgroundColor: '#0b0d11' }],
     ['expo-maps', { requestLocationPermission: true, locationPermission: 'Encontrar pontos de ônibus próximos de você.' }],
     ['expo-speech-recognition', { microphonePermission: 'Usar o microfone para conversar com a Iris.', speechRecognitionPermission: 'Reconhecer o que você diz à Iris.' }],
     ['expo-local-authentication', { faceIDPermission: 'Usar o Face ID para desbloquear o Meu Treino.' }],
