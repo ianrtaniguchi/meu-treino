@@ -1,3 +1,5 @@
+import type { ContextMemory } from '../../shared/assistant-context'
+
 export const HUB_IA_DEFAULT_REPO = 'ianrtaniguchi/hub-ia'
 export const GITHUB_API_BASE = 'https://api.github.com'
 export const HUB_CACHE_TTL_MS = 5 * 60 * 1000
@@ -19,6 +21,7 @@ export interface HubPersona {
 
 export interface HubIaContext {
   memoryPrompt: string
+  memory?: ContextMemory[]
   personas: HubPersona[]
   source: 'github' | 'fallback'
 }
@@ -269,11 +272,20 @@ export async function fetchHubIaContext(
     ])
 
     const memoryParts: string[] = []
+    const memory: ContextMemory[] = []
+    const addMemory = (source: string, markdown: string) => {
+      for (const line of markdown.split('\n')) {
+        const text = line.trim()
+        if (text && !/^#{1,6}\s/.test(text)) memory.push({ source, text })
+      }
+    }
     if (perfil?.trim()) {
       memoryParts.push(`[Memória hub-ia — Perfil do Ian]\n${perfil.trim()}`)
+      addMemory('perfil', perfil)
     }
     if (preferencias?.trim()) {
       memoryParts.push(`[Memória hub-ia — Preferências]\n${preferencias.trim()}`)
+      addMemory('preferencias', preferencias)
     }
     if (memoria?.trim()) {
       const memLines = memoria.trim().split('\n')
@@ -281,6 +293,7 @@ export async function fetchHubIaContext(
       if (recentMem) {
         memoryParts.push(`[Memória hub-ia — Aprendizados Recentes]\n${recentMem}`)
       }
+      addMemory('memoria', memLines.slice(-120).join('\n'))
     }
     if (inbox?.trim()) {
       const pendingLines = inbox
@@ -291,6 +304,7 @@ export async function fetchHubIaContext(
       if (pendingLines.length > 0) {
         memoryParts.push(`[Memória hub-ia — Inbox Atual]\n${pendingLines.join('\n')}`)
       }
+      addMemory('inbox', pendingLines.join('\n'))
     }
     if (treeResult.ok && Array.isArray(treeResult.files) && treeResult.files.length > 0) {
       const activePaths = treeResult.files
@@ -298,6 +312,7 @@ export async function fetchHubIaContext(
         .slice(0, 15)
         .map((f) => `- ${f.path}`)
       if (activePaths.length > 0) {
+        addMemory('projetos', activePaths.join('\n'))
         memoryParts.push(
           `[Memória hub-ia — Projetos, Planos e Estudos (use read_hub_note para abrir)]\n${activePaths.join('\n')}`,
         )
@@ -307,6 +322,7 @@ export async function fetchHubIaContext(
     const personas = ghPersonas.length > 0 ? ghPersonas : DEFAULT_PERSONAS
     const data: HubIaContext = {
       memoryPrompt: memoryParts.join('\n\n'),
+      memory,
       personas,
       source: memoryParts.length > 0 || ghPersonas.length > 0 ? 'github' : 'fallback',
     }
@@ -1033,3 +1049,4 @@ export async function tuneHubPersona(
     path: filePath,
   }
 }
+

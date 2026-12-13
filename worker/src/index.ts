@@ -1,4 +1,9 @@
 import type { LocalModelsNamespace } from './local-models'
+import {
+  compactToolResult, CONTEXT_POLICY, estimateContextTokens, includePreviousReadDomains, planContext,
+  RECOVERABLE_DOMAINS, recoveryTools, selectContextMemory, selectHistory, usesAdaptiveContext,
+  type ContextMessage,
+} from '../../shared/assistant-context'
 import { generateGeminiJson, type GeminiRequest } from './gemini'
 import {
   ASSISTANT_PHOTO_SCHEMA,
@@ -289,6 +294,7 @@ const ALLOWED_TOP_FIELDS = new Set([
   'reminder_action',
   'agent_action',
   'persona_id',
+  'context',
 ])
 
 const ALLOWED_ROLES = new Set(['system', 'user', 'assistant', 'tool'])
@@ -1048,6 +1054,7 @@ async function handleMoodleRestRequest(
 // ---------- Validação e montagem do corpo da requisição ----------
 
 interface ValidatedClientFields {
+  context?: { id: string; round: number; calls: number; outcomes: Array<{ name: string; ok: boolean }> }
   messages?: unknown[]
   tools?: unknown[]
   tool_choice?: unknown
@@ -1165,6 +1172,20 @@ function validateClientPayload(raw: unknown): ValidatedClientFields {
   const out: ValidatedClientFields = {
     messages: obj.messages,
     max_tokens: DEFAULT_MAX_TOKENS,
+  }
+  if (obj.context !== undefined) {
+    const ctx = obj.context as Record<string, unknown> | null
+    if (!ctx || ctx.version !== CONTEXT_POLICY.version || typeof ctx.id !== 'string' ||
+      !/^[\w-]{1,64}$/.test(ctx.id) || typeof ctx.round !== 'number' || !Number.isInteger(ctx.round) ||
+      ctx.round < 0 || ctx.round > CONTEXT_POLICY.maxToolRounds || typeof ctx.calls !== 'number' ||
+      !Number.isInteger(ctx.calls) || ctx.calls < ctx.round || ctx.calls >= CONTEXT_POLICY.maxProviderCalls ||
+      !Array.isArray(ctx.outcomes) || ctx.outcomes.length > CONTEXT_POLICY.maxToolCallsPerRound) {
+      throw new Error('Contexto de conversa inválido.')
+    }
+    const outcomes = ctx.outcomes.flatMap((value) =>
+      typeof value?.name === 'string' && /^[a-z_]{1,48}$/.test(value.name) && typeof value.ok === 'boolean'
+        ? [{ name: value.name, ok: value.ok }] : [])
+    out.context = { id: ctx.id, round: ctx.round, calls: ctx.calls, outcomes }
   }
 
   if (obj.max_tokens !== undefined) {
