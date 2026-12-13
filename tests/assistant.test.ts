@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { buildBackup, importBackup } from '../src/data/backup'
 import { db, runApplyingRemote, SYNCABLE_SETTINGS } from '../src/data/db'
 import { ensureSeed } from '../src/data/seed'
@@ -76,6 +76,24 @@ function mockLocalModelRequest(url: RequestInfo | URL) {
 describe('Assistente de IA no App (ferramentas, rascunhos, privacidade e isolamento)', () => {
   beforeEach(async () => {
     await resetDb()
+  })
+
+  it.each([
+    ['groq_rate_limit', 'limite (TPM) da Groq atingido.'],
+    ['worker_minute_limit', 'limite de requisições por minuto do Meu Treino atingido.'],
+    ['worker_daily_limit', 'limite diário de mensagens do Meu Treino atingido.'],
+  ])('mostra a origem de %s e aguarda a janela indicada sem reenviar', async (code, message) => {
+    const started = Date.now()
+    const fetcher = vi.fn(async () => Response.json({ code, error: `error: ${message}` }, {
+      status: 429, headers: { 'Retry-After': '31' },
+    }))
+    const error = await sendAssistantTurn('Oi', [], { getToken: async () => 'test-token', fetcher })
+      .catch((failure: unknown) => failure)
+    expect(error).toMatchObject({ message: expect.stringContaining(message) })
+    const retryAt = (error as { retryAt: number }).retryAt
+    expect(retryAt).toBeGreaterThanOrEqual(started + 31_000)
+    expect(retryAt).toBeLessThanOrEqual(Date.now() + 31_000)
+    expect(fetcher).toHaveBeenCalledTimes(1)
   })
 
   it.each([undefined, false, true])('envia modo explícito e protege contexto local: %s', async (unrestricted) => {

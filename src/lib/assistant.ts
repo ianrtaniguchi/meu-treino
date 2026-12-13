@@ -2437,6 +2437,26 @@ function mapHttpError(status: number, serverError?: string): string {
   return `error: falha no assistente (HTTP ${status}). Tente novamente em instantes.`
 }
 
+export class AssistantRateLimitError extends Error {
+  constructor(message: string, readonly retryAt?: number) {
+    super(message)
+  }
+}
+
+function chatResponseError(response: Response, payload: WorkerChatResponse): Error {
+  if (response.status !== 429 || !payload.error || !['groq_rate_limit', 'worker_minute_limit', 'worker_daily_limit'].includes(payload.code ?? '')) {
+    return new Error(mapHttpError(response.status, payload.error))
+  }
+
+  const retryAfter = response.headers.get('Retry-After')?.trim() ?? ''
+  const seconds = /^\d+$/.test(retryAfter) ? Number(retryAfter) : 0
+  const retryAt = seconds > 0 && seconds <= 2_147_483 ? Date.now() + seconds * 1_000 : undefined
+  const wait = retryAt
+    ? ` Tente novamente a partir de ${new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeStyle: 'medium' }).format(retryAt)}.`
+    : ' Aguarde um pouco antes de tentar novamente.'
+  return new AssistantRateLimitError(payload.error + wait, retryAt)
+}
+
 export interface AssistantLocalModel {
   key: string
   name: string
@@ -2622,7 +2642,7 @@ export async function sendAssistantTurn(
 
     if (!res.ok) {
       if (payload.code === 'chat_output_limit' && hasInteractiveItems()) return reply()
-      throw new Error(mapHttpError(res.status, payload.error))
+      throw chatResponseError(res, payload)
     }
 
     if (Array.isArray(payload.agent_steps) && payload.agent_steps.length > 0) {
@@ -2731,9 +2751,9 @@ export async function sendAssistantTurn(
   const finalPayload = (await finalRes.json().catch(() => ({}))) as WorkerChatResponse
 
   if (!finalRes.ok) {
-    if (options.unrestricted) throw new Error(mapHttpError(finalRes.status, finalPayload.error))
+    if (options.unrestricted) throw chatResponseError(finalRes, finalPayload)
     if (!hasInteractiveItems()) {
-      throw new Error(mapHttpError(finalRes.status, finalPayload.error))
+      throw chatResponseError(finalRes, finalPayload)
     }
     return reply()
   }

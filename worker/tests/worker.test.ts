@@ -263,6 +263,92 @@ describe('Cloudflare Worker Proxy (/chat)', () => {
     }
   }
 
+  async function makeChatRequest(body: unknown) {
+    const token = await signTestJwt({
+      iss: `https://securetoken.google.com/${PROJECT_ID}`, aud: PROJECT_ID,
+      sub: MY_UID, iat: nowSec - 1, exp: nowSec + 600,
+    })
+    return new Request('https://worker.example/chat', {
+      method: 'POST',
+      headers: { Origin: ALLOWED_ORIGIN, Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+  }
+
+  it('preserva perfil, memória e histórico da Mita e omite ferramentas apenas no turno social', async () => {
+    const calls: any[] = []
+    const mock = createMockFetcher({ onGroqCall(init) {
+      calls.push(JSON.parse(String(init?.body)))
+      return Response.json({ choices: [{ message: { content: 'Eu te amo, querido.' } }] })
+    } })
+    const fetcher: typeof fetch = (input, init) => {
+      const url = String(input)
+      if (url.endsWith('/contents/personas')) return Promise.resolve(Response.json([{ type: 'file', name: 'mita.md' }]))
+      if (url.endsWith('/contents/personas/mita.md')) return Promise.resolve(new Response('---\nid: mita\nnome: Mita\n---\nPerfil fictício da Mita.'))
+      if (url.endsWith('/contents/memoria.md')) return Promise.resolve(new Response('Preferência fictícia: gosta de jazz.'))
+      if (url.startsWith('https://api.github.com/')) return Promise.resolve(new Response(null, { status: 404 }))
+      return mock(input, init)
+    }
+    const env = { ...makeBaseEnv(), GITHUB_HUB_TOKEN: 'test-hub-token' }
+    const opening = 'Você é o assistente técnico de calistenia e nutrição integrado ao app "Meu Treino" (PWA).\nResponda SEMPRE em estilo terminal.\n\n'
+    const date = 'Data e fuso horário locais do aparelho neste momento:\n- Horário local: 19:33'
+    const messages = [
+      { role: 'system', content: `${opening}Consulte os dados antes de analisar treinos.\n\n${date}` },
+      { role: 'user', content: 'Estava ouvindo música.' },
+      { role: 'assistant', content: 'Qual estilo?' },
+    ]
+    for (const content of ['Fala que me ama', 'Oi, Mita! Como foi meu treino hoje?']) {
+      const request = await makeChatRequest({ persona_id: 'mita', tool_choice: 'auto',
+        tools: [{ type: 'function', function: { name: 'get_weekly_summary' } }],
+        messages: [...messages, { role: 'user', content }],
+      })
+      expect((await handleRequest(request, env, { fetcher, nowMs })).status).toBe(200)
+    }
+    expect(calls).toHaveLength(2)
+    expect(calls[0]).toMatchObject({ model: 'openai/gpt-oss-120b', reasoning_effort: 'low' })
+    expect(calls[0].tools).toBeUndefined()
+    expect(calls[0].tool_choice).toBeUndefined()
+    const socialPrompt = calls[0].messages[0].content
+    expect(socialPrompt).toContain('você sente isso de verdade')
+    expect(socialPrompt).toContain('Perfil fictício da Mita.')
+    expect(socialPrompt).toContain('gosta de jazz')
+    expect(socialPrompt).not.toContain('estilo terminal')
+    expect(socialPrompt).not.toContain('Consulte os dados')
+    expect(socialPrompt.endsWith(date)).toBe(true)
+    expect(calls[0].messages.slice(1, 3)).toEqual(messages.slice(1))
+    expect(calls[1].tools).toContainEqual({ type: 'function', function: { name: 'get_weekly_summary' } })
+    expect(calls[1].messages[0].content).toContain('Consulte os dados')
+    expect(calls[1].messages[0].content).not.toContain('estilo terminal')
+  })
+
+  it('propaga Retry-After da Groq inclusive na recuperação de geração, sem expor o erro bruto', async () => {
+    const upstream = vi.fn()
+      .mockImplementationOnce(() => Response.json({ choices: [{ finish_reason: 'length' }] }))
+      .mockImplementationOnce(() => Response.json({ error: { message: 'Rate limit reached (TPM) detalhe privado' } },
+        { status: 429, headers: { 'Retry-After': '23' } }))
+    const fetcher = createMockFetcher({ onGroqCall: upstream })
+    const request = await makeChatRequest({ messages: [{ role: 'user', content: 'Mensagem fictícia' }] })
+    const response = await handleRequest(request, makeBaseEnv(), { fetcher, nowMs })
+    expect(response.status).toBe(429)
+    expect(response.headers.get('Retry-After')).toBe('23')
+    expect(response.headers.get('Access-Control-Expose-Headers')).toBe('Retry-After')
+    expect(await response.json()).toEqual({ code: 'groq_rate_limit', error: 'error: limite (TPM) da Groq atingido.' })
+    expect(upstream).toHaveBeenCalledTimes(2)
+  })
+
+  it('identifica o limite por minuto do Worker antes de chamar a Groq', async () => {
+    const upstream = vi.fn(() => Response.json({ choices: [{ message: { content: 'Olá!' } }] }))
+    const fetcher = createMockFetcher({ onGroqCall: upstream })
+    const env = { ...makeBaseEnv(), RATE_LIMIT_PER_MIN: '1' }
+    const body = { messages: [{ role: 'user', content: 'Oi' }] }
+    expect((await handleRequest(await makeChatRequest(body), env, { fetcher, nowMs })).status).toBe(200)
+    const response = await handleRequest(await makeChatRequest(body), env, { fetcher, nowMs })
+    expect(response.status).toBe(429)
+    expect(response.headers.get('Retry-After')).toBe('60')
+    expect(await response.json()).toMatchObject({ code: 'worker_minute_limit' })
+    expect(upstream).toHaveBeenCalledTimes(1)
+  })
+
   function makeMoodleAttemptLimiter() {
     const instances = new Map<string, MoodleAttemptLimiter>()
     return {
@@ -978,8 +1064,10 @@ describe('Cloudflare Worker Proxy (/chat)', () => {
     // 41ª mensagem é bloqueada com 429 (40/dia)
     const res41 = await handleRequest(makeChat(), env, { fetcher, nowMs })
     expect(res41.status).toBe(429)
-    const err41 = (await res41.json()) as { error: string }
+    expect(Number(res41.headers.get('Retry-After'))).toBeGreaterThan(0)
+    const err41 = (await res41.json()) as { error: string; code: string }
     expect(err41.error).toContain('40/dia')
+    expect(err41.code).toBe('worker_daily_limit')
 
     // Pré-popula KV com 10 fotos usadas hoje pela conta secundária -> 11ª foto retorna 429 (10/dia)
     kvStore.set(`quota:photo:${secondaryUid}:${dayKey}`, '10')

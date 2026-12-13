@@ -120,6 +120,11 @@ async function setup(browser, { width, height, standalone = false, identity = 'o
     }
     if (identity !== 'guest' && url.pathname.endsWith('/chat')) {
       if (backend === 'unavailable') return route.fulfill({ headers, status: 503, json: { error: 'Servidor indisponível' } })
+      if (backend === 'rate-limited') return route.fulfill({
+        headers: { ...headers, 'access-control-expose-headers': 'Retry-After', 'Retry-After': '3' },
+        status: 429,
+        json: { code: 'groq_rate_limit', error: 'error: limite (TPM) da Groq atingido.' },
+      })
       if (backend === 'waiting') await response
       return route.fulfill({ headers, json: { choices: [{ message: { content: longReply } }] } })
     }
@@ -291,6 +296,20 @@ async function conversation(browser, engine) {
     await log.getByRole('button', { name: /tentar novamente/i }).click()
     await log.getByRole('alert').waitFor({ state: 'hidden' })
     await replies.nth(7).waitFor({ state: 'attached' })
+    await page.getByRole('button', { name: /unrestricted.*ativo/i }).click()
+    test.setBackend('rate-limited')
+    await input.fill('Fala que me ama')
+    await send.click()
+    await log.getByText(/limite \(TPM\) da Groq atingido/i).waitFor()
+    const retry = log.getByRole('button', { name: /tentar novamente/i })
+    assert.equal(await retry.isDisabled(), true)
+    await input.fill('Rascunho durante o limite')
+    assert.equal(await send.isDisabled(), true)
+    await verifyGeometry(page, engine + ' limite da Groq')
+    test.setBackend('ready')
+    await retry.click()
+    await log.getByRole('alert').waitFor({ state: 'hidden' })
+    assert.equal(await input.inputValue(), 'Rascunho durante o limite')
     await input.focus()
     await page.evaluate(() => window.setTestKeyboard(420, 16))
     await page.waitForFunction(() => document.documentElement.dataset.keyboard === 'open')

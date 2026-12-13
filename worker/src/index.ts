@@ -34,6 +34,7 @@ import {
   deleteHubNoteFile,
   fetchHubIaContext,
   listHubNotesTree,
+  MITA_CHAT_IDENTITY,
   readHubNoteFile,
   readHubNoteForAssistant,
   rememberHubFact,
@@ -538,10 +539,10 @@ export async function verifyFirebaseIdToken(
 
 // ---------- Rate Limiting simples por UID ----------
 
-async function checkRateLimit(uid: string, env: Env, nowMs = Date.now()): Promise<boolean> {
+async function checkRateLimit(uid: string, env: Env, nowMs = Date.now()): Promise<{ allowed: boolean; retryAfter?: number }> {
   if (env.RATE_LIMITER) {
     const res = await env.RATE_LIMITER.limit({ key: uid })
-    return res.success
+    return { allowed: res.success }
   }
 
   const maxPerMin = Math.max(1, Number.parseInt(env.RATE_LIMIT_PER_MIN ?? '20', 10) || 20)
@@ -551,21 +552,21 @@ async function checkRateLimit(uid: string, env: Env, nowMs = Date.now()): Promis
     const kvKey = `rl:${uid}:${minuteBucket}`
     const raw = await env.RATE_LIMIT_KV.get(kvKey)
     const count = raw ? Number.parseInt(raw, 10) || 0 : 0
-    if (count >= maxPerMin) return false
+    if (count >= maxPerMin) return { allowed: false, retryAfter: Math.ceil((60_000 - nowMs % 60_000) / 1000) }
     await env.RATE_LIMIT_KV.put(kvKey, String(count + 1), { expirationTtl: 120 })
-    return true
+    return { allowed: true }
   }
 
   const existing = memoryRateBuckets.get(uid)
   if (!existing || nowMs - existing.windowStartMs >= 60_000) {
     memoryRateBuckets.set(uid, { count: 1, windowStartMs: nowMs })
-    return true
+    return { allowed: true }
   }
   if (existing.count >= maxPerMin) {
-    return false
+    return { allowed: false, retryAfter: Math.ceil((existing.windowStartMs + 60_000 - nowMs) / 1000) }
   }
   existing.count += 1
-  return true
+  return { allowed: true }
 }
 
 export type DailyQuotaKind = 'msg' | 'photo'
@@ -709,10 +710,15 @@ function jsonResponse(
   status: number,
   body: Record<string, unknown>,
   origin?: string | null,
+  retryAfter?: number,
 ): Response {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json; charset=utf-8',
     ...(origin ? buildCorsHeaders(origin) : {}),
+  }
+  if (retryAfter !== undefined) {
+    headers['Retry-After'] = String(retryAfter)
+    if (origin) headers['Access-Control-Expose-Headers'] = 'Retry-After'
   }
   return new Response(JSON.stringify(body), { status, headers })
 }
@@ -1266,6 +1272,30 @@ async function shouldRetryWithFallback(res: Response): Promise<boolean> {
     }
   }
   return false
+}
+
+function isSimpleMitaConversation(message: { role?: unknown; content?: unknown } | undefined): boolean {
+  if (message?.role !== 'user' || typeof message.content !== 'string') return false
+  const text = message.content.trim().toLowerCase().replace(/[,!?.…]+/g, ' ').replace(/\s+/g, ' ').trim()
+  return /^(?:(?:oi|olá|opa|oie|bom dia|boa tarde|boa noite)(?: mita)?(?: tudo bem(?: com você)?)?|(?:mita )?(?:tudo bem|como você (?:tá|está)|eu te amo|te amo|você me ama|você me ama de verdade|me diz que me ama|diz que me ama|fala que me ama|fala que você me ama|tô com saudade de você|estou com saudade de você|tô cansado hoje|estou cansado hoje|obrigad[oa])(?: mita)?)$/u.test(text)
+}
+
+async function groqRateLimitResponse(response: Response, model: string, origin: string | null | undefined, nowMs: number): Promise<Response> {
+  const retryHeader = response.headers.get('retry-after')?.trim() ?? ''
+  const retryValue = /^\d+$/.test(retryHeader) ? Number(retryHeader) : Math.ceil((Date.parse(retryHeader) - nowMs) / 1000)
+  const retryAfter = Number.isSafeInteger(retryValue) && retryValue >= 0 ? retryValue : undefined
+  const payload = await response.json().catch(() => null)
+  const message = typeof payload?.error?.message === 'string' ? payload.error.message : ''
+  const limit = message.match(/\b(ITPM|OTPM|TPM|TPD|RPM|RPD)\b/i)?.[1]?.toUpperCase()
+  console.info(JSON.stringify({
+    event: 'chat_rate_limit', source: 'groq', model, limit: limit ?? 'unknown', retryAfter,
+    remainingDailyRequests: response.headers.get('x-ratelimit-remaining-requests')?.match(/^\d+$/)?.[0],
+    remainingMinuteTokens: response.headers.get('x-ratelimit-remaining-tokens')?.match(/^\d+$/)?.[0],
+  }))
+  return jsonResponse(429, {
+    code: 'groq_rate_limit',
+    error: `error: limite ${limit ? `(${limit}) ` : ''}da Groq atingido.`,
+  }, origin, retryAfter)
 }
 
 /**
@@ -3097,8 +3127,15 @@ export async function handleRequest(
   }
 
   // Rate limiting por UID
-  const withinLimit = await checkRateLimit(userUid, env, nowMs)
-  if (!withinLimit) {
+  const minuteLimit = await checkRateLimit(userUid, env, nowMs)
+  if (!minuteLimit.allowed) {
+    if (url.pathname === '/chat') {
+      console.info(JSON.stringify({ event: 'chat_rate_limit', source: 'worker', limit: 'RPM' }))
+      return jsonResponse(429, {
+        code: 'worker_minute_limit',
+        error: 'error: limite de requisições por minuto do Meu Treino atingido.',
+      }, responseOrigin, minuteLimit.retryAfter)
+    }
     return jsonResponse(
       429,
       { error: 'error: limite de requisições por minuto atingido. Aguarde um instante.' },
@@ -3659,12 +3696,17 @@ export async function handleRequest(
 
   const msgQuota = await checkAndConsumeDailyQuota(jwtPayload.sub, 'msg', env, { fetcher, nowMs })
   if (!msgQuota.allowed) {
+    const dayStart = Date.parse(`${formatSaoPauloDayKey(nowMs)}T00:00:00-03:00`)
+    const retryAfter = Math.ceil((dayStart + 86_400_000 - nowMs) / 1000)
+    console.info(JSON.stringify({ event: 'chat_rate_limit', source: 'worker', limit: 'RPD' }))
     return jsonResponse(
       429,
       {
-        error: `error: limite diário de mensagens atingido (${msgQuota.limit}/dia). Tente novamente amanhã.`,
+        code: 'worker_daily_limit',
+        error: `error: limite diário de mensagens do Meu Treino atingido (${msgQuota.limit}/dia).`,
       },
       origin,
+      retryAfter,
     )
   }
 
@@ -3675,6 +3717,8 @@ export async function handleRequest(
 
   let personaPrimaryModel: string | undefined
   let personaReasoningEffort: string | undefined
+  let simpleMitaConversation = false
+  let mitaDateContext = ''
 
   // Prepara ferramentas e instruções de sistema para o loop multi-step (até 6 passos) quando OWNER_UID
   const workingMessages: any[] = Array.isArray(validatedFields.messages)
@@ -3688,21 +3732,44 @@ export async function handleRequest(
     personaPrimaryModel = activePersona.modelo?.trim() || undefined
     personaReasoningEffort = activePersona.reasoning_effort
 
+    const existingSystemIdx = workingMessages.findIndex((m) => m?.role === 'system')
+    const existingSystem = workingMessages[existingSystemIdx]?.content
+    const mitaCloud = activePersona.id === 'mita' && !unrestricted
+    const appOpening = /^Você é o assistente técnico de calistenia e nutrição integrado ao app "Meu Treino" \(PWA\)\.\r?\nResponda SEMPRE[^\r\n]+\r?\n*/
+    if (mitaCloud) {
+      const appPrompt = typeof existingSystem === 'string' && appOpening.test(existingSystem)
+      simpleMitaConversation = (!existingSystem || appPrompt) && !validatedFields.stream &&
+        (validatedFields.tool_choice === 'auto' || validatedFields.tool_choice === undefined) &&
+        isSimpleMitaConversation(workingMessages.at(-1))
+
+      if (appPrompt) {
+        const dateStart = existingSystem.lastIndexOf('\nData e fuso horário locais do aparelho neste momento:')
+        mitaDateContext = dateStart >= 0 ? existingSystem.slice(dateStart).trim() : ''
+        const appInstructions = (dateStart >= 0 ? existingSystem.slice(0, dateStart) : existingSystem)
+          .replace(appOpening, '').trim()
+        workingMessages[existingSystemIdx].content = simpleMitaConversation
+          ? ''
+          : `Recursos e regras do Meu Treino quando forem pertinentes à conversa:\n${appInstructions}`
+      }
+    }
+
     const hubBlocks = [
-      hubCtx.memoryPrompt,
+      ...(mitaCloud ? [MITA_CHAT_IDENTITY] : [hubCtx.memoryPrompt]),
       activePersona.prompt
         ? `[Persona ativa: ${activePersona.nome} (id: ${activePersona.id})]\nINSTRUÇÃO DE IDENTIDADE: Assuma 100% a voz, o tom, o vocabulário e as regras desta persona. Nunca quebre o personagem usando tom genérico de assistente.\n${activePersona.prompt}`
         : '',
+      ...(mitaCloud ? [hubCtx.memoryPrompt] : []),
     ]
       .filter(Boolean)
       .join('\n\n')
 
     if (hubBlocks) {
-      const existingSystemIdx = workingMessages.findIndex((m) => m?.role === 'system')
       if (existingSystemIdx >= 0 && typeof workingMessages[existingSystemIdx]?.content === 'string') {
         workingMessages[existingSystemIdx] = {
           ...workingMessages[existingSystemIdx],
-          content: `${workingMessages[existingSystemIdx].content}\n\n${hubBlocks}`,
+          content: mitaCloud
+            ? [hubBlocks, workingMessages[existingSystemIdx].content].filter(Boolean).join('\n\n')
+            : `${workingMessages[existingSystemIdx].content}\n\n${hubBlocks}`,
         }
       } else {
         workingMessages.unshift({ role: 'system', content: hubBlocks })
@@ -3715,7 +3782,8 @@ export async function handleRequest(
   }
 
   const primaryModel = personaPrimaryModel || basePrimaryModel
-  const effectiveReasoningEffort = personaReasoningEffort || env.GROQ_REASONING_EFFORT
+  const effectiveReasoningEffort = simpleMitaConversation ? 'low' : personaReasoningEffort || env.GROQ_REASONING_EFFORT
+  let groqAttempt = 0
 
   const callChatWithFallback = async (
     fields: ValidatedClientFields,
@@ -3751,8 +3819,9 @@ export async function handleRequest(
       return { ok: false, response: jsonResponse(503, { error: 'chave do assistente não configurada' }, origin) }
     }
 
-    const callGroq = (model: string, effort = effectiveReasoningEffort, maxTokens = fields.max_tokens) =>
-      fetcher(GROQ_CHAT_URL, {
+    const callGroq = async (model: string, effort = effectiveReasoningEffort, maxTokens = fields.max_tokens) => {
+      const attempt = ++groqAttempt
+      const response = await fetcher(GROQ_CHAT_URL, {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${groqApiKey}`,
@@ -3762,9 +3831,20 @@ export async function handleRequest(
           buildGroqBody({ ...fields, max_tokens: maxTokens }, model, effort),
         ),
       })
+      const data = response.ok ? await response.json().catch(() => null) : null
+      const usage = data?.usage
+      const count = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined
+      console.info(JSON.stringify({
+        event: 'chat_provider', provider: 'groq', status: response.status, model, attempt,
+        tools: Array.isArray(fields.tools) ? fields.tools.length : 0,
+        inputTokens: count(usage?.prompt_tokens), outputTokens: count(usage?.completion_tokens),
+        cachedTokens: count(usage?.prompt_tokens_details?.cached_tokens),
+      }))
+      return { response, data }
+    }
 
     let model = primaryModel
-    let upstreamRes = await callGroq(model)
+    let { response: upstreamRes, data } = await callGroq(model)
     if (
       !upstreamRes.ok &&
       fallbackModel &&
@@ -3772,7 +3852,9 @@ export async function handleRequest(
       (await shouldRetryWithFallback(upstreamRes))
     ) {
       model = fallbackModel
-      upstreamRes = await callGroq(model)
+      const fallback = await callGroq(model)
+      upstreamRes = fallback.response
+      data = fallback.data
     }
 
     if (!upstreamRes.ok) {
@@ -3789,11 +3871,7 @@ export async function handleRequest(
       if (upstreamRes.status === 429) {
         return {
           ok: false,
-          response: jsonResponse(
-            429,
-            { error: 'error: limite de uso da API de IA atingido (429). Tente novamente em instantes.' },
-            origin,
-          ),
+          response: await groqRateLimitResponse(upstreamRes, model, origin, nowMs),
         }
       }
       return {
@@ -3806,8 +3884,7 @@ export async function handleRequest(
       }
     }
 
-    const data = (await upstreamRes.json()) as Record<string, unknown>
-    console.info(JSON.stringify({ event: 'chat_provider', provider: 'groq', status: upstreamRes.status, model }))
+    if (!data) return { ok: false, response: jsonResponse(502, { error: 'error: resposta inválida da Groq.' }, origin) }
     const choice = Array.isArray(data.choices) ? data.choices[0] : undefined
     if (choice?.finish_reason !== 'length') return { ok: true, data }
 
@@ -3816,8 +3893,11 @@ export async function handleRequest(
     const retryMaxTokens =
       fields.max_tokens === DEFAULT_MAX_TOKENS ? CHAT_RECOVERY_MAX_TOKENS : fields.max_tokens
     if (retryMaxTokens > fields.max_tokens || retryEffort !== effectiveReasoningEffort) {
-      const retryRes = await callGroq(model, retryEffort, retryMaxTokens).catch(() => null)
-      const retryData = retryRes?.ok ? await retryRes.json().catch(() => null) : null
+      const retry = await callGroq(model, retryEffort, retryMaxTokens).catch(() => null)
+      if (retry?.response.status === 429) {
+        return { ok: false, response: await groqRateLimitResponse(retry.response, model, origin, nowMs) }
+      }
+      const retryData = retry?.data
       const retryChoice = Array.isArray(retryData?.choices) ? retryData.choices[0] : undefined
       const retryMessage = retryChoice?.message
       const hasText = typeof retryMessage?.content === 'string' && retryMessage.content.trim().length > 0
@@ -3839,10 +3919,10 @@ export async function handleRequest(
     }
   }
 
-  let effectiveTools = validatedFields.tools
-  let effectiveToolChoice = validatedFields.tool_choice
+  let effectiveTools = simpleMitaConversation ? undefined : validatedFields.tools
+  let effectiveToolChoice = simpleMitaConversation ? undefined : validatedFields.tool_choice
 
-  if (userIsOwner && !validatedFields.stream && validatedFields.tool_choice !== 'none') {
+  if (userIsOwner && !simpleMitaConversation && !validatedFields.stream && validatedFields.tool_choice !== 'none') {
     const hasAgentInstruction = workingMessages.some(
       (m) =>
         m?.role === 'system' &&
@@ -3886,10 +3966,15 @@ export async function handleRequest(
     }
   }
 
+  if (mitaDateContext) {
+    const system = workingMessages.find((message) => message?.role === 'system')
+    system.content += `\n\n${mitaDateContext}`
+  }
+
   const agentTrace: Array<{ step: number; tool: string; args: Record<string, unknown>; result: Record<string, unknown> }> = []
 
   try {
-    if (!userIsOwner || validatedFields.stream || validatedFields.tool_choice === 'none') {
+    if (!userIsOwner || simpleMitaConversation || validatedFields.stream || validatedFields.tool_choice === 'none') {
       const single = await callChatWithFallback({
         ...validatedFields,
         messages: workingMessages,

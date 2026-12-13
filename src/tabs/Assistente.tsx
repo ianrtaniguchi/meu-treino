@@ -10,6 +10,7 @@ import { useSyncStatus } from '../hooks'
 import { formatCents } from '../lib/expenses'
 import {
   applyConfirmedDraft,
+  AssistantRateLimitError,
   cancelPushReminderCard,
   clearAssistantHistory,
   confirmCalendarCard,
@@ -83,6 +84,7 @@ export type AssistantRetryPayload =
 export interface AssistantFailedTurn {
   id: string
   message: string
+  retryAt?: number
   retryPayload: AssistantRetryPayload
 }
 
@@ -229,6 +231,7 @@ export async function runTextTurnWithGuard(params: RunTextTurnParams): Promise<b
     params.onError({
       id: uid(),
       message: formatAssistantErrorMessage(error),
+      retryAt: error instanceof AssistantRateLimitError ? error.retryAt : undefined,
       retryPayload: {
         kind: 'text',
         text: params.text,
@@ -303,6 +306,17 @@ export default function Assistente() {
   const [loadingStatus, setLoadingStatus] = useState('Pensando...')
   const [pendingUserMsg, setPendingUserMsg] = useState<ChatTurnMessage | null>(null)
   const [failedTurn, setFailedTurn] = useState<AssistantFailedTurn | null>(null)
+  const retryAt = failedTurn?.retryAt
+  const failedTurnId = failedTurn?.id
+  const currentModeRateLimited = Boolean(retryAt && failedTurn?.retryPayload.kind === 'text' &&
+    failedTurn.retryPayload.userMsg.unrestricted === unrestricted)
+  useEffect(() => {
+    if (!retryAt) return
+    const timer = window.setTimeout(() => {
+      setFailedTurn((current) => current && current.id === failedTurnId ? { ...current, retryAt: undefined } : current)
+    }, Math.max(0, retryAt - Date.now()))
+    return () => window.clearTimeout(timer)
+  }, [failedTurnId, retryAt])
   const [err, setErr] = useState('')
   const [suggestions, setSuggestions] = useState<string[]>(() => fallbackSuggestions())
   const [selectedPhoto, setSelectedPhoto] = useState<File | null>(null)
@@ -947,6 +961,7 @@ export default function Assistente() {
 
   const handleSend = async (promptText?: string, irisSignal?: AbortSignal): Promise<ChatTurnMessage | null> => {
     if (inFlightRef.current || busy || localLoading || (unrestricted && !localModels.length) || (irisSession.current && !irisSignal)) return null
+    if (currentModeRateLimited && (retryAt ?? 0) > Date.now()) return null
     const text = (promptText ?? input).trim()
     if (!text) return null
     setErr('')
@@ -983,6 +998,7 @@ export default function Assistente() {
 
   const handleRetry = async () => {
     if (!failedTurn || inFlightRef.current || busy || irisSession.current) return
+    if ((failedTurn.retryAt ?? 0) > Date.now()) return
     const payload = failedTurn.retryPayload
     if (payload.kind === 'text') {
       await executeTextRequest(payload.text, payload.userMsg, payload.priorHistory, true)
@@ -1487,7 +1503,7 @@ export default function Assistente() {
               <AssistantErrorBubble
                 message={failedTurn.message}
                 onRetry={() => void handleRetry()}
-                disabled={!canUse || busy}
+                disabled={!canUse || busy || Boolean(failedTurn.retryAt)}
               />
             )}
             {!busy &&
@@ -1564,7 +1580,7 @@ export default function Assistente() {
                     key={q}
                     type="button"
                     className="assistant-chip"
-                    disabled={!canUse || busy}
+                    disabled={!canUse || busy || currentModeRateLimited}
                     onClick={() => void handleSend(q)}
                   >
                     {q}
@@ -1723,7 +1739,8 @@ export default function Assistente() {
                     type="button"
                     className="assistant-send-button"
                     aria-label="Enviar mensagem"
-                    disabled={!canUse || busy || localLoading || (unrestricted && !localModels.length)}
+                    disabled={!canUse || busy || localLoading || (unrestricted && !localModels.length) ||
+                      (currentModeRateLimited && !selectedPhoto && !selectedVideo)}
                     onClick={() => {
                       if (selectedPhoto) void handleSendPhoto()
                       else if (selectedVideo) void handleSendVideo()
