@@ -1,3 +1,4 @@
+import { providerRetryAfter, reportGroq, reserveGroq, type GroqQuotaBinding } from './groq-quota'
 import { groqLimits, groqUsage } from './groq-observability'
 import type { LocalModelsNamespace } from './local-models'
 import { CONTEXT_POLICY, estimateContextTokens } from '../../shared/assistant-context'
@@ -105,6 +106,7 @@ export interface Env {
   CF_ACCESS_CLIENT_SECRET?: string
   /** Secret para o chat e a transcrição no Groq. */
   GROQ_API_KEY?: string
+  GROQ_QUOTA?: GroqQuotaBinding
   /** Modelo principal forçado pelo Worker (padrão: "openai/gpt-oss-120b") */
   GROQ_MODEL?: string
   /** Modelo de fallback caso o principal retorne 404, modelo indisponível ou 5xx */
@@ -1299,9 +1301,7 @@ function isSimpleMitaConversation(message: { role?: unknown; content?: unknown }
 }
 
 async function groqRateLimitResponse(response: Response, model: string, origin: string | null | undefined, nowMs: number): Promise<Response> {
-  const retryHeader = response.headers.get('retry-after')?.trim() ?? ''
-  const retryValue = /^\d+$/.test(retryHeader) ? Number(retryHeader) : Math.ceil((Date.parse(retryHeader) - nowMs) / 1000)
-  const retryAfter = Number.isSafeInteger(retryValue) && retryValue >= 0 ? retryValue : undefined
+  const retryAfter = providerRetryAfter(response.headers, nowMs)
   const payload = await response.json().catch(() => null)
   const message = typeof payload?.error?.message === 'string' ? payload.error.message : ''
   const limit = message.match(/\b(ITPM|OTPM|TPM|TPD|RPM|RPD)\b/i)?.[1]?.toUpperCase()
@@ -2958,7 +2958,13 @@ async function transcribeAudioWithGroq(
   filename: string,
   groqApiKey: string,
   fetcher: typeof fetch,
-): Promise<{ status: number; body: Record<string, unknown> }> {
+  quota?: GroqQuotaBinding,
+): Promise<{ status: number; body: Record<string, unknown>; retryAfter?: number }> {
+  const reservation = await reserveGroq(quota, 'audio').catch(() => null)
+  if (!reservation) return { status: 503, body: { error: 'error: controle de cota indisponível.' } }
+  if ('retryAfter' in reservation) return {
+    status: 429, retryAfter: reservation.retryAfter, body: { error: 'error: aguarde a liberação da transcrição.' },
+  }
   const upstreamForm = new FormData()
   upstreamForm.append('file', audioBlob, filename)
   upstreamForm.append('model', DEFAULT_TRANSCRIBE_MODEL)
@@ -2983,6 +2989,7 @@ async function transcribeAudioWithGroq(
     }
   }
 
+  const retryAfter = await reportGroq(quota, 'audio', reservation.id, res)
   console.info(JSON.stringify({
     event: 'transcribe_provider', provider: 'groq', model: DEFAULT_TRANSCRIBE_MODEL,
     status: res.status, latencyMs: Date.now() - started, ...groqLimits(res.headers),
@@ -2990,7 +2997,7 @@ async function transcribeAudioWithGroq(
   if (!res.ok) {
     if (res.status === 429) {
       return {
-        status: 429,
+        status: 429, retryAfter,
         body: { error: 'error: limite de transcrição da Groq atingido (429). Aguarde alguns instantes.' },
       }
     }
@@ -3345,8 +3352,8 @@ export async function handleRequest(
 
     const rawName = typeof (audioBlob as File).name === 'string' ? (audioBlob as File).name : undefined
     const filename = normalizeAudioFilename(rawName, audioBlob.type)
-    const out = await transcribeAudioWithGroq(audioBlob, filename, groqKey, fetcher)
-    return jsonResponse(out.status, out.body, origin)
+    const out = await transcribeAudioWithGroq(audioBlob, filename, groqKey, fetcher, env.GROQ_QUOTA)
+    return jsonResponse(out.status, out.body, origin, out.retryAfter)
   }
 
   if (isPersonas) {
@@ -3807,6 +3814,7 @@ export async function handleRequest(
   const primaryModel = personaPrimaryModel || basePrimaryModel
   const effectiveReasoningEffort = simpleMitaConversation ? 'low' : personaReasoningEffort || env.GROQ_REASONING_EFFORT
   let groqAttempt = 0
+  let turnFallbackModel: string | undefined
   const inferenceId = crypto.randomUUID()
 
   const callChatWithFallback = async (
@@ -3852,6 +3860,15 @@ export async function handleRequest(
         tools: Array.isArray(fields.tools) ? fields.tools.length : 0,
         estimatedInputTokens: estimateContextTokens(body),
       }
+      const reservation = await reserveGroq(env.GROQ_QUOTA, 'chat', metrics.estimatedInputTokens + maxTokens)
+        .catch(() => null)
+      if (!reservation) return { response: new Response(null, { status: 503 }), data: null }
+      if ('retryAfter' in reservation) return {
+        data: null,
+        response: Response.json({ error: { message: 'Groq quota cooldown' } }, {
+          status: 429, headers: { 'Retry-After': String(reservation.retryAfter) },
+        }),
+      }
       const response = await fetcher(GROQ_CHAT_URL, {
         method: 'POST',
         headers: {
@@ -3859,27 +3876,38 @@ export async function handleRequest(
           'Content-Type': 'application/json',
         },
         body,
-      }).catch((error: unknown) => {
+      }).catch(() => {
         console.info(JSON.stringify({ ...metrics, status: 'network_error', latencyMs: Date.now() - started }))
-        throw error
+        return new Response(null, { status: 502 })
       })
       const data = response.ok ? await response.json().catch(() => null) : null
+      const usage = groqUsage(data?.usage)
+      const actual = usage.inputTokens !== undefined && usage.outputTokens !== undefined
+        ? usage.inputTokens - Math.min(usage.inputTokens, usage.cachedTokens ?? 0) + usage.outputTokens : undefined
+      const retryAfter = await reportGroq(env.GROQ_QUOTA, 'chat', reservation.id, response, actual)
       console.info(JSON.stringify({
         ...metrics, status: response.status, latencyMs: Date.now() - started,
         ...groqUsage(data?.usage), ...groqLimits(response.headers),
       }))
+      if (response.status === 429 && retryAfter && !response.headers.has('retry-after')) {
+        const headers = new Headers(response.headers)
+        headers.set('Retry-After', String(retryAfter))
+        return { response: new Response(response.body, { status: 429, headers }), data }
+      }
       return { response, data }
     }
 
-    let model = primaryModel
+    let model = turnFallbackModel ?? primaryModel
     let { response: upstreamRes, data } = await callGroq(model)
     if (
       !upstreamRes.ok &&
+      !turnFallbackModel &&
       fallbackModel &&
       fallbackModel !== primaryModel &&
       (await shouldRetryWithFallback(upstreamRes))
     ) {
       model = fallbackModel
+      turnFallbackModel = model
       const fallback = await callGroq(model)
       upstreamRes = fallback.response
       data = fallback.data

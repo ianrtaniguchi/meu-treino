@@ -77,3 +77,11 @@ class_name = "LocalModels"
 [[migrations]]
 tag = "v2"
 new_sqlite_classes = ["LocalModels"]
+
+[[durable_objects.bindings]]
+name = "GROQ_QUOTA"
+class_name = "GroqQuota"
+
+[[migrations]]
+tag = "v3"
+new_sqlite_classes = ["GroqQuota"]
