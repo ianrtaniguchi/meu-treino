@@ -215,6 +215,7 @@ export async function runTextTurnWithGuard(params: RunTextTurnParams): Promise<b
     if (params.signal?.aborted) return false
     const reply = await sendFn(params.text, params.priorHistory, {
       userUid: params.activeUid,
+      turnId: params.userMsg.id,
       unrestricted: params.unrestricted === true,
       localModel: params.localModel,
       cloudModel: params.unrestricted ? undefined : getCloudModel(params.activeUid),

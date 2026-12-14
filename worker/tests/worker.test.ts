@@ -275,6 +275,62 @@ describe('Cloudflare Worker Proxy (/chat)', () => {
     })
   }
 
+  it('negotiates the adaptive pilot: social, read-only recovery, continuation and isolation', async () => {
+    const calls: any[] = []
+    let outputs: Array<Record<string, unknown>> = []
+    const mock = createMockFetcher({ onGroqCall(init) {
+      calls.push(JSON.parse(String(init?.body)))
+      return Response.json({ choices: [{ message: outputs.shift() ?? { content: 'Tudo bem.' } }] })
+    } })
+    const fetcher: typeof fetch = (input, init) => {
+      const url = String(input)
+      if (url.endsWith('/contents/memoria.md')) return Promise.resolve(new Response('Jazz ajuda quando sente saudade.'))
+      if (url.startsWith('https://api.github.com/')) return Promise.resolve(new Response(null, { status: 404 }))
+      return mock(input, init)
+    }
+    const env = { ...makeBaseEnv(), GITHUB_HUB_TOKEN: 'test-hub-token' }
+    const tools = ['get_weekly_summary', 'propose_routine', 'get_expense_summary'].map((name) => ({ type: 'function', function: { name } }))
+    const context = { version: 1, id: 'fixture-turn', round: 0, calls: 0, outcomes: [] }
+    const send = async (persona: string, messages: unknown[], adaptiveContext: unknown = context, choice = 'auto', bindings = env) =>
+      handleRequest(await makeChatRequest({ persona_id: persona, messages, tools, tool_choice: choice, adaptive_context: adaptiveContext }), bindings, { fetcher, nowMs })
+
+    const social = [{ role: 'user', content: 'Mita, como foi seu dia? Queria conversar um pouquinho.' }]
+    expect((await send('mita', social)).status).toBe(200)
+    expect(calls[0].tools).toBeUndefined()
+    expect(calls[0].messages[0].content).toContain('Você interpreta Mita')
+
+    const emotional = [{ role: 'user', content: 'O jazz me lembrou da minha avó.' }, { role: 'assistant', content: 'Quer conversar sobre ela?' },
+      { role: 'user', content: 'Sinto saudade quando ouço jazz e queria falar da minha avó.' }]
+    expect((await send('jarvis', emotional)).status).toBe(200)
+    expect(calls[1].messages[0].content).not.toContain('Você interpreta Mita')
+    expect(calls[1].messages[0].content).not.toContain('Jazz ajuda')
+    expect(calls[1].messages.at(-1).content).toContain('Jazz ajuda')
+    expect(calls[1].messages[1].content).toContain('minha avó')
+
+    outputs = [{ content: '[[HUB_NEED_READ:treino,gastos]]' },
+      { tool_calls: [{ id: 'tool-1', type: 'function', function: { name: 'get_weekly_summary', arguments: '{}' } }] }]
+    const ambiguous = [{ role: 'user', content: 'Você pode ver como eu me saí?' }]
+    const response = await send('mita', ambiguous)
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({ context_calls: 2, context_offered_tools: ['get_weekly_summary'] })
+    expect(calls[2].tools).toBeUndefined()
+    expect(calls[3].tools.map((tool: any) => tool.function.name)).toEqual(['get_weekly_summary'])
+
+    const result = { role: 'tool', tool_call_id: 'tool-1', content: '{"source":"Meu Treino","sets":12}' }
+    const transcript = [...ambiguous, { role: 'assistant', content: null, tool_calls: [
+      { id: 'tool-1', type: 'function', function: { name: 'get_weekly_summary', arguments: '{}' } },
+    ] }, result]
+    const continuation = await send('mita', transcript, { ...context, calls: 2, round: 1, outcomes: [{ name: 'get_weekly_summary', ok: true }] }, 'none')
+    expect(continuation.status).toBe(200)
+    expect(calls[4].tools).toBeUndefined()
+    expect(calls[4].messages.at(-1)).toEqual(result)
+
+    expect((await send('mita', social, context, 'auto', { ...env, OWNER_UID: 'another-owner' })).status).toBe(200)
+    expect(calls[5].messages.map((message: any) => message.content).join(' ')).not.toContain('Você interpreta Mita')
+    const legacyPersona = await send('tatico', social)
+    expect(await legacyPersona.json()).not.toHaveProperty('context_calls')
+  })
+
   it('routes automatically and preserves Mita under manual Qwen selection', async () => {
     const calls: any[] = []
     const fetcher = createMockFetcher({ onGroqCall(init) {

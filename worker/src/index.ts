@@ -2,7 +2,8 @@ import { COMPLEX_MODEL, isCloudModelPreference, QUICK_MODEL, VISION_MODEL, type 
 import { providerRetryAfter, quotaRequest, reportGroq, reserveGroq, type GroqQuotaBinding } from './groq-quota'
 import { groqLimits, groqUsage } from './groq-observability'
 import type { LocalModelsNamespace } from './local-models'
-import { CONTEXT_POLICY, estimateContextTokens, normalizeContextText, planContext, selectContextMemory, selectHistory, toolArgumentsKey } from '../../shared/assistant-context'
+import { prepareChatContext } from './chat-context'
+import { CONTEXT_POLICY, estimateContextTokens, isKnownContextTool, normalizeContextText, planContext, recoveryTools, selectContextMemory, selectHistory, toolArgumentsKey, usesAdaptiveContext } from '../../shared/assistant-context'
 import { generateGeminiJson, type GeminiRequest } from './gemini'
 import {
   ASSISTANT_PHOTO_SCHEMA,
@@ -296,6 +297,7 @@ const ALLOWED_TOP_FIELDS = new Set([
   'persona_id',
   'context',
   'cloud_model',
+  'adaptive_context',
 ])
 
 const ALLOWED_ROLES = new Set(['system', 'user', 'assistant', 'tool'])
@@ -1055,6 +1057,7 @@ async function handleMoodleRestRequest(
 // ---------- Validação e montagem do corpo da requisição ----------
 
 interface ValidatedClientFields {
+  adaptive_context?: { id: string; round: number; calls: number; outcomes: Array<{ name: string; ok: boolean }> }
   cloud_model?: CloudModelPreference
   context?: { id: string; round: number; calls: number; outcomes: Array<{ name: string; ok: boolean }> }
   messages?: unknown[]
@@ -1188,6 +1191,21 @@ function validateClientPayload(raw: unknown): ValidatedClientFields {
       typeof value?.name === 'string' && /^[a-z_]{1,48}$/.test(value.name) && typeof value.ok === 'boolean'
         ? [{ name: value.name, ok: value.ok }] : [])
     out.context = { id: ctx.id, round: ctx.round, calls: ctx.calls, outcomes }
+  }
+
+  if (obj.adaptive_context !== undefined) {
+    const ctx = obj.adaptive_context as Record<string, unknown> | null
+    if (!ctx || ctx.version !== CONTEXT_POLICY.version || typeof ctx.id !== 'string' ||
+      !/^[\w-]{1,64}$/.test(ctx.id) || typeof ctx.round !== 'number' || !Number.isInteger(ctx.round) ||
+      ctx.round < 0 || ctx.round > CONTEXT_POLICY.maxToolRounds || typeof ctx.calls !== 'number' ||
+      !Number.isInteger(ctx.calls) || ctx.calls < ctx.round || ctx.calls >= CONTEXT_POLICY.maxProviderCalls ||
+      !Array.isArray(ctx.outcomes) || ctx.outcomes.length > CONTEXT_POLICY.maxToolCallsPerRound) {
+      throw new Error('Contexto de conversa inválido.')
+    }
+    const outcomes = ctx.outcomes.flatMap((value) =>
+      typeof value?.name === 'string' && /^[a-z_]{1,48}$/.test(value.name) && typeof value.ok === 'boolean'
+        ? [{ name: value.name, ok: value.ok }] : [])
+    out.adaptive_context = { id: ctx.id, round: ctx.round, calls: ctx.calls, outcomes }
   }
 
   if (obj.max_tokens !== undefined) {
@@ -3810,6 +3828,9 @@ export async function handleRequest(
   let personaReasoningEffort: string | undefined
   let simpleMitaConversation = false
   let mitaDateContext = ''
+  let adaptiveContext: ReturnType<typeof prepareChatContext> = null
+  const contextTurn = userIsOwner && !validatedFields.stream &&
+    usesAdaptiveContext(userIsOwner, validatedFields.persona_id, unrestricted) ? validatedFields.adaptive_context : undefined
 
   // Prepara ferramentas e instruções de sistema para o loop multi-step (até 6 passos) quando OWNER_UID
   const workingMessages: any[] = Array.isArray(validatedFields.messages)
@@ -3824,7 +3845,7 @@ export async function handleRequest(
   const hasToolContinuation = workingMessages.some((message) => message?.role === 'tool' || message?.tool_calls)
   const routingPlan = cloudPreference && !validatedFields.stream && typeof userText === 'string'
     ? planContext(userText, history) : undefined
-  const contextPlan = hasToolContinuation ? undefined : routingPlan
+  const contextPlan = hasToolContinuation || contextTurn ? undefined : routingPlan
   const difficult = typeof userText === 'string' &&
     /\b(demonstre|calcule|matematica|engenharia|arquitetura|prove|algoritmo|depuracao|passo a passo|planejamento)\b/.test(normalizeContextText(userText))
   const complex = difficult || routingPlan?.profile === 'complex'
@@ -3846,8 +3867,17 @@ export async function handleRequest(
     const existingSystemIdx = workingMessages.findIndex((m) => m?.role === 'system')
     const existingSystem = workingMessages[existingSystemIdx]?.content
     const mitaCloud = activePersona.id === 'mita' && !unrestricted
+    if (contextTurn && usesAdaptiveContext(userIsOwner, activePersona.id, unrestricted)) {
+      const identity = [
+        mitaCloud ? MITA_CHAT_IDENTITY : 'Você é o assistente integrado ao Meu Treino. Responda de forma prática, direta e concisa na voz da persona.',
+        '[Persona ativa: ' + activePersona.nome + ' (id: ' + activePersona.id + ')]\n' + activePersona.prompt,
+      ].join('\n\n')
+      adaptiveContext = prepareChatContext(workingMessages, identity, hubCtx.memory ?? [],
+        contextTurn.round === 0 && validatedFields.tool_choice !== 'none')
+      if (!adaptiveContext) return jsonResponse(400, { error: 'Contexto sem mensagem atual válida.' }, origin)
+    }
     const appOpening = /^Você é o assistente técnico de calistenia e nutrição integrado ao app "Meu Treino" \(PWA\)\.\r?\nResponda SEMPRE[^\r\n]+\r?\n*/
-    if (mitaCloud) {
+    if (mitaCloud && !adaptiveContext) {
       const appPrompt = typeof existingSystem === 'string' && appOpening.test(existingSystem)
       simpleMitaConversation = (!existingSystem || appPrompt) && !validatedFields.stream &&
         (validatedFields.tool_choice === 'auto' || validatedFields.tool_choice === undefined) &&
@@ -3879,7 +3909,7 @@ ${entry.text}`).join('\n\n')
       .filter(Boolean)
       .join('\n\n')
 
-    if (hubBlocks) {
+    if (hubBlocks && !adaptiveContext) {
       if (existingSystemIdx >= 0 && typeof workingMessages[existingSystemIdx]?.content === 'string') {
         workingMessages[existingSystemIdx] = {
           ...workingMessages[existingSystemIdx],
@@ -3919,6 +3949,7 @@ ${entry.text}`).join('\n\n')
     validatedFields.max_tokens = Math.min(validatedFields.max_tokens, contextPlan?.profile === 'continuity' ? 960 : 640)
   }
   let groqAttempt = 0
+  const canCallProvider = () => !adaptiveContext || (contextTurn?.calls ?? 0) + groqAttempt < CONTEXT_POLICY.maxProviderCalls
   let turnFallbackModel: string | undefined
   let fallbackStatus: number | undefined
   const diagnostic = { attempts: [] as Record<string, unknown>[] }
@@ -3969,12 +4000,17 @@ ${entry.text}`).join('\n\n')
       return { ok: false, response: jsonResponse(503, { error: 'chave do assistente não configurada' }, origin) }
     }
 
+    if (!canCallProvider()) {
+      return { ok: false, response: jsonResponse(502, { code: 'chat_output_limit', error: 'O turno atingiu o limite de processamento.' }, origin) }
+    }
+
     const callGroq = async (model: string, effort = effectiveReasoningEffort, maxTokens = fields.max_tokens) => {
       const attempt = ++groqAttempt
       const started = Date.now()
       const body = JSON.stringify(buildGroqBody({ ...fields, max_tokens: maxTokens }, model, effort))
       const metrics = {
         event: 'chat_provider', provider: 'groq', inferenceId, model, attempt,
+        ...(adaptiveContext ? { turnId: contextTurn?.id, round: contextTurn?.round } : {}),
         tools: Array.isArray(fields.tools) ? fields.tools.length : 0,
         estimatedInputTokens: estimateContextTokens(body),
       }
@@ -4022,6 +4058,7 @@ ${entry.text}`).join('\n\n')
       !turnFallbackModel &&
       fallbackModel &&
       fallbackModel !== primaryModel &&
+      canCallProvider() &&
       (await shouldRetryWithFallback(upstreamRes))
     ) {
       model = fallbackModel
@@ -4067,7 +4104,8 @@ ${entry.text}`).join('\n\n')
     const retryEffort = isGptOssModel(model) ? 'low' : effectiveReasoningEffort
     const retryMaxTokens =
       fields.max_tokens === DEFAULT_MAX_TOKENS ? CHAT_RECOVERY_MAX_TOKENS : fields.max_tokens
-    if (retryMaxTokens > fields.max_tokens || retryEffort !== effectiveReasoningEffort) {
+    if (canCallProvider() && (!adaptiveContext || contextTurn?.round === 0) &&
+      (retryMaxTokens > fields.max_tokens || retryEffort !== effectiveReasoningEffort)) {
       const retry = await callGroq(model, retryEffort, retryMaxTokens).catch(() => null)
       if (retry?.response.status === 429) {
         return { ok: false, response: await groqRateLimitResponse(retry.response, model, origin, nowMs) }
@@ -4091,6 +4129,64 @@ ${entry.text}`).join('\n\n')
         },
         origin,
       ),
+    }
+  }
+
+  if (adaptiveContext && contextTurn) {
+    const { messages, plan, tokenEstimate } = adaptiveContext
+    const turn = contextTurn
+    const catalog = new Map<string, unknown>()
+    for (const definition of [...(validatedFields.tools ?? []), ...AGENT_TOOLS]) {
+      const name = (definition as { function?: { name?: unknown } } | null)?.function?.name
+      if (typeof name === 'string' && !catalog.has(name)) catalog.set(name, definition)
+    }
+    const executed = turn.outcomes.filter(({ name }) => isKnownContextTool(name) && catalog.has(name))
+    if (executed.length && turn.round > 0) {
+      console.info(JSON.stringify({ event: 'chat_tool_execution', turnId: turn.id, round: turn.round - 1,
+        total: executed.length, tools: executed }))
+    }
+    const synthesis = validatedFields.tool_choice === 'none' || turn.round === CONTEXT_POLICY.maxToolRounds ||
+      turn.calls >= CONTEXT_POLICY.maxProviderCalls - 2
+    const infer = async (selection: Set<string>, recovering = false) => {
+      const offered = synthesis ? [] : [...catalog.keys()].filter((name) => selection.has(name))
+      const tools = offered.map((name) => catalog.get(name))
+      console.info(JSON.stringify({ event: 'chat_context', turnId: turn.id, round: turn.round, recovering,
+        profile: plan.profile, domains: plan.domains,
+        estimatedTokens: { ...tokenEstimate, tools: tools.length ? estimateContextTokens(JSON.stringify(tools)) : 0 } }))
+      const response = await callChatWithFallback({
+        ...validatedFields, messages, tools: tools.length ? tools : undefined,
+        tool_choice: tools.length ? 'auto' : undefined,
+      })
+      return { response, offered }
+    }
+    try {
+      let inference = await infer(plan.selected)
+      const choice = () => {
+        const data = inference.response.ok ? inference.response.data.choices : null
+        return Array.isArray(data) ? data[0] : null
+      }
+      const recovery = recoveryTools(choice()?.message?.content, plan)
+      if (!synthesis && turn.round === 0 && recovery && [...recovery].some((name) => catalog.has(name) && !plan.selected.has(name)) &&
+        turn.calls + groqAttempt < CONTEXT_POLICY.maxProviderCalls - 2) {
+        inference = await infer(recovery, true)
+      }
+      if (!inference.response.ok) return inference.response.response
+      const message = choice()?.message
+      const toolCalls: Array<{ id?: unknown; type?: unknown; function?: { name?: string; arguments?: unknown } }> =
+        Array.isArray(message?.tool_calls) ? message.tool_calls : []
+      const invalid = toolCalls.length > CONTEXT_POLICY.maxToolCallsPerRound ||
+        toolCalls.some((call) => call?.type !== 'function' || typeof call.id !== 'string' ||
+          !inference.offered.includes(call?.function?.name ?? '') || typeof call.function?.arguments !== 'string') ||
+        new Set(toolCalls.map((call) => call?.id)).size !== toolCalls.length
+      const unfinished = recoveryTools(message?.content, plan)
+      const data = invalid || unfinished
+        ? { choices: [{ message: { role: 'assistant', content: 'Quais dados você quer que eu consulte para responder?' } }] }
+        : inference.response.data
+      return jsonResponse(200, sanitizeGroqResponse({
+        ...data, context_calls: turn.calls + groqAttempt, context_offered_tools: inference.offered,
+      }, secretsToRedact), origin)
+    } catch {
+      return jsonResponse(502, { error: 'error: falha de comunicação com o provedor de IA.' }, origin)
     }
   }
 

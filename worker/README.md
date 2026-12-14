@@ -77,3 +77,16 @@ As rotas privadas são `GET /zernio/accounts` e `POST /zernio/posts`. A segunda 
 ```bash
 npm test
 ```
+
+## Contexto adaptativo do Hub-IA
+
+O protocolo `adaptive_context` (v1) é usado pela PWA no chat em nuvem de Mita e Jarvis para o proprietário. O Worker valida o protocolo, o UID e a persona resolvida antes de aplicar o piloto. Clientes sem o protocolo e o modo LM Studio mantêm os fluxos existentes. Em uma eventual publicação, atualizar o Worker antes da PWA, pois versões anteriores do Worker rejeitam campos novos.
+
+- `shared/assistant-context.ts` centraliza os domínios, a seleção de ferramentas, os limites e os perfis de orçamento. A classificação combina ação, assunto, intenção pessoal, sinais afetivos e referências a mensagens anteriores. É heurística e usa estimativas de tokens sem dependências adicionais.
+- A PWA mantém o histórico original e filtra contexto local e financeiro pelas regras existentes. O Worker monta a entrada do provedor e mantém a identidade integral da persona separada das regras operacionais. Memórias selecionadas entram como referências JSON no pedido atual. Resultados ficam no papel de ferramenta. Quando uma coleção excede o orçamento, o resultado preserva agregados que cabem e marca amostras e omissões.
+- Uma geração pode solicitar expansão de leitura pelo marcador exato `[[HUB_NEED_READ:dominio]]`. A expansão só acrescenta leituras comuns autorizadas, na primeira rodada e uma única vez. Domínios sensíveis exigem sinais explícitos no pedido. Se faltar contexto depois disso, o fluxo pede esclarecimento. Nenhuma chamada de classificação é obrigatória.
+- O piloto usa o executor já existente na PWA. Ferramentas do Worker continuam passando por suas ações autenticadas. Rascunhos, confirmações, permissões e transporte continuam nas camadas existentes. Resultados de argumentos idênticos são reaproveitados no turno. Escritas já tentadas são guardadas em memória na aba para o retry manual do mesmo turno, inclusive quando o resultado é incerto. A proteção é local, limitada e não equivale a idempotência durável após recarregar a página.
+- O teto do piloto é de três rodadas com ferramentas, uma síntese e até oito tentativas contabilizadas de provedor na sequência negociada. A síntese dispensa esquemas. O prefixo de identidade e regras é determinístico. Contexto variável fica depois dele, e a reutilização depende do cache do provedor.
+- `chat_context` informa perfil, domínios e estimativas por bloco. `chat_provider` correlaciona contagens retornadas pelo provedor, cache, latência, modelo e quantidade de ferramentas oferecidas. `chat_tool_execution` informa apenas nomes conhecidos, estados e quantidade reportados pela PWA na rodada seguinte. Cada tentativa de conversa usa um identificador aleatório. Uma execução feita antes de a conexão cair pode ficar sem registro. Esses eventos não contêm texto da conversa, valores de argumentos, resultados ou UID.
+
+Para expandir o piloto, atualizar a configuração central e validar a seleção por domínio, a recuperação, o isolamento e o protocolo de ferramentas do modelo. Compare tokens brutos, tokens fora do cache, rodadas e qualidade em amostras equivalentes. As estimativas por bloco e o uso real do provedor são medidas distintas.

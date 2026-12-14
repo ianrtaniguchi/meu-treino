@@ -38,16 +38,16 @@ const DOMAIN_WORDS: Record<Domain, RegExp> = {
   agenda: /\b(agenda|eventos?|compromissos?|calendario|reuniao|agende?|marque|convite)\b/,
   lembretes: /\b(lembretes?|notificacoes|push|me lembre|me lembra|me avise|me avisa)\b/,
   faculdade: /\b(faculdade|disciplinas?|prazos?|trabalhos? da faculdade|provas?|avaliacoes?|lista de atividades)\b/,
-  pc: /\b(pc|windows|computador|github|copilot|fila|issue|retomar|continuar|log[s]?)\b/,
+  pc: /\b(pc|windows|computador|github|copilot|fila|issue|log[s]?)\b|^(?:retomar|continuar)$/,
   memoria: /\b(notas?|anotacoes?|inbox|hub-ia|memorias?|projetos?|planos?|lembre de que|lembra que|lembra do)\b/,
   personas: /\b(persona[s]?|tom de voz|personalidade|jeito de falar|estilo de resposta|temperatura)\b/,
   dados_es: /\b(dados abertos|espirito santo|ceturb|governo estadual|dados publicos|portal da transparencia|transcol)\b/,
 }
 const LOOKUP = /\b(analisa\w*|analis[ei]|avali[ae]\w*|consult\w*|confir\w*|mostr\w*|list\w*|pesquis\w*|busc\w*|compar\w*|verifi\w*|vej[ao]|quanto[s]?|quais|melhorar|ultimo[s]?|semana|mes|historico|atual|resumo|evolucao|como (?:foi|esta|andam)|lembra)\b/
 const PERSONAL = /\b(meu[s]?|minha[s]?|eu|registrei|fiz|comi|pesei|gastei|anotei)\b/
-const WRITE = /\b(registr[ae]\w*|anot[ae]\w*|cri[ae]\w*|salv[ae]\w*|adicion\w*|apag\w*|exclu\w*|edit\w*|cancel\w*|envi\w*|agend\w*|marqu\w*|mont[ae]|proponha|atualiz\w*|execute|retome|deleg\w*|mude|ajuste|configure|calibre|me lembre|me lembra de|me avise|me avisa|continuar|retomar)\b/
+const WRITE = /\b(registr[ae]\w*|anot[ae]\w*|cri(?:e|ar|a)|salv[ae]\w*|adicion\w*|apag\w*|exclu\w*|edit\w*|cancel\w*|envi\w*|agend(?:e|ar)|marqu\w*|mont[ae]|proponha|atualiz\w*|execute|retome|deleg\w*|mude|ajuste|configure|calibre|me lembre|me lembra de|me avise|me avisa|continuar|retomar)\b/
 const REFERS_BACK = /^(?:e\b|mas\b|na verdade\b|sim\b|aquele\b|aquela\b|isso\b|quanto\b)|\b(aquilo|anterior|que (?:eu|voce) (?:falei|falou|disse|mencionei|mencionou)|mesm[oa]|de novo|lembra do)\b/
-const EMOTIONAL = /\b(sinto|sentindo|sentimento[s]?|saudade|medo|ansied\w*|triste\w*|sozinh\w*|machuc\w*|emoc\w*|desabaf\w*|angust\w*|dif[ií]cil|chor\w*|preocup\w*|conversar|relacionamento|carinho|perd[ai])\b/
+const EMOTIONAL = /\b(sinto|sentindo|sentimento[s]?|saudade|medo|ansied\w*|triste\w*|sozinh\w*|machuc\w*|emoc\w*|desabaf\w*|angust\w*|dificil|chor\w*|preocup\w*|conversar|relacionamento|carinho|perd[ai])\b/
 const EXPLICIT_PRIVATE: readonly Domain[] = ['gastos', 'agenda', 'lembretes', 'faculdade', 'pc', 'memoria', 'personas']
 const STOP_WORDS = new Set('para como isto isso esse essa aquele aquela meus minha pelo pela voce sobre estou tenho quero foram hoje muito mais quando onde qual pode tambem entao mesmo parte'.split(' '))
 
@@ -85,6 +85,7 @@ export function planContext(text: string, history: readonly ContextMessage[]) {
   const selected = new Set<string>()
   const domains: Domain[] = []
   const candidates = Object.keys(DOMAINS) as Domain[]
+  const clauses = normalized.split(/[;.!?\n]+|\be (?=(?:analisa|analise|consulta|consulte|registra|registre|compara|compare|cria|crie|mostra|mostre|liste|salve)\b)/)
   const write = WRITE.test(normalized)
   const lookup = LOOKUP.test(normalized)
   const prior = normalizeContextText(priorUserText)
@@ -93,21 +94,34 @@ export function planContext(text: string, history: readonly ContextMessage[]) {
     const inherited = !EXPLICIT_PRIVATE.includes(domain) && dependsOnHistory && !emotional &&
       DOMAIN_WORDS[domain].test(prior) && (LOOKUP.test(prior) || PERSONAL.test(prior))
     if (!explicit && !inherited) continue
-    const explicitAction = explicit && (write || lookup || EXPLICIT_PRIVATE.includes(domain) || domain === 'dados_es')
+    const targetedWrite = write && (clauses.some((clause) => WRITE.test(clause) && DOMAIN_WORDS[domain].test(clause)) ||
+      domain === 'pc' && /^(?:continuar|retomar)$/.test(normalized))
+    const explicitAction = explicit && (targetedWrite || lookup || domain === 'dados_es')
+    if (EXPLICIT_PRIVATE.includes(domain) && !explicitAction) continue
     if (!explicitAction && !inherited && (emotional || !PERSONAL.test(normalized))) continue
     domains.push(domain)
     const definition = DOMAINS[domain]
     for (const tool of definition.read) selected.add(tool)
-    if (write && explicit) for (const tool of definition.write) selected.add(tool)
+    if (targetedWrite && explicit) for (const tool of definition.write) selected.add(tool)
   }
 
   const profile = domains.length > 1 || normalized.length > 700 || (emotional && domains.length)
     ? 'complex' : emotional || dependsOnHistory ? 'continuity' : domains.length ? 'data' : 'brief'
-  const relevantTerms = terms(dependsOnHistory || emotional ? `${text} ${recent}` : text)
-  return { budget: CONTEXT_POLICY.budgets[profile], profile, selected, domains, relevantTerms }
+  const focusTerms = terms(text)
+  const relatedTerms = dependsOnHistory || emotional ? terms(recent) : new Set<string>()
+  return { budget: CONTEXT_POLICY.budgets[profile], profile, selected, domains, focusTerms, relatedTerms }
 }
 
 export type ContextPlan = ReturnType<typeof planContext>
+
+function relevance(plan: ContextPlan, text: string): number {
+  const words = terms(text)
+  return overlap(plan.focusTerms, words) * 4 + Math.min(3, overlap(plan.relatedTerms, words))
+}
+
+export function isKnownContextTool(name: string): boolean {
+  return Object.values(DOMAINS).some(({ read, write }) => ([...read, ...write] as readonly string[]).includes(name))
+}
 
 export function includePreviousReadDomains(plan: ContextPlan, previousTools: readonly string[]) {
   for (const domain of RECOVERABLE_DOMAINS) {
@@ -124,7 +138,7 @@ export function isReadTool(name: string): boolean {
 
 export function selectHistory<T extends ContextMessage>(history: readonly T[], plan: ContextPlan): T[] {
   const ranked = history.map((message, index) => ({
-    message, index, score: overlap(plan.relevantTerms, terms(String(message.content ?? ''))),
+    message, index, score: relevance(plan, String(message.content ?? '')),
   })).filter(({ message }) => message.role === 'user' || message.role === 'assistant')
   const recent = ranked.slice(-plan.budget.recent)
   const older = ranked.slice(0, -plan.budget.recent).filter(({ score }) => score > 0)
@@ -164,11 +178,11 @@ export interface ContextMemory { source: string; text: string }
 
 export function selectContextMemory(memory: readonly ContextMemory[], plan: ContextPlan): ContextMemory[] {
   let remaining = plan.budget.memory
-  return memory.map((entry) => ({
-    entry, score: overlap(plan.relevantTerms, terms(entry.text)),
+  return memory.map((entry, index) => ({
+    entry, index, score: relevance(plan, entry.text),
     stable: entry.source === 'perfil' || entry.source === 'preferencias',
   })).filter(({ stable, score }) => stable || score > 0)
-    .sort((a, b) => Number(b.stable) - Number(a.stable) || b.score - a.score)
+    .sort((a, b) => Number(b.stable) - Number(a.stable) || b.score - a.score || b.index - a.index)
     .flatMap(({ entry }) => {
       const cost = estimateContextTokens(entry.text) + 8
       if (cost > remaining) return []

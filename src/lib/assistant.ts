@@ -1,4 +1,4 @@
-import { toolArgumentsKey } from '../../shared/assistant-context'
+import { CONTEXT_POLICY, isReadTool, planContext, selectHistory, toolArgumentsKey, usesAdaptiveContext } from '../../shared/assistant-context'
 import type { CloudModelPreference } from '../../shared/assistant-routing'
 import { rememberRoutingDiagnostics, type AssistantRoutingDiagnostics } from './assistantRouting'
 import { ASSISTANT_WORKER_URL, OWNER_UID } from '../assistantConfig'
@@ -2233,6 +2233,8 @@ interface ApiMessage {
 }
 
 interface WorkerChatResponse {
+  context_calls?: number
+  context_offered_tools?: string[]
   routing_diagnostics?: AssistantRoutingDiagnostics
   choices?: Array<{
     message?: {
@@ -2267,6 +2269,7 @@ export function extractFinalAssistantContent(message: {
 }
 
 export interface SendAssistantOptions {
+  turnId?: string
   cloudModel?: CloudModelPreference
   unrestricted?: boolean
   localModel?: string
@@ -2536,6 +2539,8 @@ export async function loadAssistantLocalModel(key: string, options: SendAssistan
   }
 }
 
+const pendingToolWrites = new Map<string, Map<string, ToolExecutionOutput | null>>()
+
 export async function sendAssistantTurn(
   userText: string,
   priorHistory: ChatTurnMessage[],
@@ -2563,8 +2568,11 @@ export async function sendAssistantTurn(
     /\b(gasto|gastei|gastos|despesa|despesas|orçamento|orcamento|limite|assinatura|recorrente|fixo|vencimento)\b|quanto\s+(?:saiu|foi)|total do mês|categoria mais pesada/i.test(
       userText,
     )
-  const recentContext = (expenseRequest ? [] : filterFinancialIdentifiers(priorHistory)
-    .filter((m) => options.unrestricted === true || !m.unrestricted).slice(-10)).map<ApiMessage>((m) => ({
+  const adaptive = usesAdaptiveContext(options.userUid === OWNER_UID, options.personaId, options.unrestricted === true)
+  const history = expenseRequest ? [] : filterFinancialIdentifiers(priorHistory)
+    .filter((m) => options.unrestricted === true || !m.unrestricted)
+  const historySelection = adaptive ? selectHistory(history, planContext(userText, history)) : history.slice(-10)
+  const recentContext = historySelection.map<ApiMessage>((m) => ({
     role: m.role,
     content: m.content,
   }))
@@ -2583,6 +2591,14 @@ export async function sendAssistantTurn(
   const collectedReminderCards: PushReminderCardItem[] = []
   let usedTools = false
   const completedTools = new Map<string, string>()
+  const turnId = adaptive ? uid() : undefined
+  const writeCacheKey = turnId ? options.userUid + ':' + (options.turnId ?? turnId) : undefined
+  const writes = (writeCacheKey ? pendingToolWrites.get(writeCacheKey) : undefined) ?? new Map<string, ToolExecutionOutput | null>()
+  let providerCalls = 0
+  let toolOutcomes: Array<{ name: string; ok: boolean }> = []
+  const contextFields = (round: number) => turnId
+    ? { adaptive_context: { version: CONTEXT_POLICY.version, id: turnId, round, calls: providerCalls, outcomes: toolOutcomes } }
+    : {}
   const hasInteractiveItems = () =>
     collectedDrafts.length > 0 || collectedCalendarCards.length > 0 || collectedReminderCards.length > 0
   const reply = (content?: string): ChatTurnMessage => ({
@@ -2614,8 +2630,8 @@ export async function sendAssistantTurn(
   }
   options.onStatus?.('Pensando...')
 
-  const MAX_TOOL_ROUNDS = 6
-  for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
+  const maxToolRounds = adaptive ? CONTEXT_POLICY.maxToolRounds : 6
+  for (let round = 0; round < maxToolRounds; round++) {
     options.signal?.throwIfAborted()
     if (round > 0) {
       options.onStatus?.('Elaborando resposta...')
@@ -2631,6 +2647,7 @@ export async function sendAssistantTurn(
         },
         body: JSON.stringify({
           messages: apiMessages,
+          ...contextFields(round),
           ...(!options.unrestricted && options.cloudModel ? { cloud_model: options.cloudModel } : {}),
           tools: activeTools,
           tool_choice: 'auto',
@@ -2660,6 +2677,9 @@ export async function sendAssistantTurn(
       if (payload.code === 'chat_output_limit' && hasInteractiveItems()) return reply()
       throw chatResponseError(res, payload)
     }
+
+    providerCalls = payload.context_calls ?? providerCalls
+    toolOutcomes = []
 
     if (Array.isArray(payload.agent_steps) && payload.agent_steps.length > 0) {
       usedTools = true
@@ -2698,27 +2718,53 @@ export async function sendAssistantTurn(
 
     for (const tc of toolCalls) {
       options.signal?.throwIfAborted()
+      if (adaptive && payload.context_offered_tools && !payload.context_offered_tools.includes(tc.function.name)) {
+        throw new Error('O assistente solicitou uma ferramenta fora do contexto autorizado.')
+      }
       options.onStatus?.(getToolStatusLabel(tc.function.name))
       let parsedArgs: Record<string, unknown> = {}
       try {
         parsedArgs = tc.function.arguments ? (JSON.parse(tc.function.arguments) as Record<string, unknown>) : {}
+        if (adaptive && (!parsedArgs || typeof parsedArgs !== 'object' || Array.isArray(parsedArgs))) {
+          throw new Error('Argumentos inválidos')
+        }
       } catch {
+        if (adaptive) {
+          apiMessages.push({ role: 'tool', tool_call_id: tc.id, content: '{"error":"Argumentos inválidos"}' })
+          continue
+        }
         parsedArgs = {}
       }
 
-      const key = options.cloudModel && !options.unrestricted ? toolArgumentsKey(tc.function.name, parsedArgs) : undefined
+      const key = adaptive || options.cloudModel && !options.unrestricted ? toolArgumentsKey(tc.function.name, parsedArgs) : undefined
       const previous = key ? completedTools.get(key) : undefined
       if (previous !== undefined) {
         apiMessages.push({ role: 'tool', tool_call_id: tc.id, content: previous })
         continue
       }
+      const writeKey = adaptive && key && !isReadTool(tc.function.name) ? key : undefined
+      const savedWrite = writeKey ? writes.get(writeKey) : undefined
+      if (savedWrite === null) {
+        apiMessages.push({ role: 'tool', tool_call_id: tc.id,
+          content: '{"error":"Esta ação já foi tentada. Verifique o resultado antes de tentar novamente."}' })
+        continue
+      }
+      if (writeKey && writeCacheKey && savedWrite === undefined) {
+        writes.set(writeKey, null)
+        if (!pendingToolWrites.has(writeCacheKey)) pendingToolWrites.set(writeCacheKey, writes)
+        if (pendingToolWrites.size > CONTEXT_POLICY.maxRememberedTurns) {
+          const oldest = pendingToolWrites.keys().next().value
+          if (oldest) pendingToolWrites.delete(oldest)
+        }
+      }
       try {
-        const out = await executeAssistantTool(tc.function.name, parsedArgs, now, {
+        const out = savedWrite ?? await executeAssistantTool(tc.function.name, parsedArgs, now, {
           fetcher,
           getToken,
           workerUrl: baseUrl,
           userUid: options.userUid,
         })
+        if (writeKey) writes.set(writeKey, out)
         dataSentLabels.push(out.dataLabel)
         if (out.draft) {
           collectedDrafts.push(out.draft)
@@ -2730,14 +2776,16 @@ export async function sendAssistantTurn(
           collectedReminderCards.push(...out.reminderCards)
         }
         const result = JSON.stringify(out.result)
+        if (adaptive && !savedWrite) toolOutcomes.push({ name: tc.function.name, ok: !('error' in out.result) })
         if (key) completedTools.set(key, result)
         apiMessages.push({ role: 'tool', tool_call_id: tc.id, content: result })
       } catch (err) {
-        apiMessages.push({
-          role: 'tool',
-          tool_call_id: tc.id,
-          content: JSON.stringify({ error: (err as Error).message }),
-        })
+        const result = JSON.stringify({ error: (err as Error).message })
+        if (adaptive) {
+          toolOutcomes.push({ name: tc.function.name, ok: false })
+          if (key) completedTools.set(key, result)
+        }
+        apiMessages.push({ role: 'tool', tool_call_id: tc.id, content: result })
       }
     }
   }
@@ -2755,6 +2803,7 @@ export async function sendAssistantTurn(
       },
       body: JSON.stringify({
         messages: apiMessages,
+        ...contextFields(maxToolRounds),
         ...(!options.unrestricted && options.cloudModel ? { cloud_model: options.cloudModel } : {}),
         tools: activeTools,
         tool_choice: 'none',

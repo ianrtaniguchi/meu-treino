@@ -96,6 +96,39 @@ describe('Assistente de IA no App (ferramentas, rascunhos, privacidade e isolame
     expect(fetcher).toHaveBeenCalledTimes(1)
   })
 
+  it('reaproveita uma escrita executada quando a pessoa tenta novamente o mesmo turno', async () => {
+    let writes = 0
+    let conversations = 0
+    const toolName = 'create_push_reminder'
+    const options = {
+      userUid: OWNER_UID, personaId: 'jarvis', turnId: 'manual-retry-fixture',
+      getToken: async () => 'owner-token',
+      fetcher: async (_url: RequestInfo | URL, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body))
+        if (body.reminder_action) {
+          writes++
+          return Response.json({ reminder: { id: 'fixture', title: 'Aula' } })
+        }
+        conversations++
+        if (conversations === 2) return Response.json({ error: 'Falha fictícia' }, { status: 502 })
+        if (body.adaptive_context.round === 0) {
+          return Response.json({
+            context_calls: 1, context_offered_tools: [toolName],
+            choices: [{ message: { tool_calls: [{
+              id: 'tool-1', type: 'function', function: { name: toolName, arguments: '{"title":"Aula"}' },
+            }] } }],
+          })
+        }
+        expect(body.adaptive_context.outcomes).toEqual([])
+        return Response.json({ choices: [{ message: { content: 'Lembrete pronto.' } }] })
+      },
+    }
+    await expect(sendAssistantTurn('Crie um lembrete de aula.', [], options)).rejects.toThrow(/Falha fictícia/i)
+    const reply = await sendAssistantTurn('Crie um lembrete de aula.', [], options)
+    expect(reply.reminderCards).toHaveLength(1)
+    expect(writes).toBe(1)
+  })
+
   it.each([undefined, false, true])('envia modo explícito e protege contexto local: %s', async (unrestricted) => {
     const requests: any[] = []
     const reply = await sendAssistantTurn('Pergunta atual', [
