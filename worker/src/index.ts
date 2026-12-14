@@ -1,7 +1,8 @@
+import { COMPLEX_MODEL, isCloudModelPreference, QUICK_MODEL, VISION_MODEL, type CloudModelPreference } from '../../shared/assistant-routing'
 import { providerRetryAfter, reportGroq, reserveGroq, type GroqQuotaBinding } from './groq-quota'
 import { groqLimits, groqUsage } from './groq-observability'
 import type { LocalModelsNamespace } from './local-models'
-import { CONTEXT_POLICY, estimateContextTokens } from '../../shared/assistant-context'
+import { CONTEXT_POLICY, estimateContextTokens, normalizeContextText, planContext, selectContextMemory, selectHistory } from '../../shared/assistant-context'
 import { generateGeminiJson, type GeminiRequest } from './gemini'
 import {
   ASSISTANT_PHOTO_SCHEMA,
@@ -294,6 +295,7 @@ const ALLOWED_TOP_FIELDS = new Set([
   'agent_action',
   'persona_id',
   'context',
+  'cloud_model',
 ])
 
 const ALLOWED_ROLES = new Set(['system', 'user', 'assistant', 'tool'])
@@ -1053,6 +1055,7 @@ async function handleMoodleRestRequest(
 // ---------- Validação e montagem do corpo da requisição ----------
 
 interface ValidatedClientFields {
+  cloud_model?: CloudModelPreference
   context?: { id: string; round: number; calls: number; outcomes: Array<{ name: string; ok: boolean }> }
   messages?: unknown[]
   tools?: unknown[]
@@ -1232,6 +1235,11 @@ function validateClientPayload(raw: unknown): ValidatedClientFields {
     out.stream = obj.stream
   }
 
+  if (obj.cloud_model !== undefined) {
+    if (!isCloudModelPreference(obj.cloud_model)) throw new Error('Modelo em nuvem inválido.')
+    out.cloud_model = obj.cloud_model
+  }
+
   if (obj.persona_id !== undefined) {
     if (typeof obj.persona_id !== 'string' || obj.persona_id.trim().length > 40) {
       throw new Error('Campo "persona_id" inválido.')
@@ -1262,6 +1270,7 @@ function buildGroqBody(
   if (base.stream !== undefined) payload.stream = base.stream
 
   // `reasoning_effort` ("low" | "medium" | "high") é enviado SOMENTE para modelos gpt-oss
+  if (model === VISION_MODEL) payload.reasoning_effort = reasoningEffortEnv ?? 'none'
   if (isGptOssModel(model)) {
     const rawEffort = (reasoningEffortEnv ?? DEFAULT_REASONING_EFFORT).trim().toLowerCase()
     payload.reasoning_effort = VALID_REASONING_EFFORTS.has(rawEffort)
@@ -2707,6 +2716,43 @@ export function parseMealAnalysisContent(content: unknown): { itens: unknown[] }
   return { itens: (parsed as any).itens as unknown[] }
 }
 
+async function tryQwenPhoto(
+  env: Env, image: string, text: string, nowMs: number, fetcher: typeof fetch,
+): Promise<Record<string, unknown> | null> {
+  try {
+    const prompt = `${ASSISTANT_PHOTO_PROMPT}\n\nTexto opcional do usuário: ${text || '(nenhum)'}`
+    const apiKey = resolveGroqApiKey(env)
+    const reservation = await reserveGroq(env.GROQ_QUOTA, 'chat', 2048 + estimateContextTokens(prompt) + 1400)
+    if ('retryAfter' in reservation) return null
+    const started = Date.now()
+    const response = await fetcher(GROQ_CHAT_URL, {
+      method: 'POST', signal: AbortSignal.timeout(12_000),
+      headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: VISION_MODEL, reasoning_effort: 'none', max_completion_tokens: 1400,
+        response_format: { type: 'json_object' },
+        messages: [{ role: 'user', content: [
+          { type: 'text', text: prompt },
+          { type: 'image_url', image_url: { url: image } },
+        ] }],
+      }),
+    })
+    const data = response.ok ? await response.json().catch(() => null) : null
+    const usage = groqUsage(data?.usage)
+    const tokens = usage.inputTokens !== undefined && usage.outputTokens !== undefined
+      ? usage.inputTokens + usage.outputTokens : undefined
+    await reportGroq(env.GROQ_QUOTA, 'chat', reservation.id, response, tokens)
+    console.info(JSON.stringify({
+      event: 'photo_provider', provider: 'groq', model: VISION_MODEL, status: response.status,
+      latencyMs: Date.now() - started, ...usage, ...groqLimits(response.headers),
+    }))
+    const content = data?.choices?.[0]?.message?.content
+    return typeof content === 'string' ? parseAssistantPhotoContent(content, nowMs) : null
+  } catch {
+    return null
+  }
+}
+
 async function generateAssistantJson(
   apiKey: string,
   request: GeminiRequest,
@@ -3502,13 +3548,14 @@ export async function handleRequest(
     const body = parsedBody as Record<string, unknown> | null
     const image = body && typeof body === 'object' && !Array.isArray(body) ? body.image : undefined
     const text = body && typeof body === 'object' && !Array.isArray(body) ? body.text ?? '' : ''
-    const extra = body && typeof body === 'object' ? Object.keys(body).filter((key) => key !== 'image' && key !== 'text') : []
+    const extra = body && typeof body === 'object' ? Object.keys(body).filter((key) => key !== 'image' && key !== 'text' && key !== 'vision_model') : []
     if (
       typeof image !== 'string' ||
       !MEAL_IMAGE_DATA_URL_RE.test(image) ||
       typeof text !== 'string' ||
       text.length > 500 ||
       containsFinancialIdentifier(text) ||
+      (body?.vision_model !== undefined && body.vision_model !== VISION_MODEL) ||
       extra.length > 0
     ) {
       return jsonResponse(
@@ -3530,7 +3577,8 @@ export async function handleRequest(
         origin,
       )
     }
-    const out = await generateAssistantJson(geminiApiKey, {
+    const qwen = body?.vision_model === VISION_MODEL ? await tryQwenPhoto(env, image, text.trim(), nowMs, fetcher) : null
+    const out = qwen ? { status: 200, body: qwen } : await generateAssistantJson(geminiApiKey, {
       model: env.GEMINI_ASSISTANT_PHOTO_MODEL,
       prompt: `${ASSISTANT_PHOTO_PROMPT}\n\nTexto opcional do usuário: ${text.trim() || '(nenhum)'}`,
       imageDataUrl: image,
@@ -3741,7 +3789,7 @@ export async function handleRequest(
   }
 
   const basePrimaryModel = (env.GROQ_MODEL ?? DEFAULT_MODEL).trim() || DEFAULT_MODEL
-  const fallbackModel = (env.GROQ_FALLBACK_MODEL ?? DEFAULT_FALLBACK_MODEL).trim() || DEFAULT_FALLBACK_MODEL
+  const legacyFallback = (env.GROQ_FALLBACK_MODEL ?? DEFAULT_FALLBACK_MODEL).trim() || DEFAULT_FALLBACK_MODEL
   const secretsToRedact = [groqApiKey, env.GITHUB_TOKEN ?? '', env.GITHUB_HUB_TOKEN ?? '',
     env.CF_ACCESS_CLIENT_ID ?? '', env.CF_ACCESS_CLIENT_SECRET ?? '']
 
@@ -3754,6 +3802,26 @@ export async function handleRequest(
   const workingMessages: any[] = Array.isArray(validatedFields.messages)
     ? validatedFields.messages.map((m) => (m && typeof m === 'object' ? { ...(m as any) } : m))
     : []
+
+  const cloudPreference = unrestricted ? undefined : validatedFields.cloud_model
+  const userTurnIndex = workingMessages.map((message) => message?.role).lastIndexOf('user')
+  const userText = workingMessages[userTurnIndex]?.content
+  const history = userTurnIndex > 0 ? workingMessages.slice(0, userTurnIndex)
+    .filter((message) => message?.role === 'user' || message?.role === 'assistant') : []
+  const hasToolContinuation = workingMessages.some((message) => message?.role === 'tool' || message?.tool_calls)
+  const routingPlan = cloudPreference && !validatedFields.stream && typeof userText === 'string'
+    ? planContext(userText, history) : undefined
+  const contextPlan = hasToolContinuation ? undefined : routingPlan
+  const difficult = typeof userText === 'string' &&
+    /\b(demonstre|calcule|matematica|engenharia|arquitetura|prove|algoritmo|depuracao|passo a passo|planejamento)\b/.test(normalizeContextText(userText))
+  const complex = difficult || routingPlan?.profile === 'complex'
+  const compactSocial = !!contextPlan && !complex && contextPlan.selected.size === 0
+  if (contextPlan && userTurnIndex > 0) {
+    const selected = new Set(selectHistory(history, contextPlan))
+    const head = workingMessages.slice(0, userTurnIndex)
+      .filter((message) => message?.role === 'system' || selected.has(message))
+    workingMessages.splice(0, userTurnIndex, ...head)
+  }
 
   // Injeta memória do hub-ia (perfil/preferências) e persona selecionada para o OWNER_UID
   if (userIsOwner) {
@@ -3777,18 +3845,23 @@ export async function handleRequest(
         mitaDateContext = dateStart >= 0 ? existingSystem.slice(dateStart).trim() : ''
         const appInstructions = (dateStart >= 0 ? existingSystem.slice(0, dateStart) : existingSystem)
           .replace(appOpening, '').trim()
-        workingMessages[existingSystemIdx].content = simpleMitaConversation
+        workingMessages[existingSystemIdx].content = simpleMitaConversation || compactSocial
           ? ''
           : `Recursos e regras do Meu Treino quando forem pertinentes à conversa:\n${appInstructions}`
       }
     }
 
+    const memory = contextPlan
+      ? selectContextMemory(hubCtx.memory ?? [], contextPlan)
+        .map((entry) => `[Memória Hub-IA — ${entry.source}]
+${entry.text}`).join('\n\n')
+      : hubCtx.memoryPrompt
     const hubBlocks = [
-      ...(mitaCloud ? [MITA_CHAT_IDENTITY] : [hubCtx.memoryPrompt]),
+      ...(mitaCloud ? [MITA_CHAT_IDENTITY] : [memory]),
       activePersona.prompt
         ? `[Persona ativa: ${activePersona.nome} (id: ${activePersona.id})]\nINSTRUÇÃO DE IDENTIDADE: Assuma 100% a voz, o tom, o vocabulário e as regras desta persona. Nunca quebre o personagem usando tom genérico de assistente.\n${activePersona.prompt}`
         : '',
-      ...(mitaCloud ? [hubCtx.memoryPrompt] : []),
+      ...(mitaCloud ? [memory] : []),
     ]
       .filter(Boolean)
       .join('\n\n')
@@ -3811,8 +3884,27 @@ export async function handleRequest(
     }
   }
 
-  const primaryModel = personaPrimaryModel || basePrimaryModel
-  const effectiveReasoningEffort = simpleMitaConversation ? 'low' : personaReasoningEffort || env.GROQ_REASONING_EFFORT
+  const automatic = cloudPreference === 'auto'
+  const primaryModel = cloudPreference && cloudPreference !== 'auto'
+    ? cloudPreference : automatic ? (complex ? COMPLEX_MODEL : QUICK_MODEL) : personaPrimaryModel || basePrimaryModel
+  const fallbackModel = automatic ? (complex ? '' : COMPLEX_MODEL) : cloudPreference ? '' : legacyFallback
+  const effectiveReasoningEffort = cloudPreference
+    ? (primaryModel === VISION_MODEL && !complex ? 'none' : complex ? 'medium' : 'low')
+    : simpleMitaConversation ? 'low' : personaReasoningEffort || env.GROQ_REASONING_EFFORT
+  if (compactSocial) {
+    const system = workingMessages.find((message) => message?.role === 'system')
+    if (typeof system?.content === 'string') {
+      const technicalOpening = /^Você é o assistente técnico de calistenia e nutrição integrado ao app "Meu Treino" \(PWA\)\./
+      if (technicalOpening.test(system.content)) {
+        const rulesEnd = system.content.indexOf('Agenda (Google Calendar):')
+        const dateStart = system.content.indexOf('Data e fuso horário locais do aparelho neste momento:')
+        if (rulesEnd >= 0 && dateStart > rulesEnd) {
+          system.content = system.content.slice(0, rulesEnd).trim() + '\n\n' + system.content.slice(dateStart)
+        }
+      }
+    }
+    validatedFields.max_tokens = Math.min(validatedFields.max_tokens, contextPlan?.profile === 'continuity' ? 960 : 640)
+  }
   let groqAttempt = 0
   let turnFallbackModel: string | undefined
   const inferenceId = crypto.randomUUID()
@@ -3978,7 +4070,7 @@ export async function handleRequest(
   let effectiveTools = simpleMitaConversation ? undefined : validatedFields.tools
   let effectiveToolChoice = simpleMitaConversation ? undefined : validatedFields.tool_choice
 
-  if (userIsOwner && !simpleMitaConversation && !validatedFields.stream && validatedFields.tool_choice !== 'none') {
+  if (userIsOwner && !simpleMitaConversation && !compactSocial && !validatedFields.stream && validatedFields.tool_choice !== 'none') {
     const hasAgentInstruction = workingMessages.some(
       (m) =>
         m?.role === 'system' &&
@@ -4022,6 +4114,17 @@ export async function handleRequest(
     }
   }
 
+  if (routingPlan && Array.isArray(effectiveTools)) {
+    effectiveTools = effectiveTools.filter((tool) => {
+      const name = (tool as { function?: { name?: string } })?.function?.name
+      return name !== undefined && routingPlan.selected.has(name)
+    })
+    if (effectiveTools.length === 0) {
+      effectiveTools = undefined
+      effectiveToolChoice = undefined
+    }
+  }
+
   if (mitaDateContext) {
     const system = workingMessages.find((message) => message?.role === 'system')
     system.content += `\n\n${mitaDateContext}`
@@ -4030,7 +4133,7 @@ export async function handleRequest(
   const agentTrace: Array<{ step: number; tool: string; args: Record<string, unknown>; result: Record<string, unknown> }> = []
 
   try {
-    if (!userIsOwner || simpleMitaConversation || validatedFields.stream || validatedFields.tool_choice === 'none') {
+    if (!userIsOwner || simpleMitaConversation || compactSocial || validatedFields.stream || validatedFields.tool_choice === 'none') {
       const single = await callChatWithFallback({
         ...validatedFields,
         messages: workingMessages,

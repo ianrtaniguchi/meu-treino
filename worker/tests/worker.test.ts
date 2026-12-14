@@ -275,6 +275,37 @@ describe('Cloudflare Worker Proxy (/chat)', () => {
     })
   }
 
+  it('routes automatically and preserves Mita under manual Qwen selection', async () => {
+    const calls: any[] = []
+    const fetcher = createMockFetcher({ onGroqCall(init) {
+      calls.push(JSON.parse(String(init?.body)))
+      return Response.json({ choices: [{ message: { content: 'Tudo bem.' } }] })
+    } })
+    const messages = [
+      { role: 'system', content: 'Responda em português.' },
+      { role: 'user', content: 'Oi, Mita!' },
+    ]
+    const tools = [{ type: 'function', function: { name: 'get_weekly_summary' } }]
+    for (const model of [undefined, 'auto', 'qwen/qwen3.8-27b']) {
+      const request = await makeChatRequest({ persona_id: 'mita', messages, tools, cloud_model: model })
+      expect((await handleRequest(request, makeBaseEnv(), { fetcher, nowMs })).status).toBe(200)
+    }
+    const request = await makeChatRequest({ cloud_model: 'auto', messages: [
+      { role: 'user', content: 'Demonstre passo a passo o resultado do cálculo.' },
+    ] })
+    expect((await handleRequest(request, makeBaseEnv(), { fetcher, nowMs })).status).toBe(200)
+    expect(calls.map((call) => call.model)).toEqual([
+      'openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'qwen/qwen3.8-27b', 'openai/gpt-oss-120b',
+    ])
+    expect(calls[1].tools).toBeUndefined()
+    expect(calls[1].max_tokens).toBe(640)
+    expect(calls[1].messages[0].content).toContain('Você interpreta Mita')
+    expect(calls[2].messages[0].content).toEqual(calls[1].messages[0].content)
+    expect(calls[2].reasoning_effort).toBe('none')
+    expect(calls[3].reasoning_effort).toBe('medium')
+    expect(Math.ceil(JSON.stringify(calls[1]).length / 3.5)).toBeLessThan(Math.ceil(JSON.stringify(calls[0]).length / 3.5))
+  })
+
   it('preserva perfil, memória e histórico da Mita e omite ferramentas apenas no turno social', async () => {
     const calls: any[] = []
     const mock = createMockFetcher({ onGroqCall(init) {
