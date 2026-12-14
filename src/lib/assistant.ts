@@ -1,3 +1,6 @@
+import { toolArgumentsKey } from '../../shared/assistant-context'
+import type { CloudModelPreference } from '../../shared/assistant-routing'
+import { rememberRoutingDiagnostics, type AssistantRoutingDiagnostics } from './assistantRouting'
 import { ASSISTANT_WORKER_URL, OWNER_UID } from '../assistantConfig'
 import { db, getRawRecord, getSetting, runApplyingRemote, setSetting, uid } from '../data/db'
 import { DEFAULT_GOALS } from '../data/seed'
@@ -2230,6 +2233,7 @@ interface ApiMessage {
 }
 
 interface WorkerChatResponse {
+  routing_diagnostics?: AssistantRoutingDiagnostics
   choices?: Array<{
     message?: {
       role?: string
@@ -2263,6 +2267,7 @@ export function extractFinalAssistantContent(message: {
 }
 
 export interface SendAssistantOptions {
+  cloudModel?: CloudModelPreference
   unrestricted?: boolean
   localModel?: string
   fetcher?: typeof fetch
@@ -2485,6 +2490,12 @@ async function requestLocalModelWorker(
   return response
 }
 
+export async function fetchAssistantCooldowns(options: SendAssistantOptions = {}) {
+  const response = await requestLocalModelWorker('diagnostics', options)
+  const payload = await response.json() as { cooldowns: Array<{ scope: string; until_ms: number }> }
+  return payload.cooldowns
+}
+
 export async function fetchAssistantLocalModels(options: SendAssistantOptions = {}): Promise<AssistantLocalModel[]> {
   const response = await requestLocalModelWorker('local-ready', options)
   const payload = await response.json() as { models: AssistantLocalModel[] }
@@ -2571,6 +2582,7 @@ export async function sendAssistantTurn(
   const collectedCalendarCards: CalendarCardItem[] = []
   const collectedReminderCards: PushReminderCardItem[] = []
   let usedTools = false
+  const completedTools = new Map<string, string>()
   const hasInteractiveItems = () =>
     collectedDrafts.length > 0 || collectedCalendarCards.length > 0 || collectedReminderCards.length > 0
   const reply = (content?: string): ChatTurnMessage => ({
@@ -2619,6 +2631,7 @@ export async function sendAssistantTurn(
         },
         body: JSON.stringify({
           messages: apiMessages,
+          ...(!options.unrestricted && options.cloudModel ? { cloud_model: options.cloudModel } : {}),
           tools: activeTools,
           tool_choice: 'auto',
           temperature: options.temperature ?? 0.3,
@@ -2640,6 +2653,9 @@ export async function sendAssistantTurn(
       payload = {}
     }
 
+    if (options.userUid && payload.routing_diagnostics) {
+      rememberRoutingDiagnostics(options.userUid, payload.routing_diagnostics)
+    }
     if (!res.ok) {
       if (payload.code === 'chat_output_limit' && hasInteractiveItems()) return reply()
       throw chatResponseError(res, payload)
@@ -2690,6 +2706,12 @@ export async function sendAssistantTurn(
         parsedArgs = {}
       }
 
+      const key = options.cloudModel && !options.unrestricted ? toolArgumentsKey(tc.function.name, parsedArgs) : undefined
+      const previous = key ? completedTools.get(key) : undefined
+      if (previous !== undefined) {
+        apiMessages.push({ role: 'tool', tool_call_id: tc.id, content: previous })
+        continue
+      }
       try {
         const out = await executeAssistantTool(tc.function.name, parsedArgs, now, {
           fetcher,
@@ -2707,11 +2729,9 @@ export async function sendAssistantTurn(
         if (out.reminderCards) {
           collectedReminderCards.push(...out.reminderCards)
         }
-        apiMessages.push({
-          role: 'tool',
-          tool_call_id: tc.id,
-          content: JSON.stringify(out.result),
-        })
+        const result = JSON.stringify(out.result)
+        if (key) completedTools.set(key, result)
+        apiMessages.push({ role: 'tool', tool_call_id: tc.id, content: result })
       } catch (err) {
         apiMessages.push({
           role: 'tool',
@@ -2735,6 +2755,7 @@ export async function sendAssistantTurn(
       },
       body: JSON.stringify({
         messages: apiMessages,
+        ...(!options.unrestricted && options.cloudModel ? { cloud_model: options.cloudModel } : {}),
         tools: activeTools,
         tool_choice: 'none',
         temperature: options.temperature ?? 0.3,
@@ -2749,6 +2770,10 @@ export async function sendAssistantTurn(
     'error: falha de rede ao concluir a resposta do assistente. Tente novamente.',
   )
   const finalPayload = (await finalRes.json().catch(() => ({}))) as WorkerChatResponse
+
+  if (options.userUid && finalPayload.routing_diagnostics) {
+    rememberRoutingDiagnostics(options.userUid, finalPayload.routing_diagnostics)
+  }
 
   if (!finalRes.ok) {
     if (options.unrestricted) throw chatResponseError(finalRes, finalPayload)

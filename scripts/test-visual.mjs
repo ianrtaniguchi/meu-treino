@@ -162,6 +162,21 @@ async function capture(page, name) {
   assert.ok(different / (actual.info.width * actual.info.height) <= 0.015, `${name}: mais de 1,5% dos pixels mudaram`)
 }
 
+async function verifyAssistantSettings(page, exerciseSelection = false) {
+  const model = page.getByRole('combobox', { name: 'Modelo em nuvem' })
+  await model.waitFor()
+  assert.equal(await model.inputValue(), 'auto')
+  if (exerciseSelection) {
+    await model.selectOption('qwen/qwen3.8-27b')
+    assert.equal(await model.inputValue(), 'qwen/qwen3.8-27b')
+    await model.selectOption('auto')
+    const diagnostics = page.getByText('Diagnóstico do assistente', { exact: true })
+    await diagnostics.click()
+    await page.getByRole('button', { name: 'Verificar disponibilidade' }).waitFor()
+    await diagnostics.click()
+  }
+}
+
 async function verifyGeometry(page, label, keyboard = false) {
   const failures = await page.evaluate(keyboard => {
     const failures = []
@@ -355,6 +370,7 @@ async function themeRoutes(browser, engine) {
           await test.page.getByRole('button', { name: 'Unrestricted' }).click()
           await test.page.getByRole('combobox', { name: 'Modelo local' }).waitFor()
         }
+        if (tab === 'config') await verifyAssistantSettings(test.page)
         await verifyGeometry(test.page, `${engine} ${label} ${tab}`)
         await capture(test.page, `${engine}-390-${tab}-${label.toLowerCase()}`)
       }
@@ -474,6 +490,7 @@ try {
               await test.page.getByRole('button', { name: 'Unrestricted' }).click()
               await test.page.getByRole('combobox', { name: 'Modelo local' }).waitFor()
             }
+            if (tab === 'config') await verifyAssistantSettings(test.page, width === 390)
             await verifyGeometry(test.page, `${engine} ${width} ${tab}`)
             await capture(test.page, `${engine}-${width}-${tab}`)
           }

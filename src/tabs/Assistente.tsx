@@ -1,3 +1,4 @@
+import { getCloudModel, getQwenVision } from '../lib/assistantRouting'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { useContext, useEffect, useRef, useState } from 'react'
 import { OWNER_UID } from '../assistantConfig'
@@ -216,6 +217,7 @@ export async function runTextTurnWithGuard(params: RunTextTurnParams): Promise<b
       userUid: params.activeUid,
       unrestricted: params.unrestricted === true,
       localModel: params.localModel,
+      cloudModel: params.unrestricted ? undefined : getCloudModel(params.activeUid),
       personaId: params.personaId,
       temperature: params.temperature,
       onStatus: params.onStatus,
@@ -701,7 +703,7 @@ export default function Assistente() {
     setBusy(true)
 
     try {
-      const analysis = await analyzeAssistantPhoto(file, text)
+      const analysis = await analyzeAssistantPhoto(file, text, { qwenVision: !unrestricted && getQwenVision(activeUid) })
       let draft: MealDraft | ExpenseDraft | EventDraft | null = null
       let replyText = analysis.message || 'Não consegui identificar dados suficientes para uma proposta.'
 
@@ -855,6 +857,7 @@ export default function Assistente() {
       const analysis = await analyzeAssistantPhoto(
         collage,
         text || 'Analise estes frames extraídos de um vídeo.',
+        { qwenVision: !unrestricted && getQwenVision(activeUid) },
       )
       const assistantMessage: ChatTurnMessage = {
         id: uid(),

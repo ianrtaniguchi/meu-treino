@@ -1,3 +1,6 @@
+import { CLOUD_MODELS, isCloudModelPreference } from '../../shared/assistant-routing'
+import { fetchAssistantCooldowns, fetchAssistantLocalModels } from '../lib/assistant'
+import { getCloudModel, getQwenVision, getRoutingDiagnostics, saveCloudModel, saveQwenVision } from '../lib/assistantRouting'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { useEffect, useRef, useState } from 'react'
 import { OWNER_UID } from '../assistantConfig'
@@ -78,6 +81,78 @@ function authErrorMsg(err: unknown): string {
   if (code.includes('network-request-failed')) return 'Sem conexão com a internet.'
   if (code.includes('too-many-requests')) return 'Muitas tentativas. Aguarde alguns minutos.'
   return 'Não foi possível concluir a operação. Verifique a conexão e tente novamente.'
+}
+
+function AssistantSettings({ uid }: { uid: string }) {
+  const { toast } = useUi()
+  const [model, setModel] = useState(() => getCloudModel(uid))
+  const [vision, setVision] = useState(() => getQwenVision(uid))
+  const [checking, setChecking] = useState(false)
+  const [quota, setQuota] = useState<string>()
+  const [local, setLocal] = useState<string>()
+  const last = getRoutingDiagnostics(uid)
+  const lastAttempt = last?.attempts.at(-1)
+
+  async function checkStatus() {
+    setChecking(true)
+    const [quotaResult, localResult] = await Promise.allSettled([
+      fetchAssistantCooldowns(), fetchAssistantLocalModels(),
+    ])
+    setQuota(quotaResult.status === 'rejected' ? 'Indisponível'
+      : quotaResult.value.length === 0 ? 'Sem bloqueios ativos'
+      : quotaResult.value.map(({ scope, until_ms }) =>
+          `${scope} até ${new Date(until_ms).toLocaleString('pt-BR')}`).join(', '))
+    setLocal(localResult.status === 'rejected' ? 'Indisponível'
+      : localResult.value.length === 0 ? 'Disponível, sem modelos no catálogo'
+      : `${localResult.value.length} no catálogo, ${localResult.value.filter((item) => item.loaded).length} carregados`)
+    setChecking(false)
+  }
+
+  return <>
+    <h2>assistente</h2>
+    <div className="card stack">
+      <label className="stack">
+        <span>Modelo em nuvem</span>
+        <select value={model} style={{ minHeight: 44, maxWidth: '100%' }} onChange={(event) => {
+          const next = event.target.value
+          if (!isCloudModelPreference(next)) return
+          if (saveCloudModel(uid, next)) setModel(next)
+          else toast('Não foi possível salvar o modelo.')
+        }}>
+          <option value="auto">Automático</option>
+          {CLOUD_MODELS.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
+        </select>
+      </label>
+      <label className="row" style={{ minHeight: 44 }}>
+        <input type="checkbox" checked={vision} onChange={(event) => {
+          if (saveQwenVision(uid, event.target.checked)) setVision(event.target.checked)
+          else toast('Não foi possível salvar a preferência de visão.')
+        }} />
+        Testar Qwen na análise de imagens
+      </label>
+      {uid === OWNER_UID && <details>
+        <summary style={{ minHeight: 44, alignContent: 'center' }}>Diagnóstico do assistente</summary>
+        <div className="stack small" style={{ overflowWrap: 'anywhere' }}>
+          {last && lastAttempt ? <>
+            <span>{last.provider} · {last.model} · {last.reason === 'manual' ? 'seleção manual' :
+              last.reason === 'complex' ? 'solicitação complexa' : 'solicitação simples'}</span>
+            <span>Última inferência · {last.attempts.reduce((sum, attempt) => sum + attempt.latencyMs, 0)} ms</span>
+            <span>Entrada estimada · {last.attempts.reduce((sum, attempt) => sum + attempt.estimatedInputTokens, 0)} tokens</span>
+            <span>Última tentativa · {lastAttempt.inputTokens ?? '—'} de entrada / {lastAttempt.outputTokens ?? '—'} de saída</span>
+            <span>Saldo observado · {lastAttempt.remainingDailyRequests ?? '—'} req./dia · {lastAttempt.remainingMinuteTokens ?? '—'} tokens/min</span>
+            {last.fallbackStatus !== undefined && <span>Fallback após HTTP {last.fallbackStatus}</span>}
+          </> : <span>Envie uma mensagem na nuvem para ver a última rota.</span>}
+          <button type="button" className="ghost" style={{ minHeight: 44 }} disabled={checking} onClick={() => void checkStatus()}>
+            {checking ? 'Consultando…' : 'Verificar disponibilidade'}
+          </button>
+          <div role="status">
+            {quota && <div>Cota Groq · {quota}</div>}
+            {local && <div>LM Studio · {local}</div>}
+          </div>
+        </div>
+      </details>}
+    </div>
+  </>
 }
 
 export default function Config({ onBackToGastos }: { onBackToGastos?: () => void }) {
@@ -624,6 +699,8 @@ export default function Config({ onBackToGastos }: { onBackToGastos?: () => void
           ))}
         </div>
       </div>
+
+      {syncStatus.user && <AssistantSettings key={syncStatus.user.uid} uid={syncStatus.user.uid} />}
 
       <h2>atalhos da navegação</h2>
       <div className="card stack">

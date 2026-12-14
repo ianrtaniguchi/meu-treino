@@ -1,3 +1,4 @@
+import { VISION_MODEL } from '../../shared/assistant-routing'
 import { ASSISTANT_WORKER_URL, OWNER_UID } from '../assistantConfig'
 import { db, getSetting } from '../data/db'
 import { getFirebaseAuth } from '../data/sync'
@@ -43,6 +44,7 @@ export interface AssistantPhotoAnalysis {
 }
 
 interface AssistantMediaOptions {
+  qwenVision?: boolean
   fetcher?: typeof fetch
   getToken?: () => Promise<string | null>
   workerUrl?: string
@@ -243,7 +245,7 @@ export async function analyzeAssistantPhoto(
         Authorization: `Bearer ${token}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ image, text: text.trim() }),
+      body: JSON.stringify({ image, text: text.trim(), ...(options.qwenVision ? { vision_model: VISION_MODEL } : {}) }),
     },
   )
   const payload = (await response.json()) as AssistantPhotoAnalysis & { error?: string }

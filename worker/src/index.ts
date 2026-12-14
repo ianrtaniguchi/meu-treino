@@ -1,8 +1,8 @@
 import { COMPLEX_MODEL, isCloudModelPreference, QUICK_MODEL, VISION_MODEL, type CloudModelPreference } from '../../shared/assistant-routing'
-import { providerRetryAfter, reportGroq, reserveGroq, type GroqQuotaBinding } from './groq-quota'
+import { providerRetryAfter, quotaRequest, reportGroq, reserveGroq, type GroqQuotaBinding } from './groq-quota'
 import { groqLimits, groqUsage } from './groq-observability'
 import type { LocalModelsNamespace } from './local-models'
-import { CONTEXT_POLICY, estimateContextTokens, normalizeContextText, planContext, selectContextMemory, selectHistory } from '../../shared/assistant-context'
+import { CONTEXT_POLICY, estimateContextTokens, normalizeContextText, planContext, selectContextMemory, selectHistory, toolArgumentsKey } from '../../shared/assistant-context'
 import { generateGeminiJson, type GeminiRequest } from './gemini'
 import {
   ASSISTANT_PHOTO_SCHEMA,
@@ -3133,6 +3133,7 @@ export async function handleRequest(
   const isSuggestions = url.pathname === '/suggestions'
   const isTranscribe = url.pathname === '/transcribe'
   const isTts = url.pathname === '/tts'
+  const isChatDiagnostics = url.pathname === '/chat/diagnostics'
   const isIfesStatus = url.pathname === '/ifes/status'
   const isPersonas = url.pathname === '/personas'
   const isHubTree = url.pathname === '/hub/tree'
@@ -3146,6 +3147,7 @@ export async function handleRequest(
   const isZernioPosts = url.pathname === '/zernio/posts'
   if (
     url.pathname !== '/chat' && url.pathname !== '/chat/local-ready' && url.pathname !== '/chat/local-load' &&
+    !isChatDiagnostics &&
     !isAnalyzeMeal &&
     !isAnalyzeFacultySchedule &&
     !isAnalyzeAssistantPhoto &&
@@ -3277,6 +3279,17 @@ export async function handleRequest(
       method: body ? 'POST' : 'GET',
       body: body ? JSON.stringify(body) : undefined,
     }))
+
+  if (isChatDiagnostics) {
+    if (!isOwnerUid(jwtPayload.sub, env)) return jsonResponse(403, { error: 'Diagnóstico restrito ao proprietário.' }, origin)
+    if (!env.GROQ_QUOTA) return jsonResponse(503, { error: 'Controle de cotas indisponível.' }, origin)
+    try {
+      const status = await (await quotaRequest(env.GROQ_QUOTA, '/status')).json() as Record<string, unknown>
+      return jsonResponse(200, status, origin)
+    } catch {
+      return jsonResponse(503, { error: 'Controle de cotas indisponível.' }, origin)
+    }
+  }
 
   if (url.pathname === '/chat/local-ready' || url.pathname === '/chat/local-load') {
     if (!localModels) return jsonResponse(503, { error: 'Gerenciamento de modelos locais indisponível.' }, origin)
@@ -3907,7 +3920,20 @@ ${entry.text}`).join('\n\n')
   }
   let groqAttempt = 0
   let turnFallbackModel: string | undefined
+  let fallbackStatus: number | undefined
+  const diagnostic = { attempts: [] as Record<string, unknown>[] }
   const inferenceId = crypto.randomUUID()
+
+  const withDiagnostics = (data: Record<string, unknown>, model: string) => {
+    if (!userIsOwner || !cloudPreference) return data
+    return {
+      ...data,
+      routing_diagnostics: {
+        provider: 'groq', model, reason: automatic ? (complex ? 'complex' : 'simple') : 'manual',
+        fallbackStatus, attempts: diagnostic.attempts,
+      },
+    }
+  }
 
   const callChatWithFallback = async (
     fields: ValidatedClientFields,
@@ -4000,6 +4026,7 @@ ${entry.text}`).join('\n\n')
     ) {
       model = fallbackModel
       turnFallbackModel = model
+      fallbackStatus = upstreamRes.status
       const fallback = await callGroq(model)
       upstreamRes = fallback.response
       data = fallback.data
@@ -4034,7 +4061,7 @@ ${entry.text}`).join('\n\n')
 
     if (!data) return { ok: false, response: jsonResponse(502, { error: 'error: resposta inválida da Groq.' }, origin) }
     const choice = Array.isArray(data.choices) ? data.choices[0] : undefined
-    if (choice?.finish_reason !== 'length') return { ok: true, data }
+    if (choice?.finish_reason !== 'length') return { ok: true, data: withDiagnostics(data, model) }
 
     // Refaça só a geração interrompida, com o mesmo histórico e resultados das ferramentas.
     const retryEffort = isGptOssModel(model) ? 'low' : effectiveReasoningEffort
@@ -4051,7 +4078,7 @@ ${entry.text}`).join('\n\n')
       const hasText = typeof retryMessage?.content === 'string' && retryMessage.content.trim().length > 0
       const hasTools = Array.isArray(retryMessage?.tool_calls) && retryMessage.tool_calls.length > 0
       if (retryChoice?.finish_reason !== 'length' && (hasText || hasTools)) {
-        return { ok: true, data: retryData }
+        return { ok: true, data: withDiagnostics(retryData, model) }
       }
     }
     return {
@@ -4130,6 +4157,7 @@ ${entry.text}`).join('\n\n')
     system.content += `\n\n${mitaDateContext}`
   }
 
+  const completedAgentTools = new Map<string, Record<string, unknown>>()
   const agentTrace: Array<{ step: number; tool: string; args: Record<string, unknown>; result: Record<string, unknown> }> = []
 
   try {
@@ -4167,6 +4195,9 @@ ${entry.text}`).join('\n\n')
         return jsonResponse(200, sanitized, origin)
       }
 
+      if (routingPlan && toolCalls.some((tc: any) => !routingPlan.selected.has(tc?.function?.name))) {
+        return jsonResponse(502, { error: 'error: o modelo solicitou uma ferramenta indisponível para este pedido.' }, origin)
+      }
       const allServerAgentTools = toolCalls.every(
         (tc: any) => typeof tc?.function?.name === 'string' && AGENT_TOOL_NAMES.has(tc.function.name),
       )
@@ -4196,8 +4227,13 @@ ${entry.text}`).join('\n\n')
           parsedArgs = {}
         }
 
-        const result = await executeAgentTool(toolName, parsedArgs, env, { fetcher, nowMs })
-        agentTrace.push({ step: step + 1, tool: toolName, args: parsedArgs, result })
+        const key = cloudPreference ? toolArgumentsKey(toolName, parsedArgs) : undefined
+        let result = key ? completedAgentTools.get(key) : undefined
+        if (!result) {
+          result = await executeAgentTool(toolName, parsedArgs, env, { fetcher, nowMs })
+          if (key) completedAgentTools.set(key, result)
+          agentTrace.push({ step: step + 1, tool: toolName, args: parsedArgs, result })
+        }
         workingMessages.push({
           role: 'tool',
           tool_call_id: String(tc?.id ?? `call_${step}`),
