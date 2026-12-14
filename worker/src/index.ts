@@ -1,9 +1,6 @@
+import { groqLimits, groqUsage } from './groq-observability'
 import type { LocalModelsNamespace } from './local-models'
-import {
-  compactToolResult, CONTEXT_POLICY, estimateContextTokens, includePreviousReadDomains, planContext,
-  RECOVERABLE_DOMAINS, recoveryTools, selectContextMemory, selectHistory, usesAdaptiveContext,
-  type ContextMessage,
-} from '../../shared/assistant-context'
+import { CONTEXT_POLICY, estimateContextTokens } from '../../shared/assistant-context'
 import { generateGeminiJson, type GeminiRequest } from './gemini'
 import {
   ASSISTANT_PHOTO_SCHEMA,
@@ -2969,6 +2966,7 @@ async function transcribeAudioWithGroq(
   upstreamForm.append('response_format', 'json')
   upstreamForm.append('temperature', '0')
 
+  const started = Date.now()
   let res: Response
   try {
     res = await fetcher(GROQ_TRANSCRIBE_URL, {
@@ -2985,6 +2983,10 @@ async function transcribeAudioWithGroq(
     }
   }
 
+  console.info(JSON.stringify({
+    event: 'transcribe_provider', provider: 'groq', model: DEFAULT_TRANSCRIBE_MODEL,
+    status: res.status, latencyMs: Date.now() - started, ...groqLimits(res.headers),
+  }))
   if (!res.ok) {
     if (res.status === 429) {
       return {
@@ -3805,6 +3807,7 @@ export async function handleRequest(
   const primaryModel = personaPrimaryModel || basePrimaryModel
   const effectiveReasoningEffort = simpleMitaConversation ? 'low' : personaReasoningEffort || env.GROQ_REASONING_EFFORT
   let groqAttempt = 0
+  const inferenceId = crypto.randomUUID()
 
   const callChatWithFallback = async (
     fields: ValidatedClientFields,
@@ -3842,24 +3845,28 @@ export async function handleRequest(
 
     const callGroq = async (model: string, effort = effectiveReasoningEffort, maxTokens = fields.max_tokens) => {
       const attempt = ++groqAttempt
+      const started = Date.now()
+      const body = JSON.stringify(buildGroqBody({ ...fields, max_tokens: maxTokens }, model, effort))
+      const metrics = {
+        event: 'chat_provider', provider: 'groq', inferenceId, model, attempt,
+        tools: Array.isArray(fields.tools) ? fields.tools.length : 0,
+        estimatedInputTokens: estimateContextTokens(body),
+      }
       const response = await fetcher(GROQ_CHAT_URL, {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${groqApiKey}`,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify(
-          buildGroqBody({ ...fields, max_tokens: maxTokens }, model, effort),
-        ),
+        body,
+      }).catch((error: unknown) => {
+        console.info(JSON.stringify({ ...metrics, status: 'network_error', latencyMs: Date.now() - started }))
+        throw error
       })
       const data = response.ok ? await response.json().catch(() => null) : null
-      const usage = data?.usage
-      const count = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined
       console.info(JSON.stringify({
-        event: 'chat_provider', provider: 'groq', status: response.status, model, attempt,
-        tools: Array.isArray(fields.tools) ? fields.tools.length : 0,
-        inputTokens: count(usage?.prompt_tokens), outputTokens: count(usage?.completion_tokens),
-        cachedTokens: count(usage?.prompt_tokens_details?.cached_tokens),
+        ...metrics, status: response.status, latencyMs: Date.now() - started,
+        ...groqUsage(data?.usage), ...groqLimits(response.headers),
       }))
       return { response, data }
     }

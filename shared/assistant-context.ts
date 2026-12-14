@@ -48,7 +48,7 @@ const PERSONAL = /\b(meu[s]?|minha[s]?|eu|registrei|fiz|comi|pesei|gastei|anotei
 const WRITE = /\b(registr[ae]\w*|anot[ae]\w*|cri[ae]\w*|salv[ae]\w*|adicion\w*|apag\w*|exclu\w*|edit\w*|cancel\w*|envi\w*|agend\w*|marqu\w*|mont[ae]|proponha|atualiz\w*|execute|retome|deleg\w*|mude|ajuste|configure|calibre|me lembre|me lembra de|me avise|me avisa|continuar|retomar)\b/
 const REFERS_BACK = /^(?:e\b|mas\b|na verdade\b|sim\b|aquele\b|aquela\b|isso\b|quanto\b)|\b(aquilo|anterior|que (?:eu|voce) (?:falei|falou|disse|mencionei|mencionou)|mesm[oa]|de novo|lembra do)\b/
 const EMOTIONAL = /\b(sinto|sentindo|sentimento[s]?|saudade|medo|ansied\w*|triste\w*|sozinh\w*|machuc\w*|emoc\w*|desabaf\w*|angust\w*|dif[ií]cil|chor\w*|preocup\w*|conversar|relacionamento|carinho|perd[ai])\b/
-const EXPLICIT_PRIVATE = ['gastos', 'agenda', 'lembretes', 'faculdade', 'pc', 'memoria', 'personas'] satisfies Domain[]
+const EXPLICIT_PRIVATE: readonly Domain[] = ['gastos', 'agenda', 'lembretes', 'faculdade', 'pc', 'memoria', 'personas']
 const STOP_WORDS = new Set('para como isto isso esse essa aquele aquela meus minha pelo pela voce sobre estou tenho quero foram hoje muito mais quando onde qual pode tambem entao mesmo parte'.split(' '))
 
 export interface ContextMessage {
