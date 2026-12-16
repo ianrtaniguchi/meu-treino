@@ -417,7 +417,10 @@ export async function speakAssistantMessage(
     } catch (error) {
       if (!cancelled) {
         cleanup()
-        const message = (error as Error)?.message || 'falha ao reproduzir áudio da resposta.'
+        const typedError = error as Error
+        const message = typedError?.name === 'NotAllowedError'
+          ? 'error: toque em "Ouvir" para liberar a reprodução de áudio no navegador.'
+          : typedError?.message || 'falha ao reproduzir áudio da resposta.'
         callbacks?.onError?.(message.startsWith('error:') ? message : 'error: ' + message)
       }
       return
