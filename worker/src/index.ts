@@ -3204,6 +3204,8 @@ export async function handleRequest(
   const isPersonas = url.pathname === '/personas'
   const isHubTree = url.pathname === '/hub/tree'
   const isHubFile = url.pathname === '/hub/file'
+  const isNotesTree = url.pathname === '/notes/tree'
+  const isNotesFile = url.pathname === '/notes/file'
   const isPushTest = url.pathname === '/push-test'
   const isMoodleToken = url.pathname === '/moodle/token'
   const isMoodleRest = url.pathname === '/moodle/rest'
@@ -3224,6 +3226,8 @@ export async function handleRequest(
     !isPersonas &&
     !isHubTree &&
     !isHubFile &&
+    !isNotesTree &&
+    !isNotesFile &&
     !isPushTest &&
     !isMoodleToken &&
     !isMoodleRest &&
@@ -3235,11 +3239,11 @@ export async function handleRequest(
     return jsonResponse(404, { error: 'error: rota não encontrada.' }, responseOrigin)
   }
 
-  if (isIfesStatus || isPersonas || isHubTree || isZernioAccounts) {
+  if (isIfesStatus || isPersonas || isHubTree || isNotesTree || isZernioAccounts) {
     if (request.method !== 'GET') {
       return jsonResponse(405, { error: 'error: método não permitido (use GET).' }, responseOrigin)
     }
-  } else if (isHubFile) {
+  } else if (isHubFile || isNotesFile) {
     if (request.method !== 'GET' && request.method !== 'PUT' && request.method !== 'DELETE') {
       return jsonResponse(405, { error: 'error: método não permitido (use GET, PUT ou DELETE).' }, responseOrigin)
     }
@@ -3287,17 +3291,18 @@ export async function handleRequest(
     )
   }
 
-  if (isHubTree || isHubFile) {
+  if (isHubTree || isHubFile || isNotesTree || isNotesFile) {
     if (!isHubServiceBypass && (!jwtPayload || !isOwnerUid(jwtPayload.sub, env))) {
       return jsonResponse(403, { error: 'error: acesso ao hub-ia restrito ao proprietário.' }, responseOrigin)
     }
-    if (isHubTree) {
-      const treeRes = await listHubNotesTree(env, { fetcher })
+    const isGeneralHub = isHubTree || isHubFile
+    if (isHubTree || isNotesTree) {
+      const treeRes = await listHubNotesTree(env, { fetcher }, isGeneralHub ? 'all' : 'notes')
       return jsonResponse(treeRes.ok ? 200 : 502, treeRes, responseOrigin)
     }
     if (request.method === 'GET') {
       const filePath = url.searchParams.get('path') ?? ''
-      const readRes = await readHubNoteFile(filePath, env, { fetcher })
+      const readRes = await readHubNoteFile(filePath, env, { fetcher }, isGeneralHub ? 'all' : 'notes')
       return jsonResponse(readRes.ok ? 200 : 400, readRes, responseOrigin)
     }
     const rawBuf = await request.arrayBuffer()
@@ -4009,6 +4014,7 @@ ${entry.text}`).join('\n\n')
     return {
       ...data,
       routing_diagnostics: {
+        app_version: APP_VERSION,
         provider, model, reason: automatic ? (complex ? 'complex' : 'simple') : 'manual',
         fallbackStatus, attempts: diagnostic.attempts,
       },

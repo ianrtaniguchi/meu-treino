@@ -3,6 +3,7 @@ import {
   DEFAULT_PERSONAS,
   fetchHubIaContext,
   isAllowedHubNotePath,
+  isAllowedHubPath,
   parsePersonaMarkdown,
   readHubNoteForAssistant,
   rememberHubFact,
@@ -49,6 +50,14 @@ Responda com máxima concisão.`
     expect(ctx.memoryPrompt).toBe('')
     expect(ctx.personas.length).toBe(DEFAULT_PERSONAS.length)
     expect(resolvePersona(ctx.personas, 'jarvis').id).toBe('jarvis')
+  })
+
+  it('permite ao painel Hub editar qualquer Markdown, sem liberar caminhos fora do repositório', () => {
+    expect(isAllowedHubPath('personas/mita.md', 'all')).toBe('personas/mita.md')
+    expect(isAllowedHubPath('.github/instructions.md', 'all')).toBe('.github/instructions.md')
+    expect(isAllowedHubPath('../segredo.md', 'all')).toBeNull()
+    expect(isAllowedHubPath('arquivo.txt', 'all')).toBeNull()
+    expect(isAllowedHubNotePath('personas/mita.md')).toBeNull()
   })
 
   it('lê perfil.md, preferencias.md e personas/*.md da API do GitHub com cache', async () => {

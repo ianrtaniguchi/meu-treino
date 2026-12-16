@@ -484,9 +484,12 @@ export async function saveHubNote(
 
 const ALLOWED_HUB_NOTE_PREFIXES = ['notas/', 'projetos/', 'estudos/', 'planos/']
 
-export function isAllowedHubNotePath(rawPath: string, allowRootInbox = true): string | null {
+export type HubFileScope = 'notes' | 'all'
+
+export function isAllowedHubPath(rawPath: string, scope: HubFileScope = 'notes', allowRootInbox = true): string | null {
   const clean = rawPath.replace(/\\/g, '/').replace(/^\/+/, '').trim()
   if (!clean || clean.includes('..') || !clean.endsWith('.md')) return null
+  if (scope === 'all') return clean
   if (allowRootInbox && clean === 'inbox.md') return clean
   if (ALLOWED_HUB_NOTE_PREFIXES.some((prefix) => clean.startsWith(prefix))) {
     const rest = clean.slice(clean.indexOf('/') + 1)
@@ -494,6 +497,10 @@ export function isAllowedHubNotePath(rawPath: string, allowRootInbox = true): st
     return clean
   }
   return null
+}
+
+export function isAllowedHubNotePath(rawPath: string, allowRootInbox = true): string | null {
+  return isAllowedHubPath(rawPath, 'notes', allowRootInbox)
 }
 
 function decodeBase64Utf8(b64: string): string {
@@ -509,6 +516,7 @@ function decodeBase64Utf8(b64: string): string {
 export async function listHubNotesTree(
   env: HubIaEnv,
   deps: { fetcher?: typeof fetch } = {},
+  scope: HubFileScope = 'notes',
 ): Promise<{ ok: boolean; files?: Array<{ path: string; sha: string; folder: string; name: string }>; error?: string }> {
   const fetcher = deps.fetcher ?? fetch
   const token = (env.GITHUB_HUB_TOKEN || env.GITHUB_TOKEN || '').trim()
@@ -531,7 +539,7 @@ export async function listHubNotesTree(
   } | null
   const tree = Array.isArray(data?.tree) ? data!.tree : []
   const files = tree
-    .filter((item) => item.type === 'blob' && typeof item.path === 'string' && isAllowedHubNotePath(item.path) !== null)
+    .filter((item) => item.type === 'blob' && typeof item.path === 'string' && isAllowedHubPath(item.path, scope) !== null)
     .map((item) => {
       const path = item.path!
       const slash = path.indexOf('/')
@@ -546,8 +554,9 @@ export async function readHubNoteFile(
   rawPath: string,
   env: HubIaEnv,
   deps: { fetcher?: typeof fetch } = {},
+  scope: HubFileScope = 'notes',
 ): Promise<{ ok: boolean; path?: string; sha?: string; content?: string; error?: string }> {
-  const path = isAllowedHubNotePath(rawPath)
+  const path = isAllowedHubPath(rawPath, scope)
   if (!path) return { ok: false, error: 'Caminho não permitido no hub-ia.' }
 
   const fetcher = deps.fetcher ?? fetch
@@ -575,8 +584,9 @@ export async function writeHubNoteFile(
   params: { path: string; content: string; sha?: string; message?: string },
   env: HubIaEnv,
   deps: { fetcher?: typeof fetch } = {},
+  scope: HubFileScope = 'notes',
 ): Promise<{ ok: boolean; path?: string; sha?: string; error?: string }> {
-  const path = isAllowedHubNotePath(params.path)
+  const path = isAllowedHubPath(params.path, scope)
   if (!path) return { ok: false, error: 'Caminho não permitido no hub-ia.' }
 
   const fetcher = deps.fetcher ?? fetch
