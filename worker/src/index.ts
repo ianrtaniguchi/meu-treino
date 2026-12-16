@@ -4,6 +4,7 @@ import { groqLimits, groqUsage } from './groq-observability'
 import type { LocalModelsNamespace } from './local-models'
 import { prepareChatContext } from './chat-context'
 import { CONTEXT_POLICY, estimateContextTokens, isKnownContextTool, normalizeContextText, planContext, recoveryTools, selectContextMemory, selectHistory, toolArgumentsKey, usesAdaptiveContext } from '../../shared/assistant-context'
+import { APP_VERSION } from '../../shared/app-version'
 import { generateGeminiJson, type GeminiRequest, type GeminiSchema } from './gemini'
 import {
   ASSISTANT_PHOTO_SCHEMA,
@@ -3319,6 +3320,7 @@ export async function handleRequest(
         },
         env,
         { fetcher },
+        isGeneralHub ? 'all' : 'notes',
       )
       return jsonResponse(writeRes.ok ? 200 : 400, writeRes, responseOrigin)
     }

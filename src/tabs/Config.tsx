@@ -4,6 +4,7 @@ import { getCloudModel, getQwenVision, getRoutingDiagnostics, saveCloudModel, sa
 import { useLiveQuery } from 'dexie-react-hooks'
 import { useEffect, useRef, useState } from 'react'
 import { OWNER_UID } from '../assistantConfig'
+import { APP_BUILD, APP_VERSION } from '../appVersion'
 import { PromptTitle } from '../components/TerminalChrome'
 import { ZernioPublishing } from '../components/ZernioPublishing'
 import { Field, Seg, Sheet, useUi } from '../components/ui'
@@ -654,6 +655,14 @@ export default function Config({ onBackToGastos }: { onBackToGastos?: () => void
   return (
     <>
       <PromptTitle path="~/config" />
+
+      <div className="card stack" aria-label="Versão do aplicativo">
+        <div className="row between">
+          <span className="muted">versão do Meu Treino</span>
+          <b>v{APP_VERSION}</b>
+        </div>
+        <div className="muted small">build {APP_BUILD}</div>
+      </div>
 
       <h2>aparência e tema</h2>
       <div className="card stack">

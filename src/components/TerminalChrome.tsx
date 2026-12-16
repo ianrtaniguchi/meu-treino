@@ -1,7 +1,8 @@
 import { ModalLayer } from './ui'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { createContext, useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react'
-import { DB_VERSION, db } from '../data/db'
+import { db } from '../data/db'
+import { APP_VERSION } from '../appVersion'
 import { useSyncStatus } from '../hooks'
 import {
   authenticateBiometricCredential,
@@ -26,7 +27,7 @@ export const ChromeNavContext = createContext<ChromeNavContextValue>({
   isConfigActive: false,
 })
 
-export const APP_VERSION = `1.0.${DB_VERSION}`
+export { APP_VERSION }
 
 const PATH_TITLES: Record<string, string> = {
   '~/treino': 'Treino',
