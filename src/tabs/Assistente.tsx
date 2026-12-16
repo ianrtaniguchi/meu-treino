@@ -147,10 +147,12 @@ export function AssistantTypingBubble({ label = 'Pensando...' }: { label?: strin
 export function AssistantErrorBubble({
   message,
   onRetry,
+  onAlternative,
   disabled = false,
 }: {
   message: string
   onRetry?: () => void
+  onAlternative?: () => void
   disabled?: boolean
 }) {
   return (
@@ -168,6 +170,15 @@ export function AssistantErrorBubble({
               <Icon name="refresh" />
               <span>Tentar novamente</span>
             </button>
+            {onAlternative && (
+              <button
+                type="button"
+                className="assistant-alternative-button"
+                onClick={onAlternative}
+              >
+                Usar modo local
+              </button>
+            )}
           </div>
         )}
       </div>
@@ -1023,6 +1034,18 @@ export default function Assistente() {
     }
   }
 
+  const handleLocalFallback = () => {
+    if (!failedTurn || failedTurn.retryPayload.kind !== 'text' || inFlightRef.current || busy) return
+    const payload = failedTurn.retryPayload
+    setUnrestricted(true)
+    setFailedTurn({
+      ...failedTurn,
+      retryAt: undefined,
+      retryPayload: { ...payload, userMsg: { ...payload.userMsg, unrestricted: true } },
+    })
+    void executeTextRequest(payload.text, { ...payload.userMsg, unrestricted: true }, payload.priorHistory, true)
+  }
+
   const handleClear = async () => {
     if (busy || inFlightRef.current || irisSession.current) return
     if (displayMessages.length === 0 && !failedTurn) return
@@ -1507,6 +1530,7 @@ export default function Assistente() {
               <AssistantErrorBubble
                 message={failedTurn.message}
                 onRetry={() => void handleRetry()}
+                onAlternative={currentModeRateLimited && failedTurn.retryPayload.kind === 'text' ? handleLocalFallback : undefined}
                 disabled={!canUse || busy || Boolean(failedTurn.retryAt)}
               />
             )}

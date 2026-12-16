@@ -4,7 +4,7 @@ import { groqLimits, groqUsage } from './groq-observability'
 import type { LocalModelsNamespace } from './local-models'
 import { prepareChatContext } from './chat-context'
 import { CONTEXT_POLICY, estimateContextTokens, isKnownContextTool, normalizeContextText, planContext, recoveryTools, selectContextMemory, selectHistory, toolArgumentsKey, usesAdaptiveContext } from '../../shared/assistant-context'
-import { generateGeminiJson, type GeminiRequest } from './gemini'
+import { generateGeminiJson, type GeminiRequest, type GeminiSchema } from './gemini'
 import {
   ASSISTANT_PHOTO_SCHEMA,
   FACULTY_SCHEDULE_SCHEMA,
@@ -116,6 +116,8 @@ export interface Env {
   /** Esforço de raciocínio para modelos gpt-oss ("low" | "medium" | "high") */
   GROQ_REASONING_EFFORT?: string
   GEMINI_API_KEY?: string
+  /** Modelo Gemini usado como fallback do chat principal. */
+  GEMINI_ASSISTANT_MODEL?: string
   GEMINI_MEAL_MODEL?: string
   GEMINI_FACULTY_SCHEDULE_MODEL?: string
   GEMINI_ASSISTANT_PHOTO_MODEL?: string
@@ -1297,6 +1299,51 @@ function buildGroqBody(
   }
 
   return payload
+}
+
+const GEMINI_CHAT_SCHEMA: GeminiSchema = {
+  type: 'OBJECT',
+  properties: {
+    choices: {
+      type: 'ARRAY',
+      minItems: '1',
+      maxItems: '1',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          message: {
+            type: 'OBJECT',
+            properties: {
+              role: { type: 'STRING', enum: ['assistant'] },
+              content: { type: 'STRING', nullable: true },
+              tool_calls: {
+                type: 'ARRAY',
+                items: {
+                  type: 'OBJECT',
+                  properties: {
+                    id: { type: 'STRING' },
+                    type: { type: 'STRING', enum: ['function'] },
+                    function: {
+                      type: 'OBJECT',
+                      properties: {
+                        name: { type: 'STRING' },
+                        arguments: { type: 'STRING' },
+                      },
+                      required: ['name', 'arguments'],
+                    },
+                  },
+                  required: ['id', 'type', 'function'],
+                },
+              },
+            },
+            required: ['role', 'content'],
+          },
+        },
+        required: ['message'],
+      },
+    },
+  },
+  required: ['choices'],
 }
 
 async function shouldRetryWithFallback(res: Response): Promise<boolean> {
@@ -3955,12 +4002,12 @@ ${entry.text}`).join('\n\n')
   const diagnostic = { attempts: [] as Record<string, unknown>[] }
   const inferenceId = crypto.randomUUID()
 
-  const withDiagnostics = (data: Record<string, unknown>, model: string) => {
+  const withDiagnostics = (data: Record<string, unknown>, model: string, provider = 'groq') => {
     if (!userIsOwner || !cloudPreference) return data
     return {
       ...data,
       routing_diagnostics: {
-        provider: 'groq', model, reason: automatic ? (complex ? 'complex' : 'simple') : 'manual',
+        provider, model, reason: automatic ? (complex ? 'complex' : 'simple') : 'manual',
         fallbackStatus, attempts: diagnostic.attempts,
       },
     }
@@ -3996,13 +4043,53 @@ ${entry.text}`).join('\n\n')
       return { ok: false, response: unrestrictedUnavailable('Falha de comunicação entre o Worker e o gerenciador de modelos locais.') }
     }
 
-    if (!groqApiKey) {
-      return { ok: false, response: jsonResponse(503, { error: 'chave do assistente não configurada' }, origin) }
-    }
-
     if (!canCallProvider()) {
       return { ok: false, response: jsonResponse(502, { code: 'chat_output_limit', error: 'O turno atingiu o limite de processamento.' }, origin) }
     }
+
+    const callGemini = async (reason: string) => {
+      const apiKey = env.GEMINI_API_KEY?.trim()
+      if (!apiKey) return { ok: false as const, response: new Response(null, { status: 503 }) }
+      const model = env.GEMINI_ASSISTANT_MODEL?.trim() || 'gemini-3.5-flash-lite'
+      const started = Date.now()
+      const prompt = [
+        'Responda usando exclusivamente JSON válido conforme o schema fornecido.',
+        'Você é um modelo alternativo do assistente Meu Treino.',
+        'Para executar uma ferramenta, preencha message.tool_calls com argumentos JSON serializados como string.',
+        'Não invente ferramentas: use somente as definições recebidas.',
+        `Mensagens: ${JSON.stringify(fields.messages ?? [])}`,
+        `Ferramentas disponíveis: ${JSON.stringify(fields.tools ?? [])}`,
+      ].join('\n\n')
+      const result = await generateGeminiJson(apiKey, {
+        model,
+        prompt,
+        systemInstruction: 'Mantenha as regras, permissões e confirmações presentes nas mensagens do sistema. Nunca execute uma ação diretamente; apenas solicite a ferramenta estruturada quando apropriado.',
+        responseSchema: GEMINI_CHAT_SCHEMA,
+        maxOutputTokens: Math.min(fields.max_tokens, 1_024),
+        timeoutMs: 25_000,
+      }, fetcher)
+      console.info(JSON.stringify({ event: 'chat_provider', provider: 'gemini', model, reason,
+        status: result.ok ? 200 : result.reason === 'http' ? result.status : 502,
+        latencyMs: Date.now() - started }))
+      if (!result.ok) {
+        const status = result.reason === 'http' && result.status === 429 ? 429 : 502
+        return { ok: false as const, response: jsonResponse(status,
+          { error: `error: Gemini indisponível (${result.reason === 'http' ? result.status : 'falha de comunicação'}).` }, origin) }
+      }
+      try {
+        const data = JSON.parse(result.text) as Record<string, unknown>
+        const choices = Array.isArray(data.choices) ? data.choices : []
+        const message = choices[0] && typeof choices[0] === 'object'
+          ? (choices[0] as Record<string, unknown>).message : undefined
+        if (!message || typeof message !== 'object') throw new Error('resposta sem mensagem')
+        return { ok: true as const, data: withDiagnostics(data, model, 'gemini') }
+      } catch {
+        return { ok: false as const, response: jsonResponse(502,
+          { error: 'error: resposta inválida do Gemini.' }, origin) }
+      }
+    }
+
+    if (!groqApiKey) return callGemini('groq_not_configured')
 
     const callGroq = async (model: string, effort = effectiveReasoningEffort, maxTokens = fields.max_tokens) => {
       const attempt = ++groqAttempt
@@ -4081,11 +4168,12 @@ ${entry.text}`).join('\n\n')
         }
       }
       if (upstreamRes.status === 429) {
-        return {
-          ok: false,
-          response: await groqRateLimitResponse(upstreamRes, model, origin, nowMs),
-        }
+        const gemini = await callGemini('groq_rate_limit')
+        if (gemini.ok) return gemini
+        return { ok: false, response: await groqRateLimitResponse(upstreamRes, model, origin, nowMs) }
       }
+      const gemini = await callGemini(`groq_http_${upstreamRes.status}`)
+      if (gemini.ok) return gemini
       return {
         ok: false,
         response: jsonResponse(
@@ -4108,6 +4196,8 @@ ${entry.text}`).join('\n\n')
       (retryMaxTokens > fields.max_tokens || retryEffort !== effectiveReasoningEffort)) {
       const retry = await callGroq(model, retryEffort, retryMaxTokens).catch(() => null)
       if (retry?.response.status === 429) {
+        const gemini = await callGemini('groq_retry_rate_limit')
+        if (gemini.ok) return gemini
         return { ok: false, response: await groqRateLimitResponse(retry.response, model, origin, nowMs) }
       }
       const retryData = retry?.data
