@@ -150,30 +150,35 @@ function toMinutes(time: string): number | null {
   return Number(match[1]) * 60 + Number(match[2])
 }
 
+function classIdentity(item: FacultyClass): string {
+  return `${item.dayOfWeek}|${item.courseId}|${item.startTime}|${item.endTime}`
+}
+
 /** Agrupa horários consecutivos da mesma disciplina/sala/professor e oculta duplicatas exatas. */
 function mergeDayClasses(classes: FacultyClass[]): MergedClassBlock[] {
   const sorted = [...classes].sort((a, b) =>
-    `${a.startTime}-${a.courseId}-${a.room}`.localeCompare(`${b.startTime}-${b.courseId}-${b.room}`),
+    (toMinutes(a.startTime) ?? Number.MAX_SAFE_INTEGER) - (toMinutes(b.startTime) ?? Number.MAX_SAFE_INTEGER),
   )
   const seenExact = new Set<string>()
   const blocks: MergedClassBlock[] = []
 
   for (const item of sorted) {
-    const exactKey = `${item.dayOfWeek}|${item.courseId}|${item.startTime}|${item.endTime}|${item.room.trim().toLowerCase()}`
+    const exactKey = classIdentity(item)
     if (seenExact.has(exactKey)) continue
     seenExact.add(exactKey)
 
-    const prev = blocks.find((block) => {
-      if (block.courseId !== item.courseId) return false
-      if (block.room.trim().toLowerCase() !== item.room.trim().toLowerCase()) return false
-      if ((block.professor ?? '').trim().toLowerCase() !== (item.professor ?? '').trim().toLowerCase()) return false
-      const prevEnd = toMinutes(block.endTime)
+    const prev = blocks[blocks.length - 1]
+    const canMerge = prev && (() => {
+      if (prev.courseId !== item.courseId) return false
+      if (prev.room.trim().toLowerCase() !== item.room.trim().toLowerCase()) return false
+      if ((prev.professor ?? '').trim().toLowerCase() !== (item.professor ?? '').trim().toLowerCase()) return false
+      const prevEnd = toMinutes(prev.endTime)
       const nextStart = toMinutes(item.startTime)
       if (prevEnd === null || nextStart === null) return false
       return nextStart >= prevEnd && nextStart - prevEnd <= 15
-    })
+    })()
 
-    if (prev) {
+    if (canMerge) {
       if (item.endTime > prev.endTime) prev.endTime = item.endTime
       prev.sourceClasses.push(item)
     } else {
@@ -774,7 +779,7 @@ export default function Faculdade() {
     const seen = new Set<string>()
     let dupes = 0
     for (const c of data.classes) {
-      const key = `${c.dayOfWeek}|${c.courseId}|${c.startTime}|${c.endTime}|${c.room.trim().toLowerCase()}`
+      const key = classIdentity(c)
       if (seen.has(key)) dupes += 1
       else seen.add(key)
     }
@@ -785,7 +790,7 @@ export default function Faculdade() {
     const seen = new Set<string>()
     const unique: FacultyClass[] = []
     for (const c of data.classes) {
-      const key = `${c.dayOfWeek}|${c.courseId}|${c.startTime}|${c.endTime}|${c.room.trim().toLowerCase()}`
+      const key = classIdentity(c)
       if (seen.has(key)) continue
       seen.add(key)
       unique.push(c)

@@ -1,2 +1,2 @@
 /** Versão do produto; altere somente em releases publicadas. */
-export const APP_VERSION = '0.1.2'
+export const APP_VERSION = '0.1.3'

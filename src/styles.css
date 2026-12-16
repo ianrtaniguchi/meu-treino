@@ -31,12 +31,19 @@ img, video, canvas { max-width: 100%; height: auto; }
   width: 100%;
   height: 100%;
   height: 100dvh;
+  min-height: 100svh;
   background-color: var(--bg);
 }
 .app {
   display: flex;
   flex-direction: column;
   padding-block-start: var(--sat);
+}
+@media (display-mode: standalone) {
+  #root, .app {
+    height: 100svh;
+    min-height: 100svh;
+  }
 }
 .onboarding {
   height: 100%;
