@@ -48,13 +48,23 @@ self.addEventListener('push', (event) => {
     (payload.fcmOptions && payload.fcmOptions.link) ||
     defaultTabUrl.href
   const newsId = data.newsId || 'ifes-noticias'
+  const categories = ['workout', 'briefing', 'faculty', 'news', 'reminder']
+  const hasCategory = categories.includes(data.category)
+  const category = hasCategory ? data.category : 'news'
   const receivedAt = Date.now()
   const iconUrl = new URL('icon-192.png', scopeBase).toString()
   const badgeUrl = new URL('push-badge.png', scopeBase).toString()
   const options = {
     body,
-    tag: newsId,
-    data: { url, route, newsId, receivedAt },
+    tag: hasCategory && category !== 'news' ? `${category}:${newsId}` : newsId,
+    data: {
+      url, route, newsId, receivedAt, category,
+      exercise: data.exercise,
+      muscleGroup: data.muscleGroup,
+      progress: data.progress,
+      calories: data.calories,
+      motivationalLine: data.motivationalLine,
+    },
   }
 
   const work = (async () => {
@@ -73,6 +83,12 @@ self.addEventListener('push', (event) => {
           route,
           newsId,
           receivedAt,
+          category,
+          exercise: data.exercise,
+          muscleGroup: data.muscleGroup,
+          progress: data.progress,
+          calories: data.calories,
+          motivationalLine: data.motivationalLine,
         })
       }
     } catch {

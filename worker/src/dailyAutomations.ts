@@ -175,6 +175,7 @@ async function sendOwnerPush(
         url: 'https://treino.taniguchi.dev/',
         route: 'assistente',
         newsId,
+        category: 'briefing',
       },
       fetcher,
     )

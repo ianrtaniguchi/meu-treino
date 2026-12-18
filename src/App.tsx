@@ -61,6 +61,7 @@ import {
   countUnreadNoticias,
   fetchIfesNoticiasOnce,
   initForegroundPushListener,
+  normalizePushCategory,
   isIosDevice,
   isStandalonePwa,
   recordLastNotificationReceived,
@@ -449,6 +450,12 @@ export default function App() {
           title: typeof data.title === 'string' ? data.title : 'Meu Treino',
           body: typeof data.body === 'string' ? data.body : '',
           route: typeof data.route === 'string' ? data.route : 'noticias',
+          category: normalizePushCategory(data.category),
+          exercise: typeof data.exercise === 'string' ? data.exercise : undefined,
+          muscleGroup: typeof data.muscleGroup === 'string' ? data.muscleGroup : undefined,
+          progress: typeof data.progress === 'string' ? data.progress : undefined,
+          calories: typeof data.calories === 'string' ? data.calories : undefined,
+          motivationalLine: typeof data.motivationalLine === 'string' ? data.motivationalLine : undefined,
           receivedAt: typeof data.receivedAt === 'number' && Number.isFinite(new Date(data.receivedAt).getTime())
             ? data.receivedAt
             : Date.now(),

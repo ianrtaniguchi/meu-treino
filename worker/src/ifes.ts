@@ -327,6 +327,8 @@ export function matchesKeywords(
   return validKeywords.some((kw) => haystack.includes(kw))
 }
 
+export type PushCategory = 'workout' | 'briefing' | 'faculty' | 'news' | 'reminder'
+
 export interface PushNotificationPayload {
   title: string
   body: string
@@ -334,6 +336,12 @@ export interface PushNotificationPayload {
   route: 'noticias' | 'assistente' | 'treino' | 'dieta' | 'corpo' | 'config' | 'faculdade'
   newsId: string
   groupedCount?: number
+  category?: PushCategory
+  exercise?: string
+  muscleGroup?: string
+  progress?: string
+  calories?: string
+  motivationalLine?: string
 }
 
 /**
@@ -376,6 +384,7 @@ export function buildPushNotificationsForItems(
     url: it.url,
     route: 'noticias',
     newsId: it.id,
+    category: 'news',
   }))
 }
 
@@ -391,6 +400,13 @@ export function buildFcmHttpV1Message(
     : PWA_APP_NOTICIAS_URL
   const route = String(notif.route || 'noticias')
   const newsId = String(notif.newsId || 'ifes-noticias')
+  const category = notif.category || 'news'
+  const optionalData = Object.fromEntries(
+    (['category', 'exercise', 'muscleGroup', 'progress', 'calories', 'motivationalLine'] as const)
+      .map((key) => [key, notif[key]])
+      .filter(([, value]) => value !== undefined && value !== null && String(value).trim() !== '')
+      .map(([key, value]) => [key, String(value).replace(/\s+/g, ' ').trim().slice(0, 180)]),
+  )
 
   return {
     message: {
@@ -403,6 +419,7 @@ export function buildFcmHttpV1Message(
         url: httpsLink,
         route,
         newsId,
+        ...optionalData,
       },
       webpush: {
         headers: {
@@ -414,7 +431,7 @@ export function buildFcmHttpV1Message(
           body,
           icon: PWA_APP_ICON_URL,
           badge: PWA_APP_BADGE_URL,
-          tag: newsId,
+          tag: category === 'news' ? newsId : `${category}:${newsId}`,
           lang: 'pt-BR',
           data: {
             url: httpsLink,
@@ -1609,6 +1626,7 @@ export async function processDuePushReminders(
       url: reminder.url || PWA_APP_BASE_URL,
       route: 'assistente',
       newsId: reminder.id,
+      category: 'reminder',
     }
 
     for (const tokenDoc of userTokens) {

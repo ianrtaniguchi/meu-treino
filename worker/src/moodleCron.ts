@@ -502,6 +502,7 @@ export async function runMoodleSyncCron(
               url: `${PWA_APP_BASE_URL}?tab=faculdade`,
               route: 'faculdade',
               newsId: `moodle-assign-${assignment.id}`,
+              category: 'faculty',
             },
             fetcher,
           )

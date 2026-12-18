@@ -671,6 +671,12 @@ export interface ForegroundPush {
   body: string
   route: string
   receivedAt: number
+  category: 'workout' | 'briefing' | 'faculty' | 'news' | 'reminder'
+  exercise?: string
+  muscleGroup?: string
+  progress?: string
+  calories?: string
+  motivationalLine?: string
 }
 
 export function initForegroundPushListener(
@@ -691,6 +697,12 @@ export function initForegroundPushListener(
           body: payload.notification?.body ?? payload.data?.body ?? '',
           route: payload.data?.route ?? 'noticias',
           receivedAt: Date.now(),
+          category: normalizePushCategory(payload.data?.category),
+          exercise: payload.data?.exercise,
+          muscleGroup: payload.data?.muscleGroup,
+          progress: payload.data?.progress,
+          calories: payload.data?.calories,
+          motivationalLine: payload.data?.motivationalLine,
         })
       })
     } catch {
@@ -702,6 +714,12 @@ export function initForegroundPushListener(
     cancelled = true
     unsubMessaging?.()
   }
+}
+
+export function normalizePushCategory(value: unknown): ForegroundPush['category'] {
+  return value === 'workout' || value === 'briefing' || value === 'faculty' || value === 'reminder'
+    ? value
+    : 'news'
 }
 
 // ---------- Gerenciamento de Lembretes Push (pushReminders) na UI ----------
