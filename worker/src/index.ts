@@ -3164,7 +3164,11 @@ export async function handleRequest(
     if (!originAllowed || !origin) {
       return jsonResponse(403, { error: 'error: origem não permitida pelo CORS.' })
     }
-    return new Response(null, { status: 204, headers: buildCorsHeaders(origin) })
+    const headers = buildCorsHeaders(origin)
+    if (url.pathname === '/notes/file' || url.pathname === '/hub/file') {
+      headers['Access-Control-Allow-Methods'] = 'GET, PUT, OPTIONS'
+    }
+    return new Response(null, { status: 204, headers })
   }
 
   const hubSvcHeader = (request.headers.get('X-Hub-Service-Key') ?? '').trim()

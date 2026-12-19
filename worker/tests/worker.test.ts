@@ -898,6 +898,22 @@ describe('Cloudflare Worker Proxy (/chat)', () => {
     const resOpt = await handleRequest(optionsOk, env, { fetcher, nowMs })
     expect(resOpt.status).toBe(204)
     expect(resOpt.headers.get('Access-Control-Allow-Origin')).toBe(ALLOWED_ORIGIN)
+    expect(resOpt.headers.get('Access-Control-Allow-Methods')).not.toContain('PUT')
+    for (const path of ['/notes/file', '/hub/file']) {
+      const preflight = (origin: string) => handleRequest(new Request('https://worker.example.com' + path, {
+        method: 'OPTIONS',
+        headers: { Origin: origin, 'Access-Control-Request-Method': 'PUT', 'Access-Control-Request-Headers': 'authorization,content-type' },
+      }), env, { fetcher, nowMs })
+      const ok = await preflight(ALLOWED_ORIGIN)
+      expect(ok.status).toBe(204)
+      expect(ok.headers.get('Access-Control-Allow-Methods')).toContain('PUT')
+      expect(ok.headers.get('Access-Control-Allow-Methods')).not.toContain('DELETE')
+      expect((await preflight('https://untrusted.invalid')).status).toBe(403)
+      const noAuth = await handleRequest(new Request('https://worker.example.com' + path, {
+        method: 'PUT', headers: { Origin: ALLOWED_ORIGIN }, body: '{}',
+      }), env, { fetcher, nowMs })
+      expect(noAuth.status).toBe(401)
+    }
   })
 
   it('mantém a credencial de serviço restrita ao Hub e preserva CORS e métodos', async () => {
