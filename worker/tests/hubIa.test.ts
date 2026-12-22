@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import {
   DEFAULT_PERSONAS,
+  DEFAULT_SOUL_PROMPT,
+  buildSoulInstruction,
   fetchHubIaContext,
   isAllowedHubNotePath,
   isAllowedHubPath,
@@ -48,8 +50,29 @@ Responda com máxima concisão.`
     const ctx = await fetchHubIaContext({})
     expect(ctx.source).toBe('fallback')
     expect(ctx.memoryPrompt).toBe('')
+    expect(ctx.soulPrompt).toBe(DEFAULT_SOUL_PROMPT)
     expect(ctx.personas.length).toBe(DEFAULT_PERSONAS.length)
     expect(resolvePersona(ctx.personas, 'jarvis').id).toBe('jarvis')
+  })
+
+  it('mantém as outras fontes e usa fallback quando SOUL.md falha ou é excessivo', async () => {
+    for (const soulResponse of ['throw', 'absent', 'empty', 'oversized']) {
+      resetHubIaCachesForTest()
+      const mockFetch: typeof fetch = async (input) => {
+        const url = String(input)
+        if (url.endsWith('/contents/SOUL.md')) {
+          if (soulResponse === 'throw') throw new Error('offline')
+          if (soulResponse === 'oversized') return new Response('x'.repeat(12_001))
+          return soulResponse === 'empty' ? new Response(' ') : new Response(null, { status: 404 })
+        }
+        if (url.endsWith('/contents/perfil.md')) return new Response('Perfil de teste')
+        return new Response(null, { status: 404 })
+      }
+      const ctx = await fetchHubIaContext({ GITHUB_HUB_TOKEN: 'fake-token' }, { fetcher: mockFetch })
+      expect(ctx.source).toBe('github')
+      expect(ctx.soulPrompt).toBe(DEFAULT_SOUL_PROMPT)
+      expect(ctx.memoryPrompt).toContain('Perfil de teste')
+    }
   })
 
   it('permite ao painel Hub editar qualquer Markdown, sem liberar caminhos fora do repositório', () => {
@@ -65,6 +88,9 @@ Responda com máxima concisão.`
     const mockFetch: typeof fetch = async (input) => {
       calls++
       const url = String(input)
+      if (url.endsWith('/contents/SOUL.md')) {
+        return new Response('# SOUL fictício\n- Crítica respeitosa.', { status: 200 })
+      }
       if (url.endsWith('/contents/perfil.md')) {
         return new Response('# Perfil\n- [confirmado] Nome: Ian', { status: 200 })
       }
@@ -94,6 +120,9 @@ Responda com máxima concisão.`
       { fetcher: mockFetch, nowMs: 10_000 },
     )
     expect(ctx1.source).toBe('github')
+    expect(ctx1.soulPrompt).toContain('Crítica respeitosa.')
+    expect(ctx1.memoryPrompt).not.toContain('Crítica respeitosa.')
+    expect(buildSoulInstruction(ctx1)).toContain('Crítica respeitosa.')
     expect(ctx1.memoryPrompt).toContain('Nome: Ian')
     expect(ctx1.memoryPrompt).toContain('Direto ao ponto')
     expect(ctx1.personas).toHaveLength(1)
@@ -107,6 +136,13 @@ Responda com máxima concisão.`
     )
     expect(ctx2.source).toBe('github')
     expect(calls).toBe(callsAfterFirst)
+    expect(ctx2.soulPrompt).toBe(ctx1.soulPrompt)
+    const ctx3 = await fetchHubIaContext(
+      { GITHUB_HUB_TOKEN: 'ghp_test123', GITHUB_HUB_REPO: 'ianrtaniguchi/hub-ia' },
+      { fetcher: mockFetch, nowMs: 310_001 },
+    )
+    expect(ctx3.soulPrompt).toBe(ctx1.soulPrompt)
+    expect(calls).toBeGreaterThan(callsAfterFirst)
   })
 
   it('salva nota em Markdown na pasta notas/ do hub-ia via GitHub API', async () => {

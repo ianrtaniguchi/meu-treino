@@ -39,6 +39,7 @@ import {
 import {
   deleteHubNoteFile,
   fetchHubIaContext,
+  buildSoulInstruction,
   listHubNotesTree,
   MITA_CHAT_IDENTITY,
   readHubNoteFile,
@@ -1998,7 +1999,7 @@ export const AGENT_TOOLS = [
     function: {
       name: 'remember_hub_fact',
       description:
-        'Registra um novo fato, preferência, hábito, objetivo ou regra pessoal do Ian na memória viva do hub-ia (memoria.md ou preferencias.md) para lembrar em conversas futuras.',
+        'Registra um fato, preferência, hábito, objetivo ou regra pessoal confirmada do Ian no hub-ia (memoria.md ou preferencias.md), somente quando ele solicitar explicitamente o registro.',
       parameters: {
         type: 'object',
         properties: {
@@ -2197,7 +2198,7 @@ const WORKER_AGENT_SYSTEM_INSTRUCTION = `Capacidades de Agente Autônomo e Memó
 - Quando o usuário enviar "CONTINUAR", "RETOMAR" ou pedir para retomar tarefa pendente, chame resume_pc_task imediatamente.
 - Use get_pc_task_status para acompanhar logs, output ou erro de tarefas recentes.
 - Para tarefas executáveis na nuvem mesmo com o PC desligado, use delegate_github_task.
-- Memória viva (hub-ia): sempre que o Ian revelar uma nova preferência, rotina, objetivo, restrição ou fato pessoal útil para o futuro, chame remember_hub_fact para registrar no hub-ia e confirme brevemente o que foi salvo.
+- Memória viva (hub-ia): use remember_hub_fact somente quando o Ian autorizar explicitamente o registro de um fato ou preferência confirmada. Não grave inferências ou dados sensíveis sem autorização; sugira uma anotação não confirmada para a inbox quando pertinente. Confirme o salvamento apenas se a ferramenta retornar sucesso.
 - Consulta de notas (hub-ia): quando o Ian perguntar sobre projetos, estudos, planos, ideias ou anotações passadas, use search_hub_notes e read_hub_note antes de responder de memória. Para salvar novas notas ou roteiros, use save_hub_note.
 - Evolução de personas (hub-ia): sempre que o Ian pedir para você ou qualquer outra persona "ser mais X", mudar o jeito de responder, o tom, o tamanho das respostas, ou criar uma nova IA/persona, chame tune_persona para salvar esse ajuste permanente em personas/<id>.md no hub-ia.
 
@@ -3918,6 +3919,7 @@ export async function handleRequest(
   // Injeta memória do hub-ia (perfil/preferências) e persona selecionada para o OWNER_UID
   if (userIsOwner) {
     const hubCtx = await fetchHubIaContext(env, { fetcher, nowMs })
+    const soulInstruction = buildSoulInstruction(hubCtx)
     const activePersona = resolvePersona(hubCtx.personas, validatedFields.persona_id)
     personaPrimaryModel = activePersona.modelo?.trim() || undefined
     personaReasoningEffort = activePersona.reasoning_effort
@@ -3927,6 +3929,7 @@ export async function handleRequest(
     const mitaCloud = activePersona.id === 'mita' && !unrestricted
     if (contextTurn && usesAdaptiveContext(userIsOwner, activePersona.id, unrestricted)) {
       const identity = [
+        soulInstruction,
         mitaCloud ? MITA_CHAT_IDENTITY : 'Você é o assistente integrado ao Meu Treino. Responda de forma prática, direta e concisa na voz da persona.',
         '[Persona ativa: ' + activePersona.nome + ' (id: ' + activePersona.id + ')]\n' + activePersona.prompt,
       ].join('\n\n')
@@ -3958,9 +3961,10 @@ export async function handleRequest(
 ${entry.text}`).join('\n\n')
       : hubCtx.memoryPrompt
     const hubBlocks = [
+      soulInstruction,
       ...(mitaCloud ? [MITA_CHAT_IDENTITY] : [memory]),
       activePersona.prompt
-        ? `[Persona ativa: ${activePersona.nome} (id: ${activePersona.id})]\nINSTRUÇÃO DE IDENTIDADE: Assuma 100% a voz, o tom, o vocabulário e as regras desta persona. Nunca quebre o personagem usando tom genérico de assistente.\n${activePersona.prompt}`
+        ? `[Persona ativa: ${activePersona.nome} (id: ${activePersona.id})]\nINSTRUÇÃO DE IDENTIDADE: Adote a voz, o tom e o vocabulário desta persona como estilo complementar aos princípios compartilhados e às regras do aplicativo.\n${activePersona.prompt}`
         : '',
       ...(mitaCloud ? [memory] : []),
     ]
