@@ -284,6 +284,7 @@ describe('Cloudflare Worker Proxy (/chat)', () => {
     } })
     const fetcher: typeof fetch = (input, init) => {
       const url = String(input)
+      if (url.endsWith('/contents/SOUL.md')) return Promise.resolve(new Response('SOUL fictício: crítica respeitosa.'))
       if (url.endsWith('/contents/memoria.md')) return Promise.resolve(new Response('Jazz ajuda quando sente saudade.'))
       if (url.startsWith('https://api.github.com/')) return Promise.resolve(new Response(null, { status: 404 }))
       return mock(input, init)
@@ -298,11 +299,13 @@ describe('Cloudflare Worker Proxy (/chat)', () => {
     expect((await send('mita', social)).status).toBe(200)
     expect(calls[0].tools).toBeUndefined()
     expect(calls[0].messages[0].content).toContain('Você interpreta Mita')
+    expect(calls[0].messages[0].content).toContain('SOUL fictício: crítica respeitosa.')
 
     const emotional = [{ role: 'user', content: 'O jazz me lembrou da minha avó.' }, { role: 'assistant', content: 'Quer conversar sobre ela?' },
       { role: 'user', content: 'Sinto saudade quando ouço jazz e queria falar da minha avó.' }]
     expect((await send('jarvis', emotional)).status).toBe(200)
     expect(calls[1].messages[0].content).not.toContain('Você interpreta Mita')
+    expect(calls[1].messages[0].content).toContain('SOUL fictício: crítica respeitosa.')
     expect(calls[1].messages[0].content).not.toContain('Jazz ajuda')
     expect(calls[1].messages.at(-1).content).toContain('Jazz ajuda')
     expect(calls[1].messages[1].content).toContain('minha avó')
@@ -327,8 +330,10 @@ describe('Cloudflare Worker Proxy (/chat)', () => {
 
     expect((await send('mita', social, context, 'auto', { ...env, OWNER_UID: 'another-owner' })).status).toBe(200)
     expect(calls[5].messages.map((message: any) => message.content).join(' ')).not.toContain('Você interpreta Mita')
+    expect(calls[5].messages.map((message: any) => message.content).join(' ')).not.toContain('SOUL fictício')
     const legacyPersona = await send('tatico', social)
     expect(await legacyPersona.json()).not.toHaveProperty('context_calls')
+    expect(calls[6].messages[0].content).toContain('SOUL fictício: crítica respeitosa.')
   })
 
   it('routes automatically and preserves Mita under manual Qwen selection', async () => {
@@ -1334,6 +1339,7 @@ describe('Cloudflare Worker Proxy (/chat)', () => {
         CF_ACCESS_CLIENT_ID: scenario === 'missing-id' ? undefined : 'local-client-id',
         CF_ACCESS_CLIENT_SECRET: scenario === 'missing-secret' ? undefined : 'local-client-secret',
         GROQ_API_KEY: scenario === 'no-cloud-key' ? undefined : VALID_FIRESTORE_KEY,
+        GITHUB_HUB_TOKEN: 'test-hub-token',
       }
       const calls: string[] = []
       let localInit: RequestInit | undefined
@@ -1349,6 +1355,8 @@ describe('Cloudflare Worker Proxy (/chat)', () => {
       })
       const timeoutSpy = vi.spyOn(AbortSignal, 'timeout')
       const fetcher: typeof fetch = async function (this: unknown, input, init) {
+        if (String(input).endsWith('/contents/SOUL.md')) return new Response('SOUL local fictício.')
+        if (String(input).startsWith('https://api.github.com/')) return new Response(null, { status: 404 })
         if (String(input).endsWith('/api/v1/models')) {
           expect(this).toBeUndefined()
           expect(String(input)).toBe('https://llm.taniguchi.dev/api/v1/models')
@@ -1416,6 +1424,7 @@ describe('Cloudflare Worker Proxy (/chat)', () => {
             temperature: 0.3, stream: false, tool_choice: 'none',
           })
           expect(payload.messages).toContainEqual({ role: 'user', content: 'Oi' })
+          expect(payload.messages[0].content).toContain('SOUL local fictício.')
           expect(payload.reasoning_effort).toBeUndefined()
         }
 
