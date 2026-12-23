@@ -9,13 +9,23 @@ describe('dailyAutomations — Briefing Matinal e Revisão Semanal', () => {
   ])('envia o briefing como texto no push com retorno Gemini %s', async (status, expected) => {
     const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
     const geminiRequests: Array<{ body: unknown; key: string | null }> = []
+    let reserved = false
     let pushBody: string | undefined
     const fetcher: typeof fetch = async (input, init) => {
       const url = String(input)
       if (url === 'https://oauth2.googleapis.com/token') {
         return Response.json({ access_token: 'access-test', expires_in: 3600 })
       }
-      if (url.endsWith('/meta/dailyBriefing')) return new Response(null, { status: init?.method === 'PATCH' ? 200 : 404 })
+      if (url.includes('/meta/dailyBriefing')) {
+        if (init?.method === 'PATCH') {
+          expect(url).toContain('currentDocument.exists=false')
+          reserved = true
+          return Response.json({})
+        }
+        return reserved
+          ? Response.json({ fields: { lastDate: { stringValue: '2026-12-10' } } })
+          : new Response(null, { status: 404 })
+      }
       if (url === 'https://generativelanguage.googleapis.com/v1beta/models/gemini-briefing-test:generateContent') {
         geminiRequests.push({
           body: JSON.parse(String(init?.body)),
@@ -37,7 +47,7 @@ describe('dailyAutomations — Briefing Matinal e Revisão Semanal', () => {
       }
       throw new Error(`Requisição inesperada: ${url}`)
     }
-    const result = await runDailyAutomationsCron({
+    const env = {
       OWNER_UID: 'owner-1',
       FCM_SERVICE_ACCOUNT: JSON.stringify({
         project_id: 'meu-treino-2007',
@@ -46,7 +56,8 @@ describe('dailyAutomations — Briefing Matinal e Revisão Semanal', () => {
       }),
       GEMINI_API_KEY: 'gemini-test-secret',
       GEMINI_BRIEFING_MODEL: 'gemini-briefing-test',
-    }, {
+    }
+    const result = await runDailyAutomationsCron(env, {
       fetcher,
       nowMs: Date.parse('2026-12-10T10:05:00Z'),
       listTodayEvents: async () => [{ summary: 'Reunião' }],
@@ -63,6 +74,38 @@ describe('dailyAutomations — Briefing Matinal e Revisão Semanal', () => {
       },
     })
     expect(pushBody).toBe(expected)
+    for (const minute of ['10', '15']) {
+      await expect(runDailyAutomationsCron(env, {
+        fetcher, nowMs: Date.parse(`2026-12-10T10:${minute}:00Z`),
+      })).resolves.toEqual({ morningRan: false, weeklyReviewRan: false })
+    }
+    expect(geminiRequests).toHaveLength(1)
+  })
+
+  it.each([200, 403, 500, 409, 412])('bloqueia repetições ou falhas de reserva (%s)', async (status) => {
+    const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
+    let claims = 0
+    const fetcher: typeof fetch = async (input, init) => {
+      const url = String(input)
+      if (url === 'https://oauth2.googleapis.com/token') return Response.json({ access_token: 'test', expires_in: 3600 })
+      if (url.includes('/meta/dailyBriefing')) {
+        if (init?.method === 'PATCH') {
+          claims++
+          expect(url).toContain('currentDocument.exists=false')
+          return new Response(null, { status })
+        }
+        if (status === 200) return Response.json({ fields: { lastDate: { stringValue: '2026-12-10' } } })
+        return new Response(null, { status: status === 403 ? 403 : 404 })
+      }
+      throw new Error(`Unexpected downstream request: ${url}`)
+    }
+    const run = runDailyAutomationsCron({
+      OWNER_UID: 'owner-1',
+      FCM_SERVICE_ACCOUNT: JSON.stringify({ project_id: 'meu-treino-2007', client_email: 'test@example.com', private_key: privateKey.export({ type: 'pkcs8', format: 'pem' }) }),
+    }, { fetcher, nowMs: Date.parse('2026-12-10T10:05:00Z') })
+    if (status === 403 || status === 500) await expect(run).rejects.toThrow('HTTP')
+    else await expect(run).resolves.toEqual({ morningRan: false, weeklyReviewRan: false })
+    expect(claims).toBe(status === 200 || status === 403 ? 0 : 1)
   })
 
   it('converte timestamp UTC para horário de São Paulo corretamente', () => {

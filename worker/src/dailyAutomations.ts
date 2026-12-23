@@ -70,25 +70,8 @@ export function getSaoPauloTimeParts(nowMs: number): SaoPauloTimeParts {
   }
 }
 
-async function getMetaLastDate(
-  projectId: string,
-  accessToken: string,
-  ownerUid: string,
-  docName: string,
-  fetcher: typeof fetch,
-): Promise<string | null> {
-  const url = `${firestoreBaseUrl(projectId)}/users/${ownerUid}/meta/${docName}`
-  const res = await fetcher(url, {
-    headers: { Authorization: `Bearer ${accessToken}` },
-  })
-  if (!res.ok) return null
-  const doc = (await res.json().catch(() => null)) as any
-  if (!doc) return null
-  const decoded = decodeFirestoreDoc(doc)
-  return typeof decoded.lastDate === 'string' ? decoded.lastDate : null
-}
-
-async function setMetaLastDate(
+// Reserve before sending: an ambiguous delivery must never trigger another push.
+async function claimDailyAutomation(
   projectId: string,
   accessToken: string,
   ownerUid: string,
@@ -96,21 +79,28 @@ async function setMetaLastDate(
   dateStr: string,
   nowMs: number,
   fetcher: typeof fetch,
-): Promise<void> {
+): Promise<boolean> {
   const url = `${firestoreBaseUrl(projectId)}/users/${ownerUid}/meta/${docName}`
-  await fetcher(url, {
+  const headers = { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' }
+  const res = await fetcher(url, { headers })
+  let precondition = 'currentDocument.exists=false'
+  if (res.ok) {
+    const doc = await res.json() as { updateTime?: string; fields?: Record<string, unknown> }
+    const decoded = decodeFirestoreDoc(doc)
+    if (decoded.lastDate === dateStr) return false
+    if (!doc.updateTime) throw new Error(`Missing updateTime for ${docName}`)
+    precondition = `currentDocument.updateTime=${encodeURIComponent(doc.updateTime)}`
+  } else if (res.status !== 404) {
+    throw new Error(`Cannot read ${docName}: HTTP ${res.status}`)
+  }
+  const claim = await fetcher(`${url}?${precondition}`, {
     method: 'PATCH',
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      fields: encodeFirestoreFields({
-        lastDate: dateStr,
-        updatedAtMs: nowMs,
-      }),
-    }),
+    headers,
+    body: JSON.stringify({ fields: encodeFirestoreFields({ lastDate: dateStr, updatedAtMs: nowMs }) }),
   })
+  if (claim.status === 409 || claim.status === 412) return false
+  if (!claim.ok) throw new Error(`Cannot reserve ${docName}: HTTP ${claim.status}`)
+  return true
 }
 
 async function fetchHubFileText(
@@ -216,8 +206,7 @@ export async function runDailyAutomationsCron(
   let weeklyReviewRan = false
 
   if (isMorningWindow) {
-    const lastDate = await getMetaLastDate(projectId, accessToken, ownerUid, 'dailyBriefing', fetcher)
-    if (lastDate !== sp.dateStr) {
+    if (await claimDailyAutomation(projectId, accessToken, ownerUid, 'dailyBriefing', sp.dateStr, nowMs, fetcher)) {
       const events = deps.listTodayEvents
         ? await deps.listTodayEvents(sp.dateStr).catch(() => [])
         : []
@@ -270,14 +259,12 @@ export async function runDailyAutomationsCron(
         `briefing-${sp.dateStr}`,
         fetcher,
       )
-      await setMetaLastDate(projectId, accessToken, ownerUid, 'dailyBriefing', sp.dateStr, nowMs, fetcher)
       morningRan = true
     }
   }
 
   if (isWeeklyWindow && hubToken) {
-    const lastDate = await getMetaLastDate(projectId, accessToken, ownerUid, 'weeklyHubReview', fetcher)
-    if (lastDate !== sp.dateStr) {
+    if (await claimDailyAutomation(projectId, accessToken, ownerUid, 'weeklyHubReview', sp.dateStr, nowMs, fetcher)) {
       const [inboxRaw, notesCount] = await Promise.all([
         fetchHubFileText(hubRepo, 'inbox.md', hubToken, fetcher),
         countHubNotes(hubRepo, hubToken, fetcher),
@@ -297,7 +284,6 @@ export async function runDailyAutomationsCron(
           fetcher,
         )
       }
-      await setMetaLastDate(projectId, accessToken, ownerUid, 'weeklyHubReview', sp.dateStr, nowMs, fetcher)
       weeklyReviewRan = true
     }
   }
