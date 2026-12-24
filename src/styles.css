@@ -30,20 +30,20 @@ img, video, canvas { max-width: 100%; height: auto; }
 #root, .app {
   width: 100%;
   height: 100%;
-  height: 100dvh;
-  min-height: 100svh;
+  min-height: 0;
   background-color: var(--bg);
+}
+/* Anchor the shell to the actual window, including iOS standalone launches.
+   Small viewport units can retain the browser toolbar height in an installed PWA. */
+#root {
+  position: fixed;
+  inset: 0;
+  height: auto;
 }
 .app {
   display: flex;
   flex-direction: column;
   padding-block-start: var(--sat);
-}
-@media (display-mode: standalone) {
-  #root, .app {
-    height: 100svh;
-    min-height: 100svh;
-  }
 }
 .onboarding {
   height: 100%;

@@ -386,6 +386,12 @@ async function homeNavigation(browser, engine) {
     await open('hoje')
     const bottomGap = await page.locator('.tabbar').evaluate(nav => innerHeight - nav.getBoundingClientRect().bottom)
     assert.ok(Math.abs(bottomGap - 34) < 1, 'a cápsula deve respeitar o inset inferior simulado')
+    for (const height of [932, 740, 844]) {
+      await page.setViewportSize({ width: 390, height })
+      await page.waitForFunction(() => Math.abs(document.querySelector('.app').getBoundingClientRect().bottom - innerHeight) < 1)
+      const gap = await page.locator('.tabbar').evaluate(nav => innerHeight - nav.getBoundingClientRect().bottom)
+      assert.ok(Math.abs(gap - 34) < 1, 'redimensionar não deve reservar espaço de barra do navegador')
+    }
     const main = page.locator('main')
     const faculty = page.locator('details.today-module').filter({ hasText: 'Faculdade' })
     await faculty.locator('summary').click()
