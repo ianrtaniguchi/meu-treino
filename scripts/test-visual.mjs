@@ -392,6 +392,12 @@ async function homeNavigation(browser, engine) {
       const gap = await page.locator('.tabbar').evaluate(nav => innerHeight - nav.getBoundingClientRect().bottom)
       assert.ok(Math.abs(gap - 34) < 1, 'redimensionar não deve reservar espaço de barra do navegador')
     }
+    // Emulate a stale shell measurement surviving an iOS background/resume.
+    await page.evaluate(() => {
+      document.documentElement.style.setProperty('--app-viewport-height', '760px')
+      window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))
+    })
+    await page.waitForFunction(() => Math.abs(document.querySelector('.app').getBoundingClientRect().bottom - innerHeight) < 1)
     const main = page.locator('main')
     const faculty = page.locator('details.today-module').filter({ hasText: 'Faculdade' })
     await faculty.locator('summary').click()

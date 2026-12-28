@@ -33,12 +33,11 @@ img, video, canvas { max-width: 100%; height: auto; }
   min-height: 0;
   background-color: var(--bg);
 }
-/* Anchor the shell to the actual window, including iOS standalone launches.
-   Small viewport units can retain the browser toolbar height in an installed PWA. */
+/* Explicit measured height avoids stale fixed-position bounds in iOS PWAs. */
 #root {
   position: fixed;
-  inset: 0;
-  height: auto;
+  inset: 0 0 auto;
+  height: var(--app-viewport-height, 100dvh);
 }
 .app {
   display: flex;

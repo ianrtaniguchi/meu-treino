@@ -57,7 +57,13 @@ export function observeAppKeyboard(): () => void {
       keyboardWasOpen: previousHeight !== null,
       coarsePointer: touchPointer.matches,
     })
-    if (!keyboard && !composerFocused && scale === 1) restingHeight = layoutHeight
+    if (!keyboard && scale === 1) {
+      // iOS may retain a shorter fixed-position containing block after launch
+      // or resume. Size the shell from the measured window instead of that block.
+      const appHeight = Math.max(layoutHeight, height)
+      root.style.setProperty('--app-viewport-height', `${Math.round(appHeight)}px`)
+      if (!composerFocused) restingHeight = appHeight
+    }
 
     if (keyboard) {
       root.style.setProperty('--keyboard-viewport-top', `${keyboard.top}px`)
@@ -87,12 +93,22 @@ export function observeAppKeyboard(): () => void {
   viewport?.addEventListener('resize', scheduleUpdate)
   viewport?.addEventListener('scroll', scheduleUpdate)
   window.addEventListener('resize', scheduleUpdate)
+  window.addEventListener('pageshow', scheduleUpdate)
+  window.addEventListener('orientationchange', scheduleUpdate)
+  document.addEventListener('visibilitychange', scheduleUpdate)
+  // Safari can settle its standalone viewport after the first paint without resize.
+  const settleTimers = [100, 500, 1000].map(delay => window.setTimeout(scheduleUpdate, delay))
   document.addEventListener('focusin', scheduleUpdate)
   document.addEventListener('focusout', scheduleUpdate)
   return () => {
     viewport?.removeEventListener('resize', scheduleUpdate)
     viewport?.removeEventListener('scroll', scheduleUpdate)
     window.removeEventListener('resize', scheduleUpdate)
+    window.removeEventListener('pageshow', scheduleUpdate)
+    window.removeEventListener('orientationchange', scheduleUpdate)
+    document.removeEventListener('visibilitychange', scheduleUpdate)
+    settleTimers.forEach(timer => window.clearTimeout(timer))
+    root.style.removeProperty('--app-viewport-height')
     document.removeEventListener('focusin', scheduleUpdate)
     document.removeEventListener('focusout', scheduleUpdate)
     if (frame !== undefined) window.cancelAnimationFrame(frame)
